@@ -4,31 +4,33 @@
             [meme.cli :as cli])
   (:import [java.io File]))
 
-(deftest guest-file?-test
-  (let [guest-file? #'cli/guest-file?]
-    (testing "returns true for .m1clj files"
-      (is (true? (guest-file? "foo.m1clj")))
-      (is (true? (guest-file? "path/to/bar.m1clj")))
-      (is (true? (guest-file? "/absolute/path.m1clj"))))
-    (testing "returns true for registered m1clj extensions"
-      (is (true? (guest-file? "foo.m1cljc")))
-      (is (true? (guest-file? "foo.m1cljj")))
-      (is (true? (guest-file? "foo.m1cljs"))))
-    (testing "back-compat: deprecated .meme extensions still recognized"
-      (is (true? (guest-file? "foo.meme")))
-      (is (true? (guest-file? "foo.memec")))
-      (is (true? (guest-file? "foo.memej")))
-      (is (true? (guest-file? "foo.memejs"))))
-    (testing "returns true for .m2clj files (any non-clj registered guest)"
-      (is (true? (guest-file? "foo.m2clj")))
-      (is (true? (guest-file? "foo.m2cljc"))))
-    (testing "returns false for clj files (clj is not a guest, it's the host)"
-      (is (false? (guest-file? "foo.clj")))
-      (is (false? (guest-file? "foo.cljc"))))
-    (testing "returns false for unrecognised extensions"
-      (is (false? (guest-file? "foo.txt")))
-      (is (false? (guest-file? "foo.memes")))
-      (is (false? (guest-file? "m1clj"))))))
+(deftest lang-file-pred-test
+  (let [lang-file-pred #'cli/lang-file-pred
+        m1clj-pred (lang-file-pred {:extension ".m1clj"
+                                    :extensions [".m1cljc" ".m1cljj" ".m1cljs"
+                                                 ".meme" ".memec" ".memej" ".memejs"]})
+        m2clj-pred (lang-file-pred {:extension ".m2clj"
+                                    :extensions [".m2cljc"]})
+        clj-pred   (lang-file-pred {:extension ".clj" :extensions [".cljc"]})]
+    (testing "matches the lang's primary extension"
+      (is (true? (m1clj-pred "foo.m1clj")))
+      (is (true? (m1clj-pred "path/to/bar.m1clj")))
+      (is (true? (m1clj-pred "/absolute/path.m1clj"))))
+    (testing "matches the lang's secondary extensions"
+      (is (true? (m1clj-pred "foo.m1cljc")))
+      (is (true? (m1clj-pred "foo.m1cljs")))
+      (is (true? (m1clj-pred "foo.meme"))))
+    (testing "rejects sibling-guest files — single-lang model"
+      (is (false? (m1clj-pred "foo.m2clj")))
+      (is (false? (m2clj-pred "foo.m1clj")))
+      (is (false? (clj-pred "foo.m1clj"))))
+    (testing "rejects unrelated extensions"
+      (is (false? (m1clj-pred "foo.txt")))
+      (is (false? (m1clj-pred "foo.memes")))
+      (is (false? (m1clj-pred "m1clj"))))
+    (testing "tolerates a lang-map with no extensions"
+      (let [empty-pred (lang-file-pred {})]
+        (is (false? (empty-pred "foo.anything")))))))
 
 (deftest clj-file?-test
   (let [clj-file? #'cli/clj-file?]
@@ -145,6 +147,47 @@
         (binding [*err* err-buf]
           (cli/format-files {:file (.getAbsolutePath f) :stdout true})))
       (is (= 1 @counter)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: lang-specific commands previously matched ANY guest extension
+;; (`guest-file?`) when walking inputs. A directory containing both .m1clj
+;; and .m2clj files would silently route every file through the resolved
+;; lang's :to-clj — misparsing sibling-guest content. Fix: filter inputs
+;; to the resolved lang's own extensions (lang-file-pred).
+;; ---------------------------------------------------------------------------
+
+(deftest transpile-filters-by-resolved-lang
+  (let [src-dir (doto (File/createTempFile "meme-mixed-src" "")
+                  (.delete) (.mkdirs))
+        out-dir (doto (File/createTempFile "meme-mixed-out" "")
+                  (.delete) (.mkdirs))
+        m1 (File. src-dir "a.m1clj")
+        m2 (File. src-dir "b.m2clj")
+        out-buf (java.io.StringWriter.)]
+    (spit m1 "println(\"m1\")\n")
+    (spit m2 "println(\"m2\")\n")
+    (testing "default lang transpiles only its own extension; sibling guest is skipped"
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* out-buf]
+          (cli/transpile-m1clj {:files [(.getAbsolutePath src-dir)]
+                                :out (.getAbsolutePath out-dir)})))
+      (is (.exists (File. out-dir "a.clj"))
+          ".m1clj input is transpiled under the default (m1clj) lang")
+      (is (not (.exists (File. out-dir "b.clj")))
+          ".m2clj input must NOT be transpiled under the m1clj lang")
+      (is (str/includes? (str out-buf) "1 file(s) transpiled")))
+    (testing "--lang m2clj transpiles only m2clj inputs"
+      (let [out-dir2 (doto (File/createTempFile "meme-mixed-out2" "")
+                       (.delete) (.mkdirs))
+            buf2 (java.io.StringWriter.)]
+        (with-redefs [cli/cli-exit! (fn [_] nil)]
+          (binding [*out* buf2]
+            (cli/transpile-m1clj {:files [(.getAbsolutePath src-dir)]
+                                  :out (.getAbsolutePath out-dir2)
+                                  :lang "m2clj"})))
+        (is (.exists (File. out-dir2 "b.clj")))
+        (is (not (.exists (File. out-dir2 "a.clj"))))
+        (is (str/includes? (str buf2) "1 file(s) transpiled"))))))
 
 (deftest transpile-reads-source-once
   (testing "successful transpile reads source exactly once"

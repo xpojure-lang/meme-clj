@@ -168,6 +168,20 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   registration racing the built-in load. The reserved set is now
   derived from the snapshot's built-in langs, so adding a new
   built-in lang automatically reserves its extensions. (#5)
+- **`to-m1clj` / `to-m2clj` 2-arity forwards opts.** The CLI-dispatch
+  adapters silently dropped any opt threaded by the CLI: the 2-arity
+  body called `(to-m1clj source)` / `(to-m2clj source)` instead of
+  forwarding to `clj->m1clj` / `clj->m2clj`. Symmetric with the
+  existing `to-clj` adapter, which already forwarded.
+- **CLI commands filter inputs to the resolved lang's extensions.**
+  `to-clj`, `transpile`, `build`, and `format` previously walked
+  directories with a generic any-guest predicate, then routed every
+  match through the single resolved lang's converter — silently
+  misparsing sibling-guest content (e.g. `.m2clj` files piped through
+  `m1clj`'s `:to-clj`). Every CLI invocation is single-lang; the
+  predicate now matches only the resolved lang's own extensions
+  (default, `--lang`, or single-file extension dispatch). Mixed-guest
+  directories require separate invocations.
 
 ### Internal
 

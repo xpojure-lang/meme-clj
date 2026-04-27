@@ -46,21 +46,14 @@
 
 (defn- clj-file? [path] (boolean (re-find #"\.clj[cdsx]?$" path)))
 
-(defn- guest-file?
-  "True if `path` is a guest-lang file (any registered lang EXCEPT :clj).
-   Used by lang-specific commands (`to-clj`, `transpile`, `build`) that
-   operate on guest source — not on Clojure files. `format` uses
-   `recognized-file?` instead, which accepts every registered lang
-   including :clj."
-  [path]
-  (boolean (when-let [[lang-name _] (registry/resolve-by-extension path)]
-             (not= :clj lang-name))))
-
-(defn- recognized-file?
-  "True if any registered lang claims `path`'s extension. Used by
-   `format`, which dispatches on the file's lang per the registry."
-  [path]
-  (some? (registry/resolve-by-extension path)))
+(defn- lang-file-pred
+  "Predicate matching files whose extension belongs to `lang-map`.
+   Every CLI invocation resolves to a single lang (default or `--lang`);
+   this predicate keeps a directory walk from silently piping a sibling
+   guest's files (e.g. `.m2clj`) through that one lang's converter."
+  [lang-map]
+  (let [exts (filter some? (cons (:extension lang-map) (:extensions lang-map)))]
+    (fn [path] (boolean (some #(str/ends-with? path %) exts)))))
 
 (defn- swap-ext [path from to]
   (if (= from "m1clj")
@@ -154,19 +147,27 @@
    regardless of file extension or `--lang` opt. Used by `to-m1clj` /
    `to-m2clj` whose target is implicit in the command name and whose
    source files are always Clojure (so extension dispatch would resolve
-   to clj-lang, which doesn't carry guest-target slots)."
+   to clj-lang, which doesn't carry guest-target slots).
+
+   `:pred-from-lang?` true builds the file predicate from the resolved
+   lang's own extensions. Single-lang commands (`to-clj`, `format`) use
+   this so a directory walk under one resolved lang doesn't pick up
+   sibling-guest files. Commands whose source extension is fixed
+   independent of lang (`to-m1clj`, `to-m2clj` — source is .clj) pass
+   `:pred` directly."
   [{:keys [file files stdout check lang] :as opts}
-   {:keys [cmd pred output-fn verb usage lang-override]}]
+   {:keys [cmd pred pred-from-lang? output-fn verb usage lang-override]}]
   (let [inputs (or files (when file [file]))]
     (when (empty? inputs) (println usage) (cli-exit! 1))
     (let [[lang-name l] (if lang-override
                           [lang-override (registry/resolve-lang lang-override)]
                           (get-lang lang file))
-          lopts (lang-opts opts)]
+          lopts (lang-opts opts)
+          actual-pred (if pred-from-lang? (lang-file-pred l) pred)]
       (registry/check-support l lang-name cmd)
       (process-files
         {:inputs    inputs
-         :pred      pred
+         :pred      actual-pred
          :transform (fn [src] ((cmd l) src lopts))
          :output-fn output-fn
          :stdout    stdout
@@ -204,11 +205,14 @@
     ((:repl l) (lang-opts opts))))
 
 (defn to-clj
-  "Convert guest files (m1clj, m2clj, …) to Clojure and print to stdout or
-   write to .clj files. Auto-detects the source lang via file extension."
+  "Convert guest files of the resolved lang to Clojure and print to stdout
+   or write to .clj files. The source lang is resolved from `--lang`,
+   the (single) input file's extension, or the registry default; only
+   files matching that lang's extensions are processed. Mixed-guest
+   directories require separate invocations."
   [opts]
   (file-command opts
-    {:cmd :to-clj, :pred guest-file?, :output-fn #(swap-ext % "m1clj" "clj")
+    {:cmd :to-clj, :pred-from-lang? true, :output-fn #(swap-ext % "m1clj" "clj")
      :verb "converted", :usage "Usage: meme to-clj <file|dir> [--lang name] [--stdout]"}))
 
 (defn to-m1clj
@@ -228,11 +232,13 @@
      :verb "converted", :usage "Usage: meme to-m2clj <file|dir> [--stdout]"}))
 
 (defn format-files
-  "Format source files in canonical style (any registered guest). Pass --width, --style,
-   --stdout, --check as needed."
+  "Format source files of the resolved lang in canonical style. The lang
+   is resolved from `--lang`, the (single) input file's extension, or
+   the registry default; only files matching that lang's extensions are
+   processed. Pass --width, --style, --stdout, --check as needed."
   [opts]
   (file-command opts
-    {:cmd :format, :pred recognized-file?, :output-fn nil
+    {:cmd :format, :pred-from-lang? true, :output-fn nil
      :verb "formatted", :usage "Usage: meme format <file|dir> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))
 
 (defn- validate-out-dir!
@@ -257,7 +263,7 @@
     (let [[lang-name l] (get-lang lang nil)
           _ (registry/check-support l lang-name :to-clj)
           to-clj-fn (:to-clj l)
-          expanded (expand-inputs inputs guest-file?)
+          expanded (expand-inputs inputs (lang-file-pred l))
           ;; Find the common root of all inputs to compute relative paths
           roots (mapv (fn [input]
                         (let [f (io/file input)]
