@@ -119,7 +119,7 @@ The codebase is organized by *kind* of code, with shared infrastructure that bot
 - **`meme.tools.*`** — Generic, language-agnostic building blocks (parser engine, scanlet builders, render engine).
 - **`meme.tools.clj.*`** — Clojure-surface commons shared across any Clojure-flavored frontend: lexical conventions, CST reader, stages framework, error infrastructure, atom resolution, syntax-quote expander, the `Clj*` AST records, value serialization, eval pipeline, and REPL harness. Sits inside the toolkit tier but carries Clojure bias explicitly in the path.
 - **`m1clj-lang.*`** — m1clj language implementation. The *syntactic* surface lives here (grammar, parselets, printer, form-shape, formatters). Infrastructure files like `m1clj-lang.lexlets`, `m1clj-lang.run`, `m1clj-lang.repl` are thin shims that inject m1clj's grammar/banner and delegate to `meme.tools.clj.*`.
-- **`clj-lang.*`** — Native Clojure surface as a sibling guest. Registers `:clj` with the registry; reuses `meme.tools.clj.parser.*` for parsing and `m1clj-lang.formatter.*` for printing.
+- **`clj-lang.*`** — Native Clojure surface as a sibling guest. Registers `:clj` with the registry; reuses `meme.tools.clj.parser.*` for parsing and owns its own printer, form-shape registry, and formatters.
 - **`meme.registry`, `meme.loader`** — Shared runtime infrastructure, peer to `meme.tools.*`. Both langs and the CLI depend on them: langs push themselves into the registry at load time and rely on the loader for `require`/`load-file`; the CLI dispatches through the registry.
 - **`meme.cli`** — App tier. Only consumer-facing code lives here.
 
@@ -185,7 +185,7 @@ All four extension axes compose via `assoc`/`merge` on plain maps: swap a style,
 
 - `m1clj-lang/CLAUDE.md` — m1clj (M-expressions for Clojure). Includes the syntax quick reference for writing `.m1clj` code.
 - `m2clj-lang/CLAUDE.md` — m2clj (m1clj plus bare-paren-as-list-literal). The surgical diff from m1clj is concentrated in three files; do not lift the rest into shared modules.
-- `clj-lang/CLAUDE.md` — clj-lang (native S-expression Clojure surface as a sibling guest, ~100 lines, mostly a registration shim).
+- `clj-lang/CLAUDE.md` — clj-lang (native S-expression Clojure surface as a sibling guest; owns its own printer and form-shape).
 
 When working in a single lang's tree, treat that lang's `CLAUDE.md` as the local source of truth — it covers the per-guest invariants and divergence points without dragging the others into context.
 
@@ -205,7 +205,7 @@ When working in a single lang's tree, treat that lang's `CLAUDE.md` as the local
 |------|---------|-----------|
 | Generic tools | meme.tools.{parser, lexer, render} | JVM, Babashka, ClojureScript |
 | Clojure-surface commons | meme.tools.clj.{lex, errors, forms, resolve, expander, cst-reader, stages, values}, meme.tools.clj.parser.{api, grammar, parselets}, meme.tools.clj.ast.{nodes, build, lower} | JVM, Babashka, ClojureScript |
-| Core translation (per guest) | m1clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, m2clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, clj-lang.api | JVM, Babashka, ClojureScript |
+| Core translation (per guest) | m1clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, m2clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, clj-lang.{api, form-shape, printer, formatter.flat, formatter.canon} | JVM, Babashka, ClojureScript |
 | Runtime infra | meme.tools.{run, repl}, meme.tools.clj.{run, repl}, m1clj-lang.{run, repl}, m2clj-lang.{run, repl}, meme.{registry, loader} | JVM, Babashka |
 | App | meme.cli | JVM, Babashka |
 | Test infra | meme.test-runner, dogfood-test, vendor-roundtrip-test | JVM only |
@@ -286,7 +286,9 @@ Do not put cross-lang tests under a single guest's directory.
 | `m2clj_lang/api_test` | m2clj language API surface (mirrors `m1clj_lang/api_test`). |
 | `m2clj_lang/printer_test` | m2clj printer seams — bare-paren rendering of `CljQuote{notation: :bare}` and `(quote …)` canonicalization. |
 | `m2clj_lang/reader/bare_paren_test` | The distinguishing m2clj rule: bare-paren forms lower to `(quote …)`; head-adjacency still required for calls. |
-| `clj_lang/api_test` | clj-lang surface: native S-expression parsing through the toolkit's pipeline. |
+| `clj_lang/api_test` | clj-lang surface: native S-expression parsing and formatting through the toolkit's pipeline. |
+| `clj_lang/form_shape_test` | clj-lang form-shape decomposition: per-form decomposer output, structural fallback, registry extension. |
+| `clj_lang/printer_test` | clj-lang printer seams: `:slot-renderers` override, default slot renderers, unknown-slot fallback. |
 
 ## Development tools
 

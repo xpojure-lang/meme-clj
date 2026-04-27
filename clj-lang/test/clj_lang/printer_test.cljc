@@ -1,0 +1,116 @@
+(ns clj-lang.printer-test
+  "Printer-level tests — exercising seams like style's :slot-renderers
+   override.  Output-level behavior lives in formatter/flat_test and
+   formatter/canon_test; these tests target specific printer contracts."
+  (:require [clojure.test :refer [deftest is testing]]
+            [clj-lang.printer :as printer]
+            [clj-lang.form-shape :as form-shape]
+            [meme.tools.render :as render]))
+
+(defn- render
+  "Convenience: format a form through the printer and render at `width`."
+  ([form width]
+   (render form width nil))
+  ([form width style]
+   (render/layout
+    (printer/to-doc form style form-shape/registry)
+    width)))
+
+;; ---------------------------------------------------------------------------
+;; Default slot renderers — baseline behavior
+;; ---------------------------------------------------------------------------
+
+(deftest clause-default-renders-as-pair
+  (testing ":clause slot value (a [test value] pair) renders joined by a space"
+    (is (= "(cond a 1 b 2)"
+           (render '(cond a 1 b 2) ##Inf)))))
+
+(deftest bindings-default-renders-columnar
+  (testing ":bindings slot uses columnar pair layout via binding-vector-doc"
+    (is (= "(let [x 1 y 2] (+ x y))"
+           (render '(let [x 1 y 2] (+ x y)) ##Inf)))))
+
+;; ---------------------------------------------------------------------------
+;; Style's :slot-renderers overrides the default
+;; ---------------------------------------------------------------------------
+
+(deftest slot-renderer-override-takes-precedence
+  (testing "a style with :slot-renderers override replaces the default"
+    (let [arrow-clause (fn [value _ctx]
+                         (let [[a b] value]
+                           (render/doc-cat
+                            (render/text (pr-str a))
+                            (render/text " => ")
+                            (render/text (pr-str b)))))
+          style {:slot-renderers {:clause arrow-clause}}]
+      (is (= "(cond a => 1 b => 2)"
+             (render '(cond a 1 b 2) ##Inf style))))))
+
+(deftest partial-slot-renderer-override-keeps-other-defaults
+  (testing "overriding one slot keeps defaults for others"
+    (let [boxed-bindings (fn [_value _ctx]
+                           (render/text "<bindings>"))
+          style {:slot-renderers {:bindings boxed-bindings}}
+          result (render '(let [x 1] (cond a 1 b 2)) ##Inf style)]
+      (is (re-find #"<bindings>" result))
+      (is (re-find #"a 1 b 2" result)))))
+
+(deftest unknown-slot-falls-back-to-to-doc-inner
+  (testing "a slot without any renderer (default or override) uses plain recursion"
+    (let [custom-registry (assoc form-shape/registry
+                                 'my-form (fn [args]
+                                            [[:custom-slot (first args)]]))
+          doc (printer/to-doc '(my-form 42) nil custom-registry)]
+      (is (= "(my-form 42)" (render/layout doc ##Inf))))))
+
+;; ---------------------------------------------------------------------------
+;; Reader-sugar in the form path
+;;
+;; After the AST cutover, the form printer is structural. `(quote x)` still
+;; collapses to `'x` because that's canonical Clojure pretty-printing, but
+;; `@x`, `#'x`, and `#()` require the AST tier to disambiguate user notation
+;; from explicit calls.  Lossless clj→clj round-trip lives in `format-clj`
+;; (source-driven, AST-backed).
+;; ---------------------------------------------------------------------------
+
+(deftest quote-renders-as-call-in-form-path
+  (testing "(quote x) prints structurally; ' sugar requires AST"
+    (is (= "(quote x)" (render (list 'quote 'x) ##Inf)))))
+
+(deftest deref-renders-as-call-in-form-path
+  (testing "(clojure.core/deref x) prints structurally; @ requires AST"
+    (is (re-find #"\(clojure\.core/deref x\)$"
+                 (render (list 'clojure.core/deref 'x) ##Inf)))))
+
+(deftest var-renders-as-call-in-form-path
+  (testing "(var x) prints structurally; #' requires AST"
+    (is (= "(var x)" (render (list 'var 'x) ##Inf)))))
+
+;; ---------------------------------------------------------------------------
+;; Metadata preservation through to-doc
+;; ---------------------------------------------------------------------------
+
+(deftest user-metadata-renders-as-caret
+  (testing "^:private on a symbol round-trips as a caret-prefixed form"
+    (let [form (with-meta 'x {:private true})]
+      (is (re-find #"\^:private x" (render form ##Inf)))))
+  (testing "^{:a 1 :b 2} with an explicit map renders the map"
+    (let [form (with-meta 'x {:a 1 :b 2})
+          out  (render form ##Inf)]
+      (is (re-find #"\^" out))
+      (is (re-find #":a 1" out))
+      (is (re-find #":b 2" out)))))
+
+(deftest internal-metadata-does-not-leak
+  (testing "position keys (:line, :col, :column, :file) are not emitted"
+    (let [form (with-meta 'x {:line 1 :col 1 :column 1 :file "f.clj"})]
+      (is (= "x" (render form ##Inf))))))
+
+;; ---------------------------------------------------------------------------
+;; Anonymous-fn shorthand — AST-only after cutover
+;; ---------------------------------------------------------------------------
+
+(deftest anon-fn-renders-as-call-in-form-path
+  (testing "(fn [%1] body) in the form path renders as a plain fn call"
+    (let [form (list 'fn '[%1] (list 'inc '%1))]
+      (is (re-find #"^\(fn " (render form ##Inf))))))
