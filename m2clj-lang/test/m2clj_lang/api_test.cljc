@@ -47,6 +47,17 @@
   (testing "call form → m2clj call form"
     (is (= "+(1 2)" (api/clj->m2clj "(+ 1 2)")))))
 
+#?(:clj
+   (deftest to-m2clj-forwards-opts
+     ;; Scar: 2-arity previously called (to-m2clj source), discarding opts.
+     (testing "2-arity forwards opts to clj->m2clj"
+       (let [received (atom :unset)]
+         (with-redefs [api/clj->m2clj (fn
+                                        ([_] (reset! received :one-arity))
+                                        ([_ opts] (reset! received opts)))]
+           (api/to-m2clj "x" {:probe :forwarded})
+           (is (= {:probe :forwarded} @received)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Lang registration — m2clj is a built-in
 ;; ---------------------------------------------------------------------------

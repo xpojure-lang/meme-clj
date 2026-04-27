@@ -220,7 +220,7 @@
      "CLI-dispatch adapter: Clojure source → m2clj. JVM only.
       Library callers should use `clj->m2clj` directly."
      ([source] (clj->m2clj source))
-     ([source _opts] (to-m2clj source))))
+     ([source opts] (clj->m2clj source opts))))
 
 (def lang-map
   "Command map for the m2clj lang.

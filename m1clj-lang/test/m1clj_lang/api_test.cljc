@@ -63,6 +63,17 @@
      (testing "basic conversion"
        (is (= "+(1 2)" (lang/clj->m1clj "(+ 1 2)"))))))
 
+#?(:clj
+   (deftest to-m1clj-forwards-opts
+     ;; Scar: 2-arity previously called (to-m1clj source), discarding opts.
+     (testing "2-arity forwards opts to clj->m1clj"
+       (let [received (atom :unset)]
+         (with-redefs [lang/clj->m1clj (fn
+                                         ([_] (reset! received :one-arity))
+                                         ([_ opts] (reset! received opts)))]
+           (lang/to-m1clj "x" {:probe :forwarded})
+           (is (= {:probe :forwarded} @received)))))))
+
 
 ;; ---------------------------------------------------------------------------
 ;; Format

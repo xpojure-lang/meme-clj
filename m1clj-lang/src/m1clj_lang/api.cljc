@@ -226,7 +226,7 @@
      "CLI-dispatch adapter: Clojure source → m1clj. JVM only.
       Library callers should use `clj->m1clj` directly."
      ([source] (clj->m1clj source))
-     ([source _opts] (to-m1clj source))))
+     ([source opts] (clj->m1clj source opts))))
 
 (def lang-map
   "Command map for the m1clj lang.
