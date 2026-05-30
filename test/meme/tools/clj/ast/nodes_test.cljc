@@ -6,7 +6,8 @@
    - round-trip through `(rebuild n (children n))` to an equivalent node
    - participate in `ast=` independently of pos/trivia"
   (:require [clojure.test :refer [deftest is testing]]
-            [meme.tools.clj.ast.nodes :as nodes]))
+            [meme.tools.clj.ast.nodes :as nodes]
+            [m1clj-lang.api :as lang]))
 
 (def ^:private p {:line 1 :col 1})
 (def ^:private p2 {:line 9 :col 9})
@@ -186,3 +187,11 @@
               (nodes/->CljSymbol "x" nil p2 [])))
     (is (not= (nodes/->CljSymbol "x" nil p [])
               (nodes/->CljSymbol "x" nil p tr)))))
+
+;; Scar tissue (review B10g): the :pos field carries only {:line :col} today;
+;; the docstring was corrected to match (it had promised end/offset/file keys
+;; that build never populates). Pin the actual shape.
+(deftest pos-field-shape
+  (testing ":pos on a parsed node has exactly :line and :col"
+    (let [node (first (:children (lang/m1clj->ast "foo")))]
+      (is (= #{:line :col} (set (keys (:pos node))))))))

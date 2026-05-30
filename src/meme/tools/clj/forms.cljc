@@ -200,7 +200,9 @@
         (and (str/starts-with? n "%")
              (> (count n) 1)
              (<= (count n) 12)  ;; host platform limit: prevents Long/parseInt overflow
-             (re-matches #"0*[1-9]\d*" (subs n 1)))
+             ;; No leading zeros: Clojure rejects %01/%020 ("arg literal must be
+             ;; %, %& or %integer").
+             (re-matches #"[1-9]\d*" (subs n 1)))
         (let [v #?(:clj (Long/parseLong (subs n 1))
                    :cljs (js/parseInt (subs n 1) 10))]
           (when (<= v 20) v))  ;; Clojure limits anon fn params to %1..%20

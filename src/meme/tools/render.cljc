@@ -162,10 +162,15 @@
               (recur col (cons [(+ i (:indent d)) mode (:doc d)] rest-work))
 
               DocGroup
-              ;; P1: when width is ##Inf (flat rendering), skip fits? entirely —
-              ;; everything fits flat. Previously fits? traversed the entire
-              ;; remaining work-list for each group → O(n²).
-              (if (infinite? width)
+              ;; P1: skip fits? entirely — and just go flat — when (a) width is
+              ;; ##Inf (everything fits flat), or (b) this group is already in
+              ;; :flat mode, meaning an ancestor committed to flat layout so this
+              ;; group is necessarily flat too. Re-running fits? in case (b) would
+              ;; re-traverse the whole remaining work-list per nested group →
+              ;; O(n²) at large finite widths. Hardlines nested inside still emit
+              ;; newlines (the DocLine branch honors them regardless of the group
+              ;; decision), so output is identical to running fits?.
+              (if (or (infinite? width) (= mode :flat))
                 (recur col (cons [i :flat (:doc d)] rest-work))
                 (let [flat-work (cons [i :flat (:doc d)] rest-work)]
                   (if (fits? (- width col) flat-work)

@@ -30,7 +30,8 @@
                 #?(:clj (and (not= c 0x0A) (not= c 0x0D)
                              (not= c 0x2028) (not= c 0x2029)
                              (Character/isWhitespace (char c)))
-                   :cljs (or (<= 0x2000 c 0x2006)
+                   :cljs (or (<= 0x1C c 0x1F)  ; C0 information separators (JVM: Character/isWhitespace)
+                             (<= 0x2000 c 0x2006)
                              (<= 0x2008 c 0x200A)
                              (= c 0x1680)
                              (= c 0x205F) (= c 0x3000)))))))
@@ -158,15 +159,16 @@
                                    (and (>= c 0x30) (<= c 0x37))))
                           (recur (inc i) (inc cnt))
                           i))]
-          ;; A decimal digit 8/9 immediately after the octal run can never be a
-          ;; valid octal char (Clojure: "Invalid digit"). Consume the contiguous
-          ;; digit run so the malformed literal reaches resolve-char, which
-          ;; rejects \oNNN<8|9> — rather than silently splitting \o18 into the
-          ;; char \o1 plus the number 8. \og (a letter, no octal digits) stays
-          ;; the documented char-o + symbol split, unaffected.
+          ;; Any decimal digit immediately after a 3-octal-digit run makes the
+          ;; literal invalid: a 4th octal digit is over-length (Clojure: "Invalid
+          ;; octal escape sequence length: 4") and an 8/9 is a non-octal digit.
+          ;; Consume the contiguous digit run so the malformed literal reaches
+          ;; resolve-char (which rejects length>3 / non-octal digits) — rather
+          ;; than silently splitting \o0000 into \o000 + 0, or \o18 into \o1 + 8.
+          ;; \og (a letter, no octal digits) stays the char-o + symbol split.
           (if (and (< oct-end len)
                    (let [c (lexer/char-code (.charAt source oct-end))]
-                     (and (>= c 0x38) (<= c 0x39))))
+                     (and (>= c 0x30) (<= c 0x39))))
             (loop [i oct-end]
               (if (and (< i len)
                        (let [c (lexer/char-code (.charAt source i))]

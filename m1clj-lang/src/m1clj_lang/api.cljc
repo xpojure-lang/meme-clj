@@ -105,10 +105,10 @@
 
 (defn forms->clj
   "Print Clojure forms as Clojure source string. Plain forms carry no
-  notation — sugar collapses (`(quote x)` still prints as `'x` because
-  that is canonical Clojure), but `@x`, `#'x`, `#()`, set source order,
-  and namespaced-map prefixes are all lost. For lossless m1clj→clj, use
-  `m1clj->clj` which goes through the AST tier."
+  notation, so this path is lossy: `(quote x)` prints as `(quote x)` (not
+  `'x`), and `@x`, `#'x`, `#()`, set source order, and namespaced-map
+  prefixes are all lost. For lossless / sugar-preserving m1clj→clj, use
+  `m1clj->clj`, which goes through the AST tier."
   [forms]
   (fmt-flat/format-clj (expander/expand-forms forms)))
 

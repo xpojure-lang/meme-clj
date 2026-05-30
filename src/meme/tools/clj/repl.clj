@@ -19,12 +19,18 @@
 
 (defn input-state
   "Returns :complete, :incomplete, or :invalid for the given input.
-   Uses `stages/run` (parse + read). Requires `:grammar` in opts.
+   Runs the eval pipeline (parse, read, evaluate reader conditionals) so the
+   predicate agrees with the live REPL loop — e.g. a malformed reader
+   conditional is :invalid, not :complete. Requires `:grammar` in opts.
 
    Call with `run-fn` if you need to inject a wrapped pipeline (e.g.
    pre-opts grammar injection)."
   ([s opts]
-   (input-state s opts (fn [s opts] (stages/run s opts))))
+   (input-state s opts (fn [s opts]
+                         (-> {:source s :opts opts}
+                             stages/step-parse
+                             stages/step-read
+                             stages/step-evaluate-reader-conditionals))))
   ([s opts run-fn]
    (repl/input-state s run-fn opts)))
 

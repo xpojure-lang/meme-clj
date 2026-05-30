@@ -197,3 +197,42 @@
   (testing "broken group has no trailing newline"
     (let [doc (r/group (r/doc-cat (r/text "aaa") r/line (r/text "bbb")))]
       (is (not (clojure.string/ends-with? (r/layout doc 3) "\n"))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (review B11): nested groups already in :flat mode skip fits?
+;; (avoiding O(n^2) at large finite widths). The fix must be output-identical
+;; to running fits?, including the adversarial hardline-beside-line case that
+;; disproves the naive "width >= flat-total → ##Inf" alternative.
+;; ---------------------------------------------------------------------------
+
+(defn- deep-flat-chain [n]
+  (reduce (fn [acc _] (r/group (r/doc-cat (r/text "a") r/line acc)))
+          (r/text "z")
+          (range n)))
+
+(deftest finite-large-width-flat-fit-matches-infinite
+  (testing "a deep all-fitting chain renders identically at large finite width and ##Inf"
+    (is (= (r/layout (deep-flat-chain 2000) 1000000)
+           (r/layout (deep-flat-chain 2000) ##Inf))))
+  (testing "a hardline beside a line sibling: finite width correctly DIFFERS from ##Inf"
+    (let [inner (r/group (r/doc-cat (r/text "x") r/hardline (r/text "y")))
+          doc   (r/group (r/doc-cat (r/text "a") r/line inner r/line (r/text "b")))]
+      ;; ##Inf keeps the outer group flat (line→space); the inner hardline still breaks.
+      (is (= "a x\ny b" (r/layout doc ##Inf)))
+      ;; At finite width fits? sees the inner hardline and breaks the OUTER group
+      ;; too (line→newline). This divergence is correct — and is exactly why the
+      ;; perf fix only short-circuits groups already in :flat mode (it never
+      ;; recomputes this :break decision) and why "width >= flat-total → ##Inf"
+      ;; was rejected (it would corrupt this case to the ##Inf output).
+      (is (= "a\nx\ny\nb" (r/layout doc 1000000))))))
+
+#?(:clj
+   (deftest large-flat-input-layout-is-not-quadratic
+     (testing "layout of a large flat-fitting chain at a huge finite width is not O(n^2)"
+       (let [doc (deep-flat-chain 8000)]
+         (r/layout doc 1000000) ; warm
+         (let [start (System/nanoTime)
+               _ (r/layout doc 1000000)
+               elapsed-ms (/ (- (System/nanoTime) start) 1e6)]
+           (is (< elapsed-ms 1000)
+               (str "layout took " elapsed-ms "ms — expected linear (~tens of ms)")))))))

@@ -139,12 +139,21 @@
                               extra (pratt/make-token! engine :discard discard-start)]
                           (recur (conj extra-tokens extra)))
                         (let [discarded-forms (vec (repeatedly (count extra-tokens)
-                                                     #(pratt/parse-expr engine 0)))
-                              form (pratt/parse-expr engine 0)]
-                          (pratt/cst :discard {:token tok
-                                               :extra-tokens extra-tokens
-                                               :discarded-forms discarded-forms
-                                               :form form}))))))
+                                                     #(pratt/parse-expr engine 0)))]
+                          (pratt/skip-trivia! engine)
+                          (if (pratt/eof? engine)
+                            ;; #_ with no following target at EOF — incomplete,
+                            ;; not complete: mirror the bare-# EOF path so the
+                            ;; cst-reader tags ex-data :incomplete and the REPL
+                            ;; keeps reading instead of discarding nothing.
+                            (let [eof-tok (pratt/make-token! engine :invalid (pratt/cursor engine))]
+                              (pratt/cst :error {:token eof-tok
+                                                 :message "Unexpected end of input after #_"}))
+                            (let [form (pratt/parse-expr engine 0)]
+                              (pratt/cst :discard {:token tok
+                                                   :extra-tokens extra-tokens
+                                                   :discarded-forms discarded-forms
+                                                   :form form}))))))))
 
               ;; #"
               (= next-ch \")

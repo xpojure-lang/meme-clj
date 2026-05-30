@@ -290,13 +290,25 @@
   [lang command]
   (contains? lang command))
 
+(def ^:private meta-keys
+  "Lang-map keys that are metadata, not invokable commands."
+  #{:extension :extensions :form-shape})
+
+(defn command-keys
+  "The invokable command keys of a lang map (keyword keys minus metadata like
+   :extensions / :form-shape), so 'supported' listings show only real commands."
+  [lang]
+  (filterv keyword? (keys (apply dissoc lang meta-keys))))
+
 (defn check-support
-  "Assert that the lang supports the given command. Throws if not."
+  "Assert that the lang supports the given command. Throws if not. The ex-info
+   is tagged :meme/user-error so the CLI surfaces it as a clean one-line message
+   rather than a raw stack-trace dump."
   [lang lang-name command]
   (when-not (supports? lang command)
     (throw (ex-info (str "Lang '" (if (keyword? lang-name) (name lang-name) lang-name)
                          "' does not support :"
                          (name command)
-                         " — supported: " (pr-str (vec (filter keyword? (keys lang)))))
-                    {:lang lang-name :command command}))))
+                         " — supported: " (str/join ", " (map name (command-keys lang))))
+                    {:lang lang-name :command command :meme/user-error true}))))
 

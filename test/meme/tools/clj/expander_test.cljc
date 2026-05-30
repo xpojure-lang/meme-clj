@@ -481,3 +481,30 @@
                value (eval (first expanded))]
            (is (= expected value)
                (str "`" src "` must evaluate to " (pr-str expected))))))))
+
+;; Scar tissue (review B8): a leftover ~/~@ inside a tagged-literal interior
+;; (outside any syntax-quote) must be rejected like a bare ~, not leaked into
+;; eval; and a regex inside a syntax-quote must be (quote re) on both platforms.
+(deftest unquote-inside-tagged-literal-detected
+  (testing "a leftover ~ inside a tagged-literal interior is rejected"
+    (let [tl (tagged-literal 'foo (forms/->CljUnquote 'x))]
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Uu]nquote"
+                            (expander/expand-forms [tl]))))
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Uu]nquote"
+                          (expander/expand-forms (lang/m1clj->forms "#foo ~bar"))))
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Uu]nquote"
+                          (expander/expand-forms (lang/m1clj->forms "#foo [~bar]")))))
+  (testing "~@ inside a tagged literal is also rejected"
+    (let [tl (tagged-literal 'foo (forms/->CljUnquoteSplicing 'x))]
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Uu]nquote"
+                            (expander/expand-forms [tl])))))
+  (testing "positive regression: a valid tagged literal inside syntax-quote still expands"
+    (is (some? (expander/expand-forms (lang/m1clj->forms "`#foo [a b]"))))))
+
+(deftest syntax-quote-regex-is-quoted-on-both-platforms
+  (testing "`#\"foo\" expands to (quote <regex>) on JVM and CLJS"
+    (let [r (first (expander/expand-forms (lang/m1clj->forms "`#\"foo\"")))]
+      (is (seq? r))
+      (is (= 'quote (first r)))
+      #?(:clj  (is (instance? java.util.regex.Pattern (second r)))
+         :cljs (is (instance? js/RegExp (second r)))))))

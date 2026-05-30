@@ -82,6 +82,14 @@
     (is (re-find #"\^::foo\b" (m2/format-m2clj "^::foo x" nil)))
     (is (re-find #"\^::sql/spec\b" (m2/format-m2clj "^::sql/spec x" nil)))))
 
+;; Scar tissue (review B9, sovereign copy): a leading comment on a binding key
+;; must not inflate the columnar key width.
+(deftest canon-binding-key-width-excludes-leading-comment
+  (let [out (m2/format-m2clj "let([x 1\n     ;; comment about y\n     y 2]\n  x)" {:width 40})]
+    (is (re-find #"\[x 1\n" out))
+    (is (not (re-find #"x {2,}1" out)))
+    (is (re-find #";; comment about y" out))))
+
 (deftest plain-form-quote-of-symbol-renders-as-tick
   (testing "(quote foo) form → 'foo"
     (is (= "'foo" (flat/format-form '(quote foo)))))

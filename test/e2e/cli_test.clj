@@ -499,3 +499,30 @@
         (str "no stack trace on stdout; stdout=" out))
     (is (not (str/includes? err "at clojure."))
         (str "no stack trace on stderr; stderr=" err))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (review B10a/B10b): an unsupported command for a lang must
+;; surface as a clean one-line error, not a raw stack-trace dump; and inspect
+;; must not list metadata keys as commands.
+;; ---------------------------------------------------------------------------
+
+(deftest run-unsupported-lang-clean-error
+  (let [f (tmp-clj "(println 1)")
+        {:keys [exit err]} (bb-meme "run" (str f) "--lang" "clj")]
+    (is (= 1 exit))
+    (is (str/includes? err "does not support"))
+    (is (not (str/includes? err "Stack trace")) (str "no stack trace; stderr=" err))
+    (is (not (str/includes? err "clojure.lang.ExceptionInfo")))))
+
+(deftest repl-unsupported-lang-clean-error
+  (let [{:keys [exit err]} (bb-meme "repl" "--lang" "clj")]
+    (is (= 1 exit))
+    (is (str/includes? err "does not support"))
+    (is (not (str/includes? err "Stack trace")) (str "no stack trace; stderr=" err))))
+
+(deftest inspect-clj-omits-metadata-keys
+  (let [{:keys [exit out]} (bb-meme "inspect" "--lang" "clj")]
+    (is (zero? exit))
+    (is (str/includes? out "to-clj"))
+    (is (not (str/includes? out "form-shape")))
+    (is (not (str/includes? out "extensions")))))

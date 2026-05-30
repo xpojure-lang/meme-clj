@@ -12,7 +12,12 @@
   "Returns :complete, :incomplete, or :invalid for the given input string."
   ([s] (input-state s nil))
   ([s opts] (clj-repl/input-state s (grammar/with-grammar opts)
-              (fn [s o] (stages/run s (grammar/with-grammar o)))))
+              ;; RC-aware pipeline so input-state matches the live loop: a
+              ;; malformed reader conditional is :invalid, not :complete.
+              (fn [s o] (-> {:source s :opts (grammar/with-grammar o)}
+                            stages/step-parse
+                            stages/step-read
+                            stages/step-evaluate-reader-conditionals))))
   ([s opts run-fn]
    (clj-repl/input-state s opts run-fn)))
 

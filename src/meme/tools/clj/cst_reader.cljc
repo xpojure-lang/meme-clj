@@ -36,10 +36,12 @@
   (or (tok-loc (or (:token node) (:open node) (:ns node)))
       {:line 1 :col 1}))
 
-(defn- canonical-key
+(defn canonical-key
   "Unwrap CljRaw (hex numbers, unicode-escaped chars, etc.) to its :value so
    duplicate-key detection compares resolved Clojure values, not notation.
-   Plain values pass through unchanged."
+   Plain values pass through unchanged. Public so duplicate-key error messages
+   (here and in the reader-conditional stage) show the resolved value rather
+   than the CljRaw wrapper record."
   [k]
   (if (forms/raw? k) (:value k) k))
 
@@ -243,14 +245,14 @@
                                (node-loc node)))
           (let [ks (take-nth 2 items)]
             (when-let [dup (first-duplicate ks)]
-              (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node))))
+              (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (node-loc node))))
           (apply array-map items))))
 
     :set
     (let [_ (check-closed! node "set")
           items (read-children (:children node) opts)]
       (when-let [dup (first-duplicate items)]
-        (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node)))
+        (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (node-loc node)))
       (set items))
 
     :quote
@@ -385,7 +387,7 @@
                               :else k))
               qualified-ks (mapv (comp qualify-key first) pairs)
               _ (when-let [dup (first-duplicate qualified-ks)]
-                  (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node)))
+                  (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (node-loc node)))
               resolved (into (array-map)
                              (map (fn [k [_ v]] [k v]) qualified-ks pairs))]
           resolved)))

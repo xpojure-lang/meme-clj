@@ -200,10 +200,14 @@
 ;; Public entry point: (to-doc form mode style) builds ctx and delegates.
 (declare to-doc-inner to-doc-form)
 
-(defn- doc-flat-width
-  "Compute the flat-rendered width of a Doc node."
+(defn- last-line-width
+  "Width of the last line of a Doc's ##Inf (flat) layout. Used for columnar key
+   alignment: measuring the LAST line excludes any leading comment a key carries
+   (comment-doc terminates each comment line with a hardline, which renders even
+   at ##Inf), so a commented key no longer inflates the alignment width and
+   over-pads its siblings."
   [doc]
-  (count (render/layout doc ##Inf)))
+  (count (last (str/split (render/layout doc ##Inf) #"\n" -1))))
 
 (defn- columnar-pairs-doc
   "Format pairs with columnar alignment: keys padded to max key width.
@@ -211,7 +215,9 @@
    pairs is a seq of [key-form value-form] or [key-form] (odd tail)."
   [pairs ctx]
   (let [key-docs (mapv #(to-doc-inner (first %) ctx) pairs)
-        key-widths (mapv doc-flat-width key-docs)
+        ;; Measure the COMMENT-FREE key (via to-doc-form) so a key's leading
+        ;; comment doesn't inflate the column width; key-docs keep the comment.
+        key-widths (mapv #(last-line-width (to-doc-form (first %) ctx)) pairs)
         max-key-w (if (seq key-widths) (apply max key-widths) 0)]
     (mapv (fn [pair key-doc key-w]
             (if (= 2 (count pair))

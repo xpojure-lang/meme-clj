@@ -126,11 +126,10 @@
       (is (= 'fn (first form)))
       (is (= 10 (count (second form))))
       (is (= '%10 (nth (second form) 9)))))
-  (testing "#() with %08 — not octal, decimal 8"
-    (let [form (first (lang/m1clj->forms "#(+(%1 %08))"))]
-      (is (= 'fn (first form)))
-      (is (= 8 (count (second form))))
-      (is (= '%8 (nth (second form) 7)))))
+  (testing "#() with %08 — leading-zero arg literal is rejected (matches Clojure;
+            'arg literal must be %, %& or %integer'). Previously mis-accepted as %8."
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Ii]nvalid % parameter"
+                          (lang/m1clj->forms "#(+(%1 %08))"))))
   (testing "#() zero params"
     (is (= '[(fn [] (rand))]
            (lang/m1clj->forms "#(rand())"))))

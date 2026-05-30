@@ -490,6 +490,23 @@
     (let [out (with-out-str (cli/inspect-lang {:lang "m1clj"}))]
       (is (str/includes? out "Lang: m1clj")))))
 
+;; Scar tissue (review B10b): the 'Supported' list must show only command
+;; keys, not :form-shape / :extensions metadata.
+(deftest inspect-lang-omits-non-command-keys
+  (let [out (with-out-str (cli/inspect-lang {:lang "clj"}))]
+    (is (str/includes? out "format"))
+    (is (str/includes? out "to-clj"))
+    (is (not (str/includes? out "form-shape")))
+    (is (not (str/includes? out "extensions")))))
+
+;; Scar tissue (review B10c): a blank version.txt must fall back, not print
+;; "meme " with a trailing space.
+(deftest version-blank-resource-falls-back
+  (with-redefs [slurp (fn [_] "   ")]
+    (let [out (with-out-str (cli/version nil))]
+      (is (str/includes? out "version unknown"))
+      (is (not (re-find #"meme \n" out))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: `run` used to slurp outside its try, so a missing or
 ;; unreadable file produced a raw java.io.FileNotFoundException stack trace

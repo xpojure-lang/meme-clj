@@ -10,8 +10,8 @@
   with no notation data.
 
   Field shapes:
-    pos     — {:line :col :end-line :end-col :offset :end-offset :file}
-              (nil on programmatically constructed nodes)
+    pos     — {:line :col} (nil on programmatically constructed nodes).
+              (End/offset/file spans are not currently populated.)
     trivia  — [{:type :comment|:whitespace|:discard, :raw \"...\"} ...]
               leading trivia, in source order
     raw     — preserved source text where escape spellings differ from

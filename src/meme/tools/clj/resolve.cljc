@@ -56,7 +56,11 @@
                 (let [ch (nth inner i)]
                   (if (= ch \\)
                     (if (>= (inc i) len)
-                      (errors/meme-error "Unterminated escape sequence in string" loc)
+                      ;; Trailing backslash with no following char can only arise
+                      ;; from EOF mid-escape — tag :incomplete so the REPL treats
+                      ;; it as a continuation (Clojure: "EOF while reading string").
+                      (errors/meme-error "Unterminated escape sequence in string"
+                                         (assoc loc :incomplete true))
                       (let [esc (nth inner (inc i))]
                         (if-let [replacement (get string-escapes esc)]
                           (recur (+ i 2) #?(:clj (.append sb replacement) :cljs (do (.push sb replacement) sb)))

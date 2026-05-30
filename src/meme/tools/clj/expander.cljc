@@ -220,7 +220,8 @@
 
     ;; nil, boolean, regex — explicit quote (matches Clojure's SyntaxQuoteReader)
     (or (nil? form) (true? form) (false? form)
-        #?(:clj (instance? java.util.regex.Pattern form)))
+        #?(:clj (instance? java.util.regex.Pattern form)
+           :cljs (instance? js/RegExp form)))
     (list 'quote form)
 
     ;; Keyword, number, string, char — self-quoting
@@ -295,6 +296,12 @@
      (with-meta (into #{} (map #(expand-syntax-quotes % opts)) form)
                 (meta form))
 
+     ;; Tagged literals — recurse into the interior so a bare ~/~@ there hits
+     ;; the unquote? branches (which throw when not :inside-sq). Portable
+     ;; :tag/:form access (no host .-tag/.-form interop, which crashes on bb).
+     (tagged-literal? form)
+     (tagged-literal (:tag form) (expand-syntax-quotes (:form form) opts))
+
      :else form)))
 
 (defn- check-no-leftover-unquotes!
@@ -320,6 +327,7 @@
                            (check-no-leftover-unquotes! v))
                          form)
     (set? form)    (run! check-no-leftover-unquotes! form)
+    (tagged-literal? form) (check-no-leftover-unquotes! (:form form))
     :else nil))
 
 (defn expand-forms

@@ -874,3 +874,19 @@
       (is (re-find #";;c" out))
       (is (str/includes? out "^::a"))
       (is (str/includes? out "^::b")))))
+
+;; Scar tissue (review B9): a leading comment on a binding key inflated the
+;; columnar key width (comment-doc's hardline counted as horizontal width),
+;; over-padding sibling keys. Measure the comment-free key width instead.
+(deftest canon-binding-key-width-excludes-leading-comment
+  (let [out (lang/format-m1clj "let([x 1\n     ;; comment about y\n     y 2]\n  x)" {:width 40})]
+    (testing "the comment-free key keeps a single space before its value"
+      (is (re-find #"\[x 1\n" out))
+      (is (not (re-find #"x {2,}1" out))))
+    (testing "the comment is still emitted"
+      (is (re-find #";; comment about y" out)))))
+
+;; Scar tissue (review B10i): forms->clj (plain-form path) does NOT collapse
+;; (quote x) to 'x — pins the behavior the corrected docstring now describes.
+(deftest forms->clj-quote-not-collapsed
+  (is (= "(quote x)" (lang/forms->clj [(list 'quote 'x)]))))

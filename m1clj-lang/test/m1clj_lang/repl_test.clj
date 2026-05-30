@@ -187,3 +187,24 @@
          (catch clojure.lang.ExceptionInfo e
            (is (= :m1clj/missing-grammar (:type (ex-data e))))
            (is (re-find #"requires :grammar" (ex-message e)))))))
+
+;; Scar tissue (review B8): EOF-mid-token cases the REPL must treat as
+;; continuations (:incomplete), not reject (:invalid) or accept (:complete).
+(deftest input-state-incomplete-escaped-quote-string
+  (testing "string ending in an escaped quote at EOF is :incomplete"
+    (is (= :incomplete (input-state (str \" "abc" \\ \"))))
+    (is (= :incomplete (input-state (str \" \\ \"))))))
+
+(deftest input-state-incomplete-discard
+  (testing "lone #_ at EOF is :incomplete; #_ with a target is complete"
+    (is (= :incomplete (input-state "#_")))
+    (is (= :complete (input-state "#_foo")))))
+
+;; Scar tissue (review B10d): input-state must run the RC-eval pipeline like the
+;; live loop, so a malformed reader conditional is :invalid, not :complete.
+(deftest input-state-malformed-reader-conditional-is-invalid
+  (testing "malformed #?(:clj) (odd forms) is :invalid"
+    (is (= :invalid (input-state "#?(:clj)"))))
+  (testing "well-formed reader conditionals stay :complete"
+    (is (= :complete (input-state "#?(:clj 1)")))
+    (is (= :complete (input-state "#?(:clj 1 :cljs 2)")))))

@@ -98,13 +98,13 @@
       (errors/meme-error "Map must contain an even number of forms" (:pos n)))
     (let [ks (take-nth 2 items)]
       (when-let [dup (first-duplicate ks)]
-        (errors/meme-error (str "Duplicate key: " (pr-str dup)) (:pos n))))
+        (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n))))
     (apply array-map items)))
 
 (defn- lower-set [n opts]
   (let [items (lower-children (:children n) opts)]
     (when-let [dup (first-duplicate items)]
-      (errors/meme-error (str "Duplicate key: " (pr-str dup)) (:pos n)))
+      (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n)))
     (set items)))
 
 (defn- lower-quote [n opts]
@@ -295,7 +295,7 @@
                         :else k))
         qualified-ks (mapv (comp qualify-key first) pairs)
         _ (when-let [dup (first-duplicate qualified-ks)]
-            (errors/meme-error (str "Duplicate key: " (pr-str dup)) (:pos n)))]
+            (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n)))]
     (into (array-map)
           (map (fn [k [_ v]] [k v]) qualified-ks pairs))))
 

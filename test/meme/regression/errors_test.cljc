@@ -227,3 +227,17 @@
   (testing "valid unicode escapes still work"
     (is (some? (lang/m1clj->forms "\"\\u0041\"")))
     (is (some? (lang/m1clj->forms "\"\\uFFFF\"")))))
+
+;; Scar tissue (review B10f): the duplicate-key error message must show the
+;; resolved/canonical value, not the CljRaw wrapper record.
+(deftest duplicate-key-message-unwraps-raw-notation
+  (testing "unicode-escaped char key collision shows the char, not CljRaw (portable)"
+    (let [e (try (lang/m1clj->forms "{\\u0041 :a \\A :b}")
+                 (catch #?(:clj Exception :cljs js/Error) ex ex))]
+      (is (re-find #"Duplicate key" (ex-message e)))
+      (is (not (str/includes? (ex-message e) "CljRaw")))))
+  #?(:clj
+     (testing "hex key collision shows the resolved number (JVM)"
+       (let [e (try (lang/m1clj->forms "{0x1 :a 1 :b}")
+                    (catch Exception ex ex))]
+         (is (re-find #"Duplicate key: 1\b" (ex-message e)))))))

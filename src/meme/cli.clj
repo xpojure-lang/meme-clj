@@ -442,12 +442,12 @@
   [{:keys [lang]}]
   (let [[lang-name l] (get-lang lang nil)]
     (println (str "Lang: " (name lang-name)))
-    (println (str "  Supported: " (str/join ", " (map name (filter keyword? (keys l))))))))
+    (println (str "  Supported: " (str/join ", " (map name (registry/command-keys l)))))))
 
 (defn version
   "Print the meme version."
   [_]
-  (println (if-let [v (some-> (io/resource "meme/version.txt") slurp str/trim)]
+  (println (if-let [v (some-> (io/resource "meme/version.txt") slurp str/trim not-empty)]
              (str "meme " v) "meme (version unknown)")))
 
 (defn help
@@ -542,6 +542,12 @@
             ;; regex that pattern-matched the English "Coerce" message
             ;; and would miss other failure modes (e.g. :require).
             (= :org.babashka/cli (:type data))
+            (do (binding [*out* *err*] (println (str "Error: " (ex-message e))))
+                (System/exit 1))
+
+            ;; User-facing errors (e.g. registry/check-support: unsupported
+            ;; command for a lang) — one clean line, not a raw stack-trace dump.
+            (:meme/user-error data)
             (do (binding [*out* *err*] (println (str "Error: " (ex-message e))))
                 (System/exit 1))
 

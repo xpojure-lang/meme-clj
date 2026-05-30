@@ -877,3 +877,52 @@
                             (tokenizer/tokenize "🎉"))]
       (is (= 1 (count invalids)))
       (is (= "🎉" (:raw (first invalids)))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (review B8): EOF-mid-token must be :incomplete (continuation),
+;; over-length octal char must be rejected, and C0 separators are whitespace
+;; on both platforms.
+;; ---------------------------------------------------------------------------
+
+(deftest eof-string-escape-incomplete
+  (testing "a string ending in an escaped quote at EOF is :incomplete (Clojure: EOF while reading)"
+    (let [e (try (lang/m1clj->forms (str \" "abc" \\ \"))
+                 (catch #?(:clj Exception :cljs :default) e e))]
+      (is (true? (:incomplete (ex-data e)))))
+    (let [e (try (lang/m1clj->forms (str \" \\ \"))
+                 (catch #?(:clj Exception :cljs :default) e e))]
+      (is (true? (:incomplete (ex-data e)))))))
+
+#?(:clj
+   (deftest octal-char-literal-overlength-rejected
+     (testing "a 4th octal digit makes \\o0000 over-length → rejected (not split into char + number)"
+       (is (thrown-with-msg? Exception #"Invalid character literal"
+                             (lang/m1clj->forms (str \\ "o0000"))))
+       (is (thrown-with-msg? Exception #"Invalid character literal"
+                             (lang/m1clj->forms (str \\ "o7777")))))
+     (testing "a non-octal digit 8/9 after the run is still rejected"
+       (is (thrown-with-msg? Exception #"Invalid"
+                             (lang/m1clj->forms (str \\ "o18")))))
+     (testing "negative control: a valid 3-octal-digit char is a single form"
+       (is (= 1 (count (lang/m1clj->forms (str \\ "o377"))))))))
+
+(deftest discard-at-eof-incomplete
+  (testing "lone #_ at EOF is :incomplete (Clojure: EOF while reading)"
+    (let [e (try (lang/m1clj->forms "#_")
+                 (catch #?(:clj Exception :cljs :default) e e))]
+      (is (some? e))
+      (is (re-find #"end of input" (ex-message e)))
+      (is (true? (:incomplete (ex-data e))))))
+  (testing "#_ followed by only whitespace is also :incomplete"
+    (let [e (try (lang/m1clj->forms "#_ ")
+                 (catch #?(:clj Exception :cljs :default) e e))]
+      (is (true? (:incomplete (ex-data e))))))
+  (testing "negative control: #_foo discards its target, 1 #_ 2 → [1]"
+    (is (= '[] (lang/m1clj->forms "#_foo")))
+    (is (= '[1] (lang/m1clj->forms "1 #_ 2")))))
+
+(deftest c0-info-separators-are-whitespace
+  (testing "U+001C–U+001F split symbols on both platforms (match JVM/Clojure)"
+    (doseq [c [0x1C 0x1D 0x1E 0x1F]]
+      (is (= '[a b] (lang/m1clj->forms (str "a" (char c) "b")))
+          (str "separator code " c " should split two symbols")))))

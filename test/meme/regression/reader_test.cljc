@@ -325,6 +325,18 @@
                           #"[Ii]nvalid % parameter"
                           (lang/m1clj->forms "#(inc(%0))")))))
 
+;; Scar tissue (review B8): leading-zero arg literals are rejected, matching
+;; Clojure ("arg literal must be %, %& or %integer").
+(deftest leading-zero-percent-param-rejected
+  (testing "%020 / %01 are rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Ii]nvalid % parameter"
+                          (lang/m1clj->forms "#(inc(%020))")))
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Ii]nvalid % parameter"
+                          (lang/m1clj->forms "#(%01)"))))
+  (testing "negative control: %1..%20 (no leading zero) still valid"
+    (is (some? (lang/m1clj->forms "#(%1)")))
+    (is (some? (lang/m1clj->forms "#(%20)")))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: bare % and numbered %N mixed in #() forms.
 ;; Covered by dispatch_test.cljc anon-fn tests.
