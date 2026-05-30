@@ -766,7 +766,35 @@
          (is (= 1 (count (str (:value (first forms))))))))
      (testing "\\7 single octal digit"
        (let [forms (lang/m1clj->forms "\"\\7\"")]
-         (is (= 1 (count (str (:value (first forms))))))))))
+         (is (= 1 (count (str (:value (first forms))))))))
+     ;; Clojure rejects a non-octal digit/letter following a short (<3-digit)
+     ;; octal escape ("Invalid digit"); meme used to swallow it as a literal
+     ;; char, silently producing a different string value on the eval path.
+     (testing "\\18 — digit 8 after one octal digit errors"
+       (is (thrown-with-msg? Exception #"Invalid digit"
+                             (lang/m1clj->forms "\"\\18\""))))
+     (testing "\\77x — letter after two octal digits errors"
+       (is (thrown-with-msg? Exception #"Invalid digit"
+                             (lang/m1clj->forms "\"\\77x\""))))
+     (testing "\\1a — letter after one octal digit errors"
+       (is (thrown-with-msg? Exception #"Invalid digit"
+                             (lang/m1clj->forms "\"\\1a\""))))
+     (testing "\\1234 — exactly 3 octal digits (\\123 = S) then literal 4"
+       (is (= "S4" (:value (first (lang/m1clj->forms "\"\\1234\""))))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: \o18 / \o8 / \o9 silently split into an octal char + a number
+;; instead of erroring like Clojure ("Invalid digit"). The lexer now consumes
+;; the trailing 8/9 so resolve-char rejects the malformed literal. (\og — a
+;; letter, no octal digits — stays the documented char-o + symbol split.)
+;; ---------------------------------------------------------------------------
+
+(deftest octal-char-invalid-digit-errors
+  (doseq [src ["\\o18" "\\o8" "\\o9" "\\o78"]]
+    (testing src
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
+                            #"Invalid (octal|character)"
+                            (lang/m1clj->forms src))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: invalid % params (%-1, %foo) rejected inside #().

@@ -81,6 +81,19 @@
                                          code (Integer/parseInt oct-str 8)]
                                      (when (> code 0377)
                                        (errors/meme-error (str "Octal escape out of range: \\" oct-str) loc))
+                                     ;; Clojure errors "Invalid digit" when fewer
+                                     ;; than 3 octal digits are followed by a
+                                     ;; non-octal alphanumeric (e.g. \18, \77x):
+                                     ;; the loop above stops at the bad char and
+                                     ;; would otherwise treat it as a literal,
+                                     ;; silently producing a different string.
+                                     (when (and (< (- oct-end start) 3) (< oct-end len)
+                                                (let [c (int (nth inner oct-end))]
+                                                  (or (and (>= c (int \0)) (<= c (int \9)))
+                                                      (and (>= c (int \a)) (<= c (int \z)))
+                                                      (and (>= c (int \A)) (<= c (int \Z))))))
+                                       (errors/meme-error
+                                         (str "Invalid digit: " (nth inner oct-end)) loc))
                                      (vreset! has-unicode? true)
                                      (recur oct-end (.append sb (char code))))
                                    (errors/meme-error (str "Unsupported escape sequence \\" esc " in string") loc)))
@@ -394,6 +407,17 @@
     ;; errors when :: keywords appear in non-matching reader-cond branches
     ;; (e.g. #?(:clj ::foo :cljs :bar) — ::foo must not error on CLJS).
     (forms/deferred-auto-keyword raw)))
+
+(defn resolve-namespaced-map-alias
+  "Resolve a `#::alias{...}` map prefix to its target namespace name, reusing
+   the same `:resolve-keyword` fn the `::alias/kw` path uses (it consults
+   ns-aliases). Returns the resolved namespace string. With no resolver
+   (tooling without ns context) the alias is returned verbatim — preserving
+   prior behavior — whereas native Clojure always resolves it."
+  [alias resolve-fn loc]
+  (if resolve-fn
+    (namespace (resolve-auto-keyword (str "::" alias "/_") loc resolve-fn))
+    alias))
 
 ;; ---------------------------------------------------------------------------
 ;; Tagged literals

@@ -313,8 +313,13 @@
           _ (when (and (str/blank? ns-name) (not auto-resolve?))
               (errors/meme-error "Namespaced map must specify a namespace"
                                  (node-loc node)))
-          ;; Blank qual-ns (bare #::{}) skips qualification — keys stay unqualified
-          qual-ns ns-name
+          ;; #::alias resolves the alias to its target namespace (same resolver
+          ;; as ::alias/kw); #:ns uses the literal namespace; bare #::{} (blank)
+          ;; stays unqualified.
+          qual-ns (if (and auto-resolve? (not (str/blank? ns-name)))
+                    (resolve/resolve-namespaced-map-alias
+                      ns-name (:resolve-keyword opts) (node-loc node))
+                    ns-name)
           items (read-children (:children node) opts)
           _ (when (odd? (count items))
               (errors/meme-error "Namespaced map must contain even number of forms"

@@ -201,6 +201,19 @@
        (is (= "#::{:a 1}" (lang/format-m1clj "#::{:a 1}" nil))))))
 
 ;; ---------------------------------------------------------------------------
+;; #::alias{...} resolves the alias to its target namespace (via :resolve-keyword)
+;; ---------------------------------------------------------------------------
+
+#?(:clj
+   (deftest parse-auto-resolve-namespaced-map-alias
+     (testing "#::alias{...} qualifies keys with the resolved namespace, not the alias"
+       (let [rk (fn [_raw] :clojure.string/_)
+             result (first (lang/m1clj->forms "#::str{:a 1 :b 2}" {:resolve-keyword rk}))]
+         (is (= 1 (:clojure.string/a result)))
+         (is (= 2 (:clojure.string/b result)))
+         (is (nil? (:str/a result)) "alias must be resolved, not used verbatim")))))
+
+;; ---------------------------------------------------------------------------
 ;; Reader conditionals — m1clj->forms always returns CljReaderConditional
 ;; records. step-evaluate-reader-conditionals materializes them for eval
 ;; paths (see stages-test and run-test for that coverage).

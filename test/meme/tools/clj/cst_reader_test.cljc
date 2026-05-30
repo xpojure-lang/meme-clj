@@ -78,6 +78,20 @@
     (let [form (read1 "::foo" {:resolve-keyword (fn [_raw] :resolved/foo)})]
       (is (= :resolved/foo form)))))
 
+(deftest read-namespaced-map-alias-with-resolver
+  ;; #::alias{...} resolves the alias to its target namespace via the same
+  ;; :resolve-keyword fn as ::alias/kw — previously the raw alias text was
+  ;; used verbatim, qualifying keys to the wrong namespace.
+  (testing "#::alias{...} resolves the alias"
+    (is (= {:clojure.string/a 1 :clojure.string/b 2}
+           (read1 "#::str{:a 1 :b 2}" {:resolve-keyword (fn [_raw] :clojure.string/_)}))))
+  (testing "bare #::{...} stays unqualified (resolver not consulted)"
+    (is (= {:a 1} (read1 "#::{:a 1}" {:resolve-keyword (fn [_raw] :x/_)}))))
+  (testing "literal #:ns{...} uses the namespace verbatim (no resolution)"
+    (is (= {:foo/a 1} (read1 "#:foo{:a 1}" {:resolve-keyword (fn [_raw] :clojure.string/_)}))))
+  (testing "no resolver — alias kept verbatim (prior behavior preserved)"
+    (is (= {:str/a 1} (read1 "#::str{:a 1}" nil)))))
+
 ;; ---------------------------------------------------------------------------
 ;; Atoms: numbers, strings, chars, regex
 ;; ---------------------------------------------------------------------------

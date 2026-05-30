@@ -152,12 +152,28 @@
             hex-end))
 
         (= next-ch \o)
-        (loop [i (+ pos 2) cnt 0]
-          (if (and (< i len) (< cnt 3)
-                   (let [c (lexer/char-code (.charAt source i))]
-                     (and (>= c 0x30) (<= c 0x37))))
-            (recur (inc i) (inc cnt))
-            i))
+        (let [oct-end (loop [i (+ pos 2) cnt 0]
+                        (if (and (< i len) (< cnt 3)
+                                 (let [c (lexer/char-code (.charAt source i))]
+                                   (and (>= c 0x30) (<= c 0x37))))
+                          (recur (inc i) (inc cnt))
+                          i))]
+          ;; A decimal digit 8/9 immediately after the octal run can never be a
+          ;; valid octal char (Clojure: "Invalid digit"). Consume the contiguous
+          ;; digit run so the malformed literal reaches resolve-char, which
+          ;; rejects \oNNN<8|9> — rather than silently splitting \o18 into the
+          ;; char \o1 plus the number 8. \og (a letter, no octal digits) stays
+          ;; the documented char-o + symbol split, unaffected.
+          (if (and (< oct-end len)
+                   (let [c (lexer/char-code (.charAt source oct-end))]
+                     (and (>= c 0x38) (<= c 0x39))))
+            (loop [i oct-end]
+              (if (and (< i len)
+                       (let [c (lexer/char-code (.charAt source i))]
+                         (and (>= c 0x30) (<= c 0x39))))
+                (recur (inc i))
+                i))
+            oct-end))
 
         (let [c (lexer/char-code next-ch)]
           (and (>= c 0x61) (<= c 0x7A)))

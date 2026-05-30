@@ -44,7 +44,16 @@
   (testing "\\o7 — octal escape, 1 digit"
     (is (= 3 (lex/consume-char-literal "\\o7" 3 0))))
   (testing "\\o377 — octal escape, max 3 digits"
-    (is (= 5 (lex/consume-char-literal "\\o377" 5 0)))))
+    (is (= 5 (lex/consume-char-literal "\\o377" 5 0))))
+  ;; A decimal digit 8/9 after the octal run is consumed into the (malformed)
+  ;; literal so resolve-char can reject it, instead of splitting \o18 into the
+  ;; char \o1 plus the number 8.
+  (testing "\\o18 — trailing 8 consumed into the malformed literal"
+    (is (= 4 (lex/consume-char-literal "\\o18" 4 0))))
+  (testing "\\o8 — no octal digits, trailing 8 consumed"
+    (is (= 3 (lex/consume-char-literal "\\o8" 3 0))))
+  (testing "\\o9 — no octal digits, trailing 9 consumed"
+    (is (= 3 (lex/consume-char-literal "\\o9" 3 0)))))
 
 ;; ---------------------------------------------------------------------------
 ;; consume-symbol — pos points AT the first symbol char; returns end-pos.

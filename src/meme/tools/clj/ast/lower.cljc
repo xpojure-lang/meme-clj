@@ -260,8 +260,12 @@
       (vary-meta target merge merged-meta))))
 
 (defn- lower-namespaced-map [n opts]
-  (let [{:keys [ns inner]} n
-        qual-ns ns
+  (let [{:keys [ns auto-resolve? inner]} n
+        ;; #::alias resolves the alias to its target namespace (same resolver as
+        ;; ::alias/kw); #:ns uses the literal namespace; bare #::{} stays blank.
+        qual-ns (if (and auto-resolve? (not (str/blank? ns)))
+                  (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
+                  ns)
         items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs inner)))
         _ (when (odd? (count items))
             (errors/meme-error "Namespaced map must contain even number of forms" (:pos n)))
