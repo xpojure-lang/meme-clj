@@ -22,6 +22,19 @@ assert(=(4 count(spliced)))
 assert(=(0 first(spliced)))
 assert(=(3 last(spliced)))
 
+;; #?@ splicing inside a MAP literal — the map's entry count isn't known
+;; until the splice materializes, so the eval path defers map construction
+;; (CljDeferredMap) and walk-rc completes it. Runs on native-image here.
+def(spliced-map {:x 1 #?@(:clj [:a 1 :b 2] :default [:a 9 :b 9])})
+assert(=(3 count(spliced-map)))
+assert(=(1 :x(spliced-map)))
+assert(contains?(spliced-map :a))
+
+;; #?@ splicing inside a NAMESPACED map — spliced bare keys get qualified.
+def(spliced-nsmap #:car{:wheels 4 #?@(:clj [:doors 2] :default [:doors 2])})
+assert(=(4 :car/wheels(spliced-nsmap)))
+assert(=(2 :car/doors(spliced-nsmap)))
+
 ;; Unknown tagged literal as top-level data — exercises step-evaluate-reader-
 ;; conditionals' walk-rc tagged-literal branch (it walks every form).
 def(tl '#foo/bar [1 2])

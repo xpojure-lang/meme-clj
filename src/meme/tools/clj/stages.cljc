@@ -206,6 +206,30 @@
     (forms/raw? form) [form]
     (forms/deferred-auto-keyword? form) [form]
 
+    ;; Deferred map (#?@ splice in a map / namespaced-map literal) — must be
+    ;; tested BEFORE map?, since a defrecord satisfies map?. Materialize the
+    ;; splice, re-check parity now that the entry count is known, qualify
+    ;; keys (namespaced maps), then build the real map.
+    (forms/deferred-map? form)
+    (let [walked (vec (mapcat #(walk-rc % platform) (:items form)))
+          qual-ns (:qual-ns form)]
+      (when (odd? (count walked))
+        (errors/meme-error "Map must contain an even number of forms"
+                           (select-keys (meta form) [:line :col])))
+      (let [kvs (if (str/blank? qual-ns)
+                  walked
+                  ;; #:ns{…} / #::alias{…}: qualify bare keys with qual-ns,
+                  ;; leave already-namespaced keys untouched (cst-reader parity).
+                  (mapcat (fn [[k v]]
+                            [(if (and (keyword? k) (nil? (namespace k)))
+                               (keyword qual-ns (name k))
+                               k)
+                             v])
+                          (partition 2 walked)))]
+        ;; apply array-map throws "Duplicate key" on collisions, matching the
+        ;; plain map? branch below and cst-reader's literal-map behavior.
+        [(with-meta (apply array-map kvs) (meta form))]))
+
     ;; Collections — rebuild via mapcat so splicing flows naturally.
     (seq? form)
     [(with-meta (apply list (mapcat #(walk-rc % platform) form)) (meta form))]

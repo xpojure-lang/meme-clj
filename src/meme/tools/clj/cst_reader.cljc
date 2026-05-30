@@ -51,6 +51,13 @@
   (let [freqs (frequencies (map canonical-key coll))]
     (first (filter #(> (get freqs (canonical-key %)) 1) coll))))
 
+(defn- splicing-rc?
+  "Is x an unmaterialized splicing reader conditional (#?@)? Only #?@ can
+   change a collection's element count, so only its presence forces a map
+   literal to be deferred until step-evaluate-reader-conditionals runs."
+  [x]
+  (and (forms/clj-reader-conditional? x) (forms/rc-splicing? x)))
+
 (defn- check-closed!
   "Throw with :incomplete true if a delimited node has no closing token.
    The REPL uses :incomplete to distinguish multi-line continuation from errors."
@@ -212,13 +219,19 @@
     :map
     (let [_ (check-closed! node "map")
           items (read-children (:children node) opts)]
-      (when (odd? (count items))
-        (errors/meme-error "Map must contain an even number of forms"
-                           (node-loc node)))
-      (let [ks (take-nth 2 items)]
-        (when-let [dup (first-duplicate ks)]
-          (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node))))
-      (apply array-map items))
+      (if (some splicing-rc? items)
+        ;; A #?@ splice can change the entry count — defer until the eval
+        ;; pipeline materializes it (step-evaluate-reader-conditionals).
+        ;; Parity and duplicate-key checks happen post-materialization.
+        (with-meta (forms/->CljDeferredMap (vec items) nil) (node-loc node))
+        (do
+          (when (odd? (count items))
+            (errors/meme-error "Map must contain an even number of forms"
+                               (node-loc node)))
+          (let [ks (take-nth 2 items)]
+            (when-let [dup (first-duplicate ks)]
+              (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node))))
+          (apply array-map items))))
 
     :set
     (let [_ (check-closed! node "set")
@@ -320,22 +333,26 @@
                     (resolve/resolve-namespaced-map-alias
                       ns-name (:resolve-keyword opts) (node-loc node))
                     ns-name)
-          items (read-children (:children node) opts)
-          _ (when (odd? (count items))
-              (errors/meme-error "Namespaced map must contain even number of forms"
-                                 (node-loc node)))
-          pairs (partition 2 items)
-          qualify-key (fn [k]
-                        (if (and (keyword? k) (nil? (namespace k))
-                                 (not (str/blank? qual-ns)))
-                          (keyword qual-ns (name k))
-                          k))
-          qualified-ks (mapv (comp qualify-key first) pairs)
-          _ (when-let [dup (first-duplicate qualified-ks)]
-              (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node)))
-          resolved (into (array-map)
-                         (map (fn [k [_ v]] [k v]) qualified-ks pairs))]
-      resolved)
+          items (read-children (:children node) opts)]
+      (if (some splicing-rc? items)
+        ;; Defer #?@-completed namespaced maps; walk-rc materializes, then
+        ;; qualifies keys with qual-ns and checks parity post-splice.
+        (with-meta (forms/->CljDeferredMap (vec items) qual-ns) (node-loc node))
+        (let [_ (when (odd? (count items))
+                  (errors/meme-error "Namespaced map must contain even number of forms"
+                                     (node-loc node)))
+              pairs (partition 2 items)
+              qualify-key (fn [k]
+                            (if (and (keyword? k) (nil? (namespace k))
+                                     (not (str/blank? qual-ns)))
+                              (keyword qual-ns (name k))
+                              k))
+              qualified-ks (mapv (comp qualify-key first) pairs)
+              _ (when-let [dup (first-duplicate qualified-ks)]
+                  (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node)))
+              resolved (into (array-map)
+                             (map (fn [k [_ v]] [k v]) qualified-ks pairs))]
+          resolved)))
 
     :reader-cond
     ;; The reader always preserves #?/#?@ as CljReaderConditional records.

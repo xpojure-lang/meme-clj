@@ -551,6 +551,62 @@
        :cljs (is (= ['(identity 42)] (eval-rc-forms "#?(:cljs identity)(42)"))))))
 
 ;; ---------------------------------------------------------------------------
+;; Scar tissue: #?@ splicing inside a map / namespaced-map literal.
+;; The even-count + duplicate-key checks must run AFTER the splice
+;; materializes, not at read time (where the unmaterialized
+;; CljReaderConditional counts as a single item and trips the parity
+;; check prematurely). Mirrors Clojure's `:read-cond :allow` (eval path),
+;; which materializes during read then validates. Matches the oracle:
+;;   (read-string {:read-cond :allow} "{:x 1 #?@(:clj [:a 1 :b 2])}")
+;;   => {:x 1, :a 1, :b 2}
+;; The AST/tooling path (m1clj->forms) keeps rejecting — `:read-cond
+;; :preserve` parity (a ReaderConditional inside a map isn't representable
+;; as a Clojure map). See map-splice-tooling-path-still-rejects below.
+;; ---------------------------------------------------------------------------
+
+(deftest splice-reader-conditional-in-map
+  (testing "#?@ completes an otherwise-odd map literal on the eval path"
+    (is (= [{:x 1 :a 1 :b 2}]
+           (eval-rc-forms #?(:clj "{:x 1 #?@(:clj [:a 1 :b 2])}"
+                             :cljs "{:x 1 #?@(:cljs [:a 1 :b 2])}")))))
+  (testing "#?@ as the whole map body"
+    (is (= [{:a 1 :b 2}]
+           (eval-rc-forms #?(:clj "{#?@(:clj [:a 1 :b 2])}"
+                             :cljs "{#?@(:cljs [:a 1 :b 2])}")))))
+  (testing "#?@ at the front of a map literal"
+    (is (= [{:a 1 :b 2 :z 9}]
+           (eval-rc-forms #?(:clj "{#?@(:clj [:a 1 :b 2]) :z 9}"
+                             :cljs "{#?@(:cljs [:a 1 :b 2]) :z 9}")))))
+  (testing "non-matching platform splice drops to an even (empty) contribution"
+    (is (= [{:x 1}]
+           (eval-rc-forms #?(:clj "{:x 1 #?@(:cljs [:a 1])}"
+                             :cljs "{:x 1 #?@(:clj [:a 1])}")))))
+  (testing "non-splicing #? as a map VALUE still works (no deferral needed)"
+    (is (= [{:x 1}]
+           (eval-rc-forms #?(:clj "{:x #?(:clj 1 :cljs 2)}"
+                             :cljs "{:x #?(:cljs 1 :clj 2)}")))))
+  (testing "#?@ producing a genuinely odd map errors AFTER materialization"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"even number of forms"
+                          (eval-rc-forms #?(:clj "{:x 1 #?@(:clj [:a])}"
+                                            :cljs "{:x 1 #?@(:cljs [:a])}"))))))
+
+(deftest splice-reader-conditional-in-namespaced-map
+  (testing "#?@ completes a namespaced map; spliced keys are qualified"
+    (is (= [{:foo/x 1 :foo/a 1 :foo/b 2}]
+           (eval-rc-forms #?(:clj "#:foo{:x 1 #?@(:clj [:a 1 :b 2])}"
+                             :cljs "#:foo{:x 1 #?@(:cljs [:a 1 :b 2])}")))))
+  (testing "already-qualified spliced keys keep their namespace"
+    (is (= [{:foo/x 1 :bar/a 1}]
+           (eval-rc-forms #?(:clj "#:foo{:x 1 #?@(:clj [:bar/a 1])}"
+                             :cljs "#:foo{:x 1 #?@(:cljs [:bar/a 1])}"))))))
+
+(deftest map-splice-tooling-path-still-rejects
+  (testing "the AST/tooling path (m1clj->forms) rejects #?@ in a map — :read-cond :preserve parity"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"even number of forms"
+                          (lang/m1clj->forms #?(:clj "{:x 1 #?@(:clj [:a 1 :b 2])}"
+                                                :cljs "{:x 1 #?@(:cljs [:a 1 :b 2])}"))))))
+
+;; ---------------------------------------------------------------------------
 ;; Scar tissue: missing value for a platform keyword in reader conditional must
 ;; produce a specific error, not "Unexpected )".
 ;; Bug: parse-reader-cond-eval called parse-form which saw ) and threw a generic

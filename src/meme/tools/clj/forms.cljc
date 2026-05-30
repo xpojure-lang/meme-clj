@@ -88,6 +88,31 @@
   (boolean #?(:clj (:splicing? rc) :cljs (:splicing rc))))
 
 ;; ---------------------------------------------------------------------------
+;; Deferred map — a map literal whose entry count can't be known until a
+;; splicing reader conditional (#?@) materializes.
+;;
+;; `{:x 1 #?@(:clj [:a 1 :b 2])}` has an odd item count at read time (the
+;; unmaterialized CljReaderConditional is one item), so it can't be built
+;; as a Clojure map yet. The cst-reader emits this record instead; the
+;; eval path's step-evaluate-reader-conditionals splices the conditional,
+;; re-checks parity, qualifies keys (for namespaced maps), and builds the
+;; final map. Mirrors Clojure's `:read-cond :allow`, which materializes
+;; during read then validates. `qual-ns` is the namespace string for
+;; `#:ns{…}` / `#::alias{…}` maps (nil/blank for plain maps).
+;;
+;; This record never escapes the eval pipeline: walk-rc always lowers it
+;; to a real map. The AST/tooling path (ast.build/ast.lower) never produces
+;; it — it keeps rejecting #?@-in-map to match `:read-cond :preserve`.
+;; ---------------------------------------------------------------------------
+
+(defrecord CljDeferredMap [items qual-ns])
+
+(defn deferred-map?
+  "Is x a deferred map awaiting reader-conditional materialization?"
+  [x]
+  (instance? CljDeferredMap x))
+
+;; ---------------------------------------------------------------------------
 ;; Syntax-quote / unquote / unquote-splicing AST nodes
 ;;
 ;; These preserve syntax-quote structure through the pipeline instead of
