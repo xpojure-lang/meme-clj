@@ -321,10 +321,17 @@
   (is (= "swap!(state update(:count inc))"
          (fmt-flat/format-form '(swap! state (update :count inc))))))
 
-#?(:clj
-   (deftest print-tagged-literal
-     (is (= "#inst \"2024-01-01\""
-            (fmt-flat/format-form (tagged-literal 'inst "2024-01-01"))))))
+;; Portable (JVM + CLJS): the printer's TaggedLiteral plain-form branch uses
+;; keyword access (:tag / :form), so it runs on every tier — including
+;; Babashka native-image, where host .-tag / .-form interop would throw.
+;; test/examples/tests/16_printer_host_interop.m1clj is the bb runtime guard;
+;; this is the functional output net.
+(deftest print-tagged-literal
+  (is (= "#inst \"2024-01-01\""
+         (fmt-flat/format-form (tagged-literal 'inst "2024-01-01"))))
+  (testing "unknown tag with a collection form recurses through the Doc tree"
+    (is (= "#foo/bar [1 2]"
+           (fmt-flat/format-form (tagged-literal 'foo/bar [1 2]))))))
 
 #?(:clj
    (deftest print-reader-conditional

@@ -128,3 +128,15 @@
       (is (= "\\a" char-out))
       (is (not (re-find #"\{" num-out)) "number node must not render as a map literal")
       (is (not (re-find #"\{" char-out)) "char node must not render as a map literal"))))
+
+;; ---------------------------------------------------------------------------
+;; Tagged-literal plain-form branch — portable keyword access (:tag / :form).
+;; Sovereign parity with m1clj / m2clj; functional output net for the bb
+;; host-interop fix (host .-tag / .-form would throw under native-image). The
+;; bb runtime guard is test/examples/tests/16_printer_host_interop.m1clj.
+;; ---------------------------------------------------------------------------
+
+(deftest print-tagged-literal
+  (testing "unknown tagged literal renders via the plain-form branch (JVM + CLJS)"
+    (is (= "#foo/bar [1 2]" (render (tagged-literal 'foo/bar [1 2]) ##Inf)))
+    (is (= "#inst \"2024-01-01\"" (render (tagged-literal 'inst "2024-01-01") ##Inf)))))

@@ -1,0 +1,28 @@
+; Printer host-interop guard (Babashka / GraalVM native-image).
+;
+; The guest printers' plain-form TaggedLiteral branch must use portable
+; keyword access (:tag / :form), NOT host clojure.lang.TaggedLiteral field
+; interop (.-tag / .-form), which throws MissingReflectionRegistrationError
+; under native-image. This is the ONLY tier where that path runs on
+; native-image; the crash is invisible to the JVM suite (reflection works
+; there) and to the CLJS suite (the branch was #?(:clj)-gated, absent on
+; CLJS). So this example is the load-bearing guard for Babashka.
+;
+; forms->m1clj feeds plain forms straight to the printer, exercising the
+; plain-form branch directly. (The CLI format / to-clj paths route through
+; the AST tier and its CljTagged node, which never reaches this branch —
+; the exposure is the library forms->X / format-X-forms entry points.)
+
+require('[m1clj-lang.api :as m])
+
+;; An unknown tagged literal (no data reader) stays a raw TaggedLiteral and
+;; reaches the printer's plain-form branch.
+def(tl tagged-literal('foo/bar [1 2]))
+assert(tagged-literal?(tl))
+
+;; The load-bearing assertion: printing it must not throw on native-image.
+assert(=("#foo/bar [1 2]" m/forms->m1clj([tl])))
+
+;; Nested inside a collection — the printer recurses into the literal's
+;; :form via the Doc tree (a second touch of the same branch).
+assert(=("[#foo/bar [1 2]]" m/forms->m1clj([[tl]])))

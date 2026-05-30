@@ -601,9 +601,13 @@
                        (str ":" (name form))))
 
         ;; Tagged literals need Doc-tree recursion, so handle separately.
-        #?@(:clj [(tagged-literal? form)
-                  (let [^clojure.lang.TaggedLiteral tl form]
-                    (render/doc-cat (render/text (str "#" (.-tag tl) " ")) (to-doc-inner (.-form tl) ctx)))])
+        ;; Portable keyword access (:tag / :form) — host .-tag / .-form field
+        ;; interop on clojure.lang.TaggedLiteral throws a GraalVM
+        ;; MissingReflectionRegistrationError under Babashka native-image.
+        ;; Unguarded so CLJS renders via the Doc tree too (it previously fell
+        ;; through to a flat values/emit-value-str string).
+        (tagged-literal? form)
+        (render/doc-cat (render/text (str "#" (:tag form) " ")) (to-doc-inner (:form form) ctx))
 
         :else
         (if-let [s (values/emit-value-str form pr-str)]
