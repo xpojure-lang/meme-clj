@@ -170,6 +170,14 @@
   (splice-and-filter
     (mapv #(cst->ast-node % opts) children)))
 
+(defn- without-discards
+  "Drop CljDiscard nodes from a children vec. read-children intentionally
+   retains discards (tooling sees them), but collection parity checks must
+   ignore them — a `#_` is not a form, so `{:a 1 #_:b :c 2}` is even, matching
+   cst-reader and clojure.core/read-string."
+  [items]
+  (filterv #(not (instance? meme.tools.clj.ast.nodes.CljDiscard %)) items))
+
 ;; ---------------------------------------------------------------------------
 ;; Main walker
 ;; ---------------------------------------------------------------------------
@@ -226,7 +234,10 @@
       :map
       (do (check-closed! node "map")
           (let [items (read-children (:children node) opts)]
-            (when (odd? (count items))
+            ;; Count only real forms — discards retained in `items` (and in
+            ;; :pairs, for tooling) must not flip parity. lower-map re-filters
+            ;; discards before building the runtime map.
+            (when (odd? (count (without-discards items)))
               (errors/meme-error "Map must contain an even number of forms" pos))
             (nodes/->CljMap (vec (partition-all 2 items)) pos trivia [])))
 
@@ -309,7 +320,7 @@
             (when (and (str/blank? ns-name) (not auto-resolve?))
               (errors/meme-error "Namespaced map must specify a namespace" pos))
             (let [items (read-children (:children node) opts)]
-              (when (odd? (count items))
+              (when (odd? (count (without-discards items)))
                 (errors/meme-error "Namespaced map must contain even number of forms" pos))
               (let [inner-map (nodes/->CljMap
                                 (vec (partition-all 2 items))

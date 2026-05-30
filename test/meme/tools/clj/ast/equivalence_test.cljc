@@ -175,7 +175,17 @@
   (doseq [src ["#_x"
                "#_x y"
                "[1 #_2 3]"
-               "f(#_arg x)"]]
+               "f(#_arg x)"
+               ;; Discards inside map / namespaced-map literals: a `#_` is not a
+               ;; form, so it must not flip the even-count parity check. The AST
+               ;; build path used to count retained discards and throw a spurious
+               ;; "even number of forms" error where cst-reader / read-string
+               ;; accept the input.
+               "{:a 1 #_:b :c 2}"
+               "{:a #_:x 1 :b 2}"
+               "{#_:x :a 1 :b 2}"
+               "#:foo{:a 1 #_:b :c 2}"
+               "#:foo{:a #_:x 1 :b 2}"]]
     (testing src
       (check-equiv src))))
 
