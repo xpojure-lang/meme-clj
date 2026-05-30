@@ -64,8 +64,14 @@
       "nil"   (nodes/->CljNil pos trivia)
       "true"  (nodes/->CljBool true pos trivia)
       "false" (nodes/->CljBool false pos trivia)
+      ;; Symbol validity, matching Clojure (mirrors cst-reader/read-atom):
+      ;; leading `/` only as the bare `/`; trailing `:` never; trailing `/`
+      ;; only as `/` or the `ns//` division form (foo//, clojure.core//).
       (do
-        (when (and (str/starts-with? raw "/") (not= raw "/"))
+        (when (or (and (str/starts-with? raw "/") (not= raw "/"))
+                  (str/ends-with? raw ":")
+                  (and (str/ends-with? raw "/") (not= raw "/")
+                       (not (str/ends-with? raw "//"))))
           (errors/meme-error (str "Invalid token: " raw) pos))
         (let [s (symbol raw)]
           (nodes/->CljSymbol (name s) (namespace s) pos trivia))))))
@@ -92,6 +98,11 @@
       (let [s (subs raw 1)]
         (cond
           (= s "/") (nodes/->CljKeyword "/" nil false pos trivia)
+          ;; :ns// — division keyword (ns + name "/"); precedes trailing-/ reject.
+          (and (str/ends-with? s "//")
+               (> (count s) 2)
+               (not (str/includes? (subs s 0 (- (count s) 2)) "/")))
+          (nodes/->CljKeyword "/" (subs s 0 (- (count s) 2)) false pos trivia)
           (or (= s "")
               (str/starts-with? s "/")
               (str/ends-with? s ":")

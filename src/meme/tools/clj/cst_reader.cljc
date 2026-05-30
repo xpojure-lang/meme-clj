@@ -89,12 +89,17 @@
         "nil" nil
         "true" true
         "false" false
-        ;; Reject symbols starting with `/` except the bare `/` division
-        ;; symbol. Matches Clojure: `/` is valid, but `//`, `//a`, `/foo`
-        ;; are invalid. `foo//bar`, `clojure.core//` stay valid (not
-        ;; caught here — they don't start with `/`).
+        ;; Symbol validity, matching Clojure's LispReader:
+        ;;  - leading `/` is invalid except the bare `/` division symbol
+        ;;    (`//`, `//a`, `/foo` are rejected).
+        ;;  - a trailing `:` is never valid (`a:` → error; `a:b` is fine).
+        ;;  - a trailing `/` is invalid except `/` itself and the `ns//`
+        ;;    division form (`foo//`, `clojure.core//` stay valid).
         (do
-          (when (and (str/starts-with? raw "/") (not= raw "/"))
+          (when (or (and (str/starts-with? raw "/") (not= raw "/"))
+                    (str/ends-with? raw ":")
+                    (and (str/ends-with? raw "/") (not= raw "/")
+                         (not (str/ends-with? raw "//"))))
             (errors/meme-error (str "Invalid token: " raw) loc))
           (symbol raw)))
 
@@ -111,6 +116,12 @@
             (cond
               ;; :/ — bare slash keyword, valid in Clojure as (keyword "/")
               (= s "/") (keyword "/")
+              ;; :ns// — division keyword (ns + name "/"), e.g. :a//,
+              ;; :clojure.core//. Must precede the trailing-`/` rejection.
+              (and (str/ends-with? s "//")
+                   (> (count s) 2)
+                   (not (str/includes? (subs s 0 (- (count s) 2)) "/")))
+              (keyword (subs s 0 (- (count s) 2)) "/")
               (or (= s "")                        ;; bare :
                   (str/starts-with? s "/")         ;; :/foo
                   (str/ends-with? s ":")           ;; :foo:
@@ -343,10 +354,15 @@
                                      (node-loc node)))
               pairs (partition 2 items)
               qualify-key (fn [k]
-                            (if (and (keyword? k) (nil? (namespace k))
-                                     (not (str/blank? qual-ns)))
+                            (cond
+                              ;; `_` namespace = explicit unqualify directive:
+                              ;; #:foo{:_/a 1} → {:a 1}. Clojure-compatible.
+                              (and (keyword? k) (= "_" (namespace k)))
+                              (keyword (name k))
+                              (and (keyword? k) (nil? (namespace k))
+                                   (not (str/blank? qual-ns)))
                               (keyword qual-ns (name k))
-                              k))
+                              :else k))
               qualified-ks (mapv (comp qualify-key first) pairs)
               _ (when-let [dup (first-duplicate qualified-ks)]
                   (errors/meme-error (str "Duplicate key: " (pr-str dup)) (node-loc node)))

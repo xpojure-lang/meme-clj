@@ -271,10 +271,15 @@
             (errors/meme-error "Namespaced map must contain even number of forms" (:pos n)))
         pairs (partition 2 items)
         qualify-key (fn [k]
-                      (if (and (keyword? k) (nil? (namespace k))
-                               (not (str/blank? qual-ns)))
+                      (cond
+                        ;; `_` namespace = explicit unqualify directive:
+                        ;; #:foo{:_/a 1} → {:a 1}. Clojure-compatible.
+                        (and (keyword? k) (= "_" (namespace k)))
+                        (keyword (clojure.core/name k))
+                        (and (keyword? k) (nil? (namespace k))
+                             (not (str/blank? qual-ns)))
                         (keyword qual-ns (clojure.core/name k))
-                        k))
+                        :else k))
         qualified-ks (mapv (comp qualify-key first) pairs)
         _ (when-let [dup (first-duplicate qualified-ks)]
             (errors/meme-error (str "Duplicate key: " (pr-str dup)) (:pos n)))]

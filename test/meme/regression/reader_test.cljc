@@ -607,6 +607,63 @@
                                                 :cljs "{:x 1 #?@(:cljs [:a 1 :b 2])}"))))))
 
 ;; ---------------------------------------------------------------------------
+;; Scar tissue: reader token-validation parity with clojure.core/read-string.
+;; The native reader diverged on trailing-punctuation symbols, char-literal
+;; greediness, the `_` unqualify directive, and `ns//` division keywords.
+;; Each case below matches the read-string oracle. Covers both reader
+;; pipelines: m1clj->forms (AST: ast.build/ast.lower) and stages/run (the
+;; eval-path cst-reader).
+;; ---------------------------------------------------------------------------
+
+(defn- cst-read [src]
+  (:forms (stages/run src {:grammar grammar/grammar})))
+
+(deftest symbol-trailing-punctuation-parity            ; D1
+  (testing "trailing `:` and trailing `/` are rejected (Clojure rejects them)"
+    (doseq [bad ["foo/" "a:" "a/b/" "ns:"]]
+      (is (thrown? #?(:clj Exception :cljs js/Error) (lang/m1clj->forms bad))
+          (str "AST path should reject " bad))
+      (is (thrown? #?(:clj Exception :cljs js/Error) (cst-read bad))
+          (str "cst-reader path should reject " bad))))
+  (testing "`/`, `foo//`, `clojure.core//` division forms stay valid"
+    (is (= '[/]              (lang/m1clj->forms "/")))
+    (is (= '[foo//]          (lang/m1clj->forms "foo//")))
+    (is (= '[clojure.core//] (lang/m1clj->forms "clojure.core//")))
+    (is (= '[foo//]          (cst-read "foo//")))
+    (testing "an interior colon is fine (only a trailing one is invalid)"
+      (is (= '[a:b] (lang/m1clj->forms "a:b"))))))
+
+(deftest char-literal-greediness-parity                ; D2
+  (testing "multi-char alphanumeric tokens are rejected as one invalid literal"
+    (doseq [bad ["\\12" "\\a1" "\\newline1" "\\99"]]
+      (is (thrown? #?(:clj Exception :cljs js/Error) (lang/m1clj->forms bad))
+          (str "should reject " bad))))
+  (testing "single-char and named literals still read"
+    (is (some? (first (lang/m1clj->forms "\\1"))))
+    (is (some? (first (lang/m1clj->forms "\\newline"))))
+    #?(:clj (do (is (= [\1] (lang/m1clj->forms "\\1")))
+                (is (= [\newline] (lang/m1clj->forms "\\newline")))
+                (is (= [\A] (lang/m1clj->forms "\\A")))))))
+
+(deftest namespaced-map-underscore-unqualify-parity    ; D3
+  (testing "`_` namespace explicitly unqualifies a key inside a namespaced map"
+    (is (= [{:a 1}]            (lang/m1clj->forms "#:foo{:_/a 1}")))
+    (is (= [{:foo/a 1 :b 2}]   (lang/m1clj->forms "#:foo{:a 1 :_/b 2}")))
+    (is (= [{:a 1}]            (first (list (cst-read "#:foo{:_/a 1}"))))))
+  (testing "standalone `:_/a` (no namespaced-map context) keeps its `_` namespace"
+    (is (= [:_/a] (lang/m1clj->forms ":_/a")))))
+
+(deftest division-keyword-parity                        ; D5
+  (testing "`:ns//` is a valid division keyword (ns + name \"/\")"
+    (is (= [:a//]             (lang/m1clj->forms ":a//")))
+    (is (= [:clojure.core//]  (lang/m1clj->forms ":clojure.core//")))
+    (is (= [:a//]             (cst-read ":a//")))
+    (is (= "a"  (namespace (first (lang/m1clj->forms ":a//")))))
+    (is (= "/"  (name (first (lang/m1clj->forms ":a//"))))))
+  (testing "a single trailing `/` keyword is still rejected"
+    (is (thrown? #?(:clj Exception :cljs js/Error) (lang/m1clj->forms ":foo/")))))
+
+;; ---------------------------------------------------------------------------
 ;; Scar tissue: missing value for a platform keyword in reader conditional must
 ;; produce a specific error, not "Unexpected )".
 ;; Bug: parse-reader-cond-eval called parse-form which saw ) and threw a generic

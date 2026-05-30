@@ -219,11 +219,13 @@
       (let [kvs (if (str/blank? qual-ns)
                   walked
                   ;; #:ns{…} / #::alias{…}: qualify bare keys with qual-ns,
-                  ;; leave already-namespaced keys untouched (cst-reader parity).
+                  ;; `_`-namespaced keys are explicitly unqualified, and
+                  ;; already-namespaced keys are left untouched (cst-reader parity).
                   (mapcat (fn [[k v]]
-                            [(if (and (keyword? k) (nil? (namespace k)))
-                               (keyword qual-ns (name k))
-                               k)
+                            [(cond
+                               (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
+                               (and (keyword? k) (nil? (namespace k))) (keyword qual-ns (name k))
+                               :else k)
                              v])
                           (partition 2 walked)))]
         ;; apply array-map throws "Duplicate key" on collisions, matching the

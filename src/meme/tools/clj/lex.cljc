@@ -175,15 +175,27 @@
                 i))
             oct-end))
 
+        ;; Any other alphanumeric start (not \u / \o, handled above): consume
+        ;; the full constituent run so a multi-char token — \12, \a1,
+        ;; \newline1 — reaches resolve-char, which accepts a single char or a
+        ;; known name (\newline, \space, …) and rejects everything else. This
+        ;; matches Clojure, which reads \X as a whole token then validates it;
+        ;; the old lowercase-only run silently split \12 into the char \1 plus
+        ;; the number 2.
         (let [c (lexer/char-code next-ch)]
-          (and (>= c 0x61) (<= c 0x7A)))
+          (or (and (>= c 0x30) (<= c 0x39))    ;; 0-9
+              (and (>= c 0x41) (<= c 0x5A))    ;; A-Z
+              (and (>= c 0x61) (<= c 0x7A))))  ;; a-z
         (loop [i (+ pos 2)]
           (if (and (< i len)
                    (let [c (lexer/char-code (.charAt source i))]
-                     (and (>= c 0x61) (<= c 0x7A))))
+                     (or (and (>= c 0x30) (<= c 0x39))
+                         (and (>= c 0x41) (<= c 0x5A))
+                         (and (>= c 0x61) (<= c 0x7A)))))
             (recur (inc i))
             i))
 
+        ;; Punctuation char literal (\, \# \( …): exactly one char.
         :else (+ pos 2)))))
 
 (defn consume-keyword [^String source ^long len ^long pos]
