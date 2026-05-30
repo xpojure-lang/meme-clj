@@ -156,3 +156,27 @@
   (testing "unknown tagged literal renders via the plain-form branch (JVM + CLJS)"
     (is (= "#foo/bar [1 2]" (flat/format-form (tagged-literal 'foo/bar [1 2]))))
     (is (= "#inst \"2024-01-01\"" (flat/format-form (tagged-literal 'inst "2024-01-01"))))))
+
+(deftest print-string-tag-metadata
+  (testing "single string tag keeps its string spelling, not ^{:tag \"X\"}"
+    (is (= "^\"java.lang.String\" x"
+           (flat/format-form (with-meta 'x {:tag "java.lang.String"}))))
+    (is (= "^\"[B\" x" (flat/format-form (with-meta 'x {:tag "[B"}))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C4): a leading comment before a bare paren must live on the
+;; synthesized outer CljQuote only, not be duplicated onto the inner CljList.
+;; Latent (output is correct today because the printer reads the outer node),
+;; but a future walker consuming the inner node's trivia would double-emit it.
+;; ---------------------------------------------------------------------------
+
+(deftest bare-list-leading-trivia-not-duplicated
+  (testing "the leading comment is on the CljQuote, the inner CljList has none"
+    (let [ast        (-> (parser/parse ";lead\n(x y z)" grammar/grammar)
+                         (ast-build/cst->ast nil))
+          quote-node (first (:children ast))
+          inner      (:form quote-node)]
+      (is (= :bare (:notation quote-node)))
+      (is (instance? meme.tools.clj.ast.nodes.CljList inner))
+      (is (seq (:trivia quote-node)) "outer CljQuote carries the leading comment")
+      (is (empty? (:trivia inner)) "inner CljList must not duplicate the leading trivia"))))

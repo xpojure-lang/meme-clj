@@ -140,3 +140,9 @@
   (testing "unknown tagged literal renders via the plain-form branch (JVM + CLJS)"
     (is (= "#foo/bar [1 2]" (render (tagged-literal 'foo/bar [1 2]) ##Inf)))
     (is (= "#inst \"2024-01-01\"" (render (tagged-literal 'inst "2024-01-01") ##Inf)))))
+
+(deftest print-string-tag-metadata
+  (testing "single string tag keeps its string spelling, not ^{:tag \"X\"}"
+    (is (= "^\"java.lang.String\" x"
+           (render (with-meta 'x {:tag "java.lang.String"}) ##Inf)))
+    (is (= "^\"[B\" x" (render (with-meta 'x {:tag "[B"}) ##Inf)))))

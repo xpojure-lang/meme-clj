@@ -237,9 +237,13 @@
       ;; m2clj's bare-paren-as-list-literal: (x y z) at no-adjacency reads to
       ;; this CST node. Lifts to (quote (x y z)) at the AST tier — semantically
       ;; equivalent to '(x y z), distinguished only by the :bare notation.
+      ;; The synthesized outer CljQuote owns the leading trivia and position;
+      ;; the inner CljList carries empty trivia so a comment before the bare
+      ;; paren isn't attributed to (and potentially emitted by) both nodes.
+      ;; Mirrors the :tick branch, where the quote owns its leading trivia.
       (do (check-closed! node "list")
           (let [inner (nodes/->CljList
-                        (read-children (:children node) opts) pos trivia [])]
+                        (read-children (:children node) opts) pos [] [])]
             (nodes/->CljQuote inner pos trivia :bare)))
 
       :map

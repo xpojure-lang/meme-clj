@@ -775,3 +775,23 @@
     (let [out (lang/format-m1clj "f(;; head\n 'x)" {:width 80})]
       (is (re-find #";; head" out)
           (str "expected comment in output, got: " (pr-str out))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: string-tag metadata `^"java.lang.String"` was rewritten to
+;; `^{:tag "java.lang.String"}`. The printer now keeps the string spelling.
+;; The AST path preserves the distinction: a `^"X"` (CljString meta) lowers
+;; to a plain {:tag "X"} map handled by the string-tag branch, while an
+;; explicit `^{:tag "X"}` stays a CljMap record and renders as a map.
+;; ---------------------------------------------------------------------------
+
+(deftest string-tag-metadata-preserved
+  (testing "single string tag keeps its string spelling on the AST path"
+    (is (= "^\"java.lang.String\" x" (lang/format-m1clj "^\"java.lang.String\" x" nil)))
+    (is (= "^\"[B\" x" (lang/format-m1clj "^\"[B\" x" nil))))
+  (testing "explicit ^{:tag \"X\"} map stays a map (distinct notation preserved)"
+    (is (= "^{:tag \"X\"} x" (lang/format-m1clj "^{:tag \"X\"} x" nil))))
+  (testing "symbol tag still renders bare"
+    (is (= "^String x" (lang/format-m1clj "^String x" nil))))
+  (testing "plain-form path renders a string tag as ^\"X\""
+    (is (= "^\"java.lang.String\" x"
+           (fmt-flat/format-form (with-meta 'x {:tag "java.lang.String"}))))))

@@ -212,6 +212,14 @@
          (contains? m :tag)
          (symbol? (:tag m)))
     (render/text (str "^" (:tag m)))
+    ;; ^"java.lang.String" / ^"[B" — single string tag: keep the string
+    ;; spelling instead of rewriting to ^{:tag "..."}. On the AST path an
+    ;; explicit ^{:tag "X"} stays distinct (it lowers to a CljMap record, not
+    ;; a plain {:tag "X"} map, so it renders via :else as ^{...}).
+    (and (= 1 (count m))
+         (contains? m :tag)
+         (string? (:tag m)))
+    (render/text (str "^" (pr-str (:tag m))))
     :else
     (render/doc-cat doc-caret (to-doc-form m ctx))))
 
