@@ -17,6 +17,7 @@
             [m1clj-lang.api :as lang]
             [m1clj-lang.formatter.canon :as fmt-canon]
             [m1clj-lang.formatter.flat :as fmt-flat]
+            [meme.test-util :as tu]
             [meme.tools.clj.expander :as expander]))
 
 ;; ===========================================================================
@@ -978,3 +979,27 @@
     (try
       (= (eval-via-meme src) (eval-via-clj src))
       (catch clojure.lang.ExceptionInfo _ true))))
+
+;; ===========================================================================
+;; Differential parity: the native Clojure parser (clj->forms) must agree with
+;; clojure.core/read-string on generated Clojure forms. The always-on ratchet
+;; against reader divergence — the class of bug fixed in the reader token-
+;; validation work (foo/, \12, :a//, #:foo{:_/a}). Complements the on-demand
+;; Jazzer CrossCheckTarget and the real-code vendor cross-check with generated
+;; diversity. Compares the native CLJ parser over generated CLOJURE source
+;; (pr-str), NOT the m1clj surface (which isn't read-string-parseable).
+;; Reuses meme.test-util/normalize-form for cosmetic normalisation. JVM-only
+;; (read-string is JVM). If read-string itself can't read a generated form,
+;; the case is skipped — that is a generator edge, not a parser divergence.
+;; ===========================================================================
+
+(defspec prop-clj-parser-matches-read-string 300
+  (prop/for-all [form gen-form]
+    (let [text (pr-str form)
+          oracle (try {:ok (read-string text)}
+                      (catch Exception _ :read-string-cant))]
+      (if (= oracle :read-string-cant)
+        true
+        (= (tu/normalize-form (:ok oracle))
+           (tu/normalize-form
+             (first (lang/clj->forms text {:resolve-keyword tu/cross-check-resolve-keyword}))))))))
