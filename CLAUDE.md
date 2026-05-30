@@ -127,7 +127,7 @@ This is a "kinds + infrastructure" layout, not a strict top-down tiered architec
 
 Composable stages (`meme.tools.clj.stages`), each a `ctx → ctx` function. Tooling paths compose 1–2; eval paths (`run-string`, `run-file`, REPL) compose 1–4. `step-parse` requires `:grammar` in opts (no implicit default) — each lang passes its own grammar explicitly:
 1. **step-parse** (`meme.tools.parser` driven by a lang-supplied grammar) — Unified scanlet-parselet Pratt parser. Reads directly from source string. Scanning (character dispatch, trivia) and parsing (structure) are both defined in the grammar spec as scanlets and parselets. Produces a lossless CST preserving every token.
-2. **step-read** (`meme.tools.clj.cst-reader`) — lowers CST to Clojure forms. Reader conditionals (`#?`, `#?@`) are preserved as `CljReaderConditional` records.
+2. **step-read** (`meme.tools.clj.cst-reader`) — lowers CST to Clojure forms. Reader conditionals (`#?`, `#?@`) are preserved as reader-conditional records — native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript. (The AST tier uses its own `CljReaderCond` record.)
 3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes the platform branch of `#?`/`#?@` for eval paths. Tooling paths skip this step; records stay records. Supports `:platform` opt and `:default` fallback.
 4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — syntax-quote AST nodes → plain Clojure forms. Only needed before eval, not for tooling.
 
@@ -175,7 +175,7 @@ All four extension axes compose via `assoc`/`merge` on plain maps: swap a style,
 - `meme.tools.clj.parser.api` (.cljc) — Public surface for the native Clojure parser: `clj->ast`, `clj->forms`. Used by `clj-lang` and as the implementation behind every guest's `clj->m1clj` / `clj->m2clj` lossless converter. Portable.
 - `meme.tools.clj.parser.grammar` (.cljc) — Native Clojure grammar spec for the Pratt parser. Defines the S-expression `(...)` list parselet and the shared dispatch behaviors. Portable.
 - `meme.tools.clj.parser.parselets` (.cljc) — Shared compound parselets reused by every Clojure-surface guest: `#` sub-routing (reader macros), tilde dispatch (unquote/unquote-splicing), syntax-quote expansion entry. Portable.
-- `meme.tools.clj.ast.nodes` (.cljc) — The lossless `Clj*` AST record types — position, leading/trailing trivia, and notation as record fields (so they survive walkers). Includes `CljRoot`, `CljList`, `CljCall`, `CljVector`, `CljMap`, `CljSet`, `CljQuote`, `CljSyntaxQuote`, `CljMeta`, `CljAnonFn`, `CljNamespacedMap`, `CljReaderConditional`, `CljTagged`, `CljDiscard`, etc. Portable.
+- `meme.tools.clj.ast.nodes` (.cljc) — The lossless `Clj*` AST record types — position, leading/trailing trivia, and notation as record fields (so they survive walkers). Includes `CljRoot`, `CljList`, `CljVector`, `CljMap`, `CljSet`, `CljQuote`, `CljSyntaxQuote`, `CljMeta`, `CljAnonFn`, `CljNamespacedMap`, `CljReaderCond`, `CljTagged`, `CljDiscard`, etc. Portable.
 - `meme.tools.clj.ast.build` (.cljc) — CST → AST: lifts the lossless CST into `Clj*` records, attaching position and trivia as fields. Lang-agnostic — the `:bare-list` CST node lifts to `CljQuote{form: CljList, notation: :bare}` for any guest that produces it. Portable.
 - `meme.tools.clj.ast.lower` (.cljc) — AST → forms: lowers `Clj*` records to plain Clojure values for eval. The structural exit point of the pipeline; tooling consumers stop at the AST. Portable.
 - `meme.tools.clj.run` (.clj) — Clojure-surface eval pipeline: source → shebang/BOM strip → stages → eval. Grammar-agnostic (caller passes `:grammar`). `default-resolve-symbol` matches Clojure's `SyntaxQuoteReader`. Installs `meme.loader` unless `:install-loader? false`. JVM/Babashka only.
@@ -270,10 +270,13 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/examples_test` | Integration scenarios, multi-feature examples |
 | `meme/emit_fixtures_test` | m1clj↔clj conversion fixture validation. JVM only. |
 | `meme/dogfood_test` | Meta: m1clj roundtrips its own source files |
+| `meme/meta_test` | Meta: guards `deps.edn` test-discovery drift — every test file is matched by a `:patterns` regex / `-d` arg, and every configured dir exists. JVM only. |
+| `meme/host_interop_guard_test` | Meta: static scan banning host `.-tag`/`.-form`/`.-splicing` interop on TaggedLiteral/ReaderConditional in shippable source (crashes under bb GraalVM native-image). JVM only. |
 | `meme/snapshot_test` | Characterization tests: exact token and form snapshots. Regression net for stage refactoring. |
 | `meme/generative_test` | Property-based tests with test.check. Print→read roundtrip on generated forms. JVM only. |
 | `meme/generative_cljs_test` | Cross-platform property-based tests. |
 | `meme/vendor_roundtrip_test` | Vendor roundtrip: real-world Clojure libraries (git submodules in `test/vendor/`) roundtripped per-form through clj→m1clj→clj. JVM only. |
+| `meme/vendor_cross_check_test` | Vendor parity gate: clj-lang's parse output compared against `clojure.core/read-string` on the vendored libraries; baseline 0 divergences. JVM only. |
 | `meme/tools/parser_test` | Generic Pratt parser engine: grammar-driven scanning, precedence, depth guards. |
 | `meme/tools/lexer_test` | Scanlet builders (wrappers that turn consume-fns into scanlet nodes). |
 | `meme/tools/run_test` | Generic run pipeline (grammar-agnostic): source → stages → eval, error paths, custom eval-fn halt semantics. |
@@ -331,7 +334,7 @@ The point is to fix the **programme / language / toolkit** distinction so the pr
 
 - **m1clj** — the **first** language of the programme. M-expressions for Clojure, in the spirit of McCarthy (1960). One rule: `f(x y)` → `(f x y)`. File extension: `.m1clj`. Registry key: `:m1clj`.
 - **m2clj** — m1clj plus one rule: a paren without head adjacency (`(x y z)`) is a list literal that lowers to `(quote (x y z))` instead of being a parse error. Calls still require head adjacency (`f(x y)`), so call-vs-data remains structural at the reader layer. File extension: `.m2clj`. Registry key: `:m2clj`.
-- **clj** (lang) — native Clojure surface (S-expressions) registered with the toolkit as a sibling guest. Proves the toolkit is genuinely language-agnostic. Registry key: `:clj`. File extensions: `.clj` / `.cljc` / `.cljs`.
+- **clj** (lang) — native Clojure surface (S-expressions) registered with the toolkit as a sibling guest. Proves the toolkit is genuinely language-agnostic. Registry key: `:clj`. File extensions: `.clj` / `.cljc`.
 
 Future guests are expected. The plural is the whole point. Each guest is **sovereign**: even when two langs look temporally similar (m1clj and m2clj share most of their printer and form-shape today), the duplication is intentional — langs may diverge, and the architectural direction is one Clojars artifact per lang.
 

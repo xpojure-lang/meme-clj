@@ -39,7 +39,7 @@ Options:
 - `:resolve-keyword` — function that resolves auto-resolve keyword strings (`"::foo"`) to keywords at read time. When absent on JVM/Babashka, `::` keywords are deferred to eval time via `(read-string "::foo")`. Required on CLJS (errors without it, since `cljs.reader` cannot resolve `::` in the correct namespace).
 - `:resolve-symbol` — function that resolves symbols during syntax-quote expansion (e.g., `foo` → `my.ns/foo`). On JVM/Babashka, `run-string`/`run-file`/`start` inject a default that matches Clojure's `SyntaxQuoteReader` (inlined in `m1clj-lang.run`). When calling `m1clj->forms` directly, symbols in syntax-quote are left unqualified unless this option is provided. On CLJS, no default is available.
 
-Reader conditionals (`#?`, `#?@`) are always returned as `CljReaderConditional` records. To materialize the platform branch, compose `meme.tools.clj.stages/step-evaluate-reader-conditionals` after reading, or use `run-string`/`run-file`/`start` (which do so automatically). The `:read-cond` option is no longer accepted — passing it throws `:m1clj/deprecated-opt`.
+Reader conditionals (`#?`, `#?@`) are always returned as reader-conditional records — native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript. To materialize the platform branch, compose `meme.tools.clj.stages/step-evaluate-reader-conditionals` after reading, or use `run-string`/`run-file`/`start` (which do so automatically). The `:read-cond` option is no longer accepted — passing it throws `:m1clj/deprecated-opt`.
 
 ```clojure
 (m1clj->forms "+(1 2 3)")
@@ -110,7 +110,9 @@ Options:
 
 ```clojure
 (format-m1clj-forms ['(defn greet [name] (println (str "Hello " name)))])
-;=> "defn(greet [name]\n  println(str(\"Hello \" name)))"
+;=> "defn( greet [name] println(str(\"Hello \" name)))"
+;; (fits the default width 80 on one line; note the `defn( ` open-space
+;;  convention. Pass {:width N} to force a narrower multi-line layout.)
 ```
 
 #### format-m1clj
@@ -357,13 +359,14 @@ The optional `opts` map is forwarded to `stages/run` — useful for callers that
 
 Start the m1clj REPL. Reads m1clj syntax, evaluates as Clojure, prints results.
 
-Options:
-- `:read-line` — custom line reader function (default: `read-line`, required on ClojureScript)
-- `:eval` — custom eval function (default: `eval`, required on ClojureScript)
-- `:resolve-keyword` — function to resolve `::` keywords at read time (default: `clojure.core/read-string` on JVM; required on CLJS for code that uses `::` keywords)
+`m1clj-lang.repl/start` is JVM/Babashka only (`m1clj-lang.repl` is a `.clj`
+namespace — there is no shipped ClojureScript REPL entry point). Options:
+- `:read-line` — custom line reader function (default: `read-line`)
+- `:eval` — custom eval function (default: `eval`)
+- `:resolve-keyword` — function to resolve `::` keywords at read time (default resolves aliases via the current namespace)
 - `:prelude` — vector of forms to eval before the first user input (e.g., guest language standard library)
 
-On JVM/Babashka, `:resolve-symbol` is automatically injected (matching Clojure's syntax-quote resolution, inlined in `m1clj-lang.run`) unless explicitly provided.
+`:resolve-symbol` is automatically injected (matching Clojure's syntax-quote resolution, inlined in `m1clj-lang.run`) unless explicitly provided.
 
 ```
 $ bb meme repl
@@ -374,7 +377,7 @@ user=> map(inc [1 2 3])
 (2 3 4)
 ```
 
-The prompt shows the current namespace (e.g., `user=>` on JVM/Babashka, `m1clj=>` on ClojureScript).
+The prompt shows the current namespace (e.g., `user=>`).
 
 
 ## m1clj-lang.run
@@ -466,7 +469,7 @@ Parse source string into a lossless CST via the unified Pratt parser. Scanning (
 (meme.tools.clj.stages/step-read ctx)
 ```
 
-Lower CST to Clojure forms. Reads `:cst`, `:opts`, assocs `:forms`. Reader conditionals are preserved as `CljReaderConditional` records — materialize via `step-evaluate-reader-conditionals`. Passing `:read-cond` in `:opts` throws `:m1clj/deprecated-opt`.
+Lower CST to Clojure forms. Reads `:cst`, `:opts`, assocs `:forms`. Reader conditionals are preserved as reader-conditional records (native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript) — materialize via `step-evaluate-reader-conditionals`. Passing `:read-cond` in `:opts` throws `:m1clj/deprecated-opt`.
 
 ### step-evaluate-reader-conditionals
 

@@ -215,7 +215,9 @@ The pipeline has composable stages (composed by `meme.tools.clj.stages`), each a
    source string. Requires `:grammar` in `:opts` — no implicit default.
 3. **step-read** (`meme.tools.clj.cst-reader`) — lowers CST to Clojure forms. Value
    resolution delegated to `meme.tools.clj.resolve`. No `read-string` delegation.
-   Reader conditionals preserved as `CljReaderConditional` records.
+   Reader conditionals preserved as reader-conditional records (native
+   `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional`
+   polyfill on ClojureScript).
 4. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes the
    platform branch of `#?`/`#?@` for eval paths. Tooling paths skip this step.
    Supports `:platform` opt and `:default` fallback.
@@ -251,8 +253,9 @@ m1clj rules inside. No opaque regions.
   it correctly.
 
 - **Reader conditionals — lossless by default.** The reader always returns
-  `#?`/`#?@` as `CljReaderConditional` records, so `m1clj->forms`,
-  `m1clj->clj`, and `format-m1clj` preserve all branches faithfully.
+  `#?`/`#?@` as reader-conditional records (native `clojure.lang.ReaderConditional`
+  on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript), so
+  `m1clj->forms`, `m1clj->clj`, and `format-m1clj` preserve all branches faithfully.
   `run-string`/`run-file`/REPL insert `step-evaluate-reader-conditionals`
   between read and syntax-quote expansion to materialize the platform
   branch — matching native Clojure's order (reader evaluates `#?` before

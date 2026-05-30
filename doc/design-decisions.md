@@ -26,7 +26,7 @@ Everything else is Clojure.
 The reader has two core stages; eval paths compose two additional stages:
 
 1. **step-parse** (`meme.tools.parser` with `m1clj-lang.grammar`) — unified scanlet-parselet Pratt parser. Reads directly from a source string. Scanning (character dispatch), trivia classification, and structural parsing are all defined in the grammar spec. Produces a lossless CST. Grammar is a map of characters to scanlet/parselet functions.
-2. **step-read** (`meme.tools.clj.cst-reader`) — lowers CST to Clojure forms. No `read-string` delegation — all values resolved natively via `meme.tools.clj.resolve`. Reader conditionals are preserved as `CljReaderConditional` records.
+2. **step-read** (`meme.tools.clj.cst-reader`) — lowers CST to Clojure forms. No `read-string` delegation — all values resolved natively via `meme.tools.clj.resolve`. Reader conditionals are preserved as reader-conditional records (native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript).
 3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes `#?` / `#?@` for the target platform. Runs on eval paths only; tooling sees records.
 4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — syntax-quote AST nodes → plain Clojure forms. Only needed before eval.
 
@@ -195,8 +195,10 @@ the next character(s) to form the head of an M-expression:
 - `#inst "..."`, `#uuid "..."` — tagged literals.
 - `#:ns{...}` — namespaced maps.
 
-Reader conditionals parse all branches and return a `CljReaderConditional`
-record preserving every branch. The `step-evaluate-reader-conditionals`
+Reader conditionals parse all branches and return a reader-conditional
+record (native `clojure.lang.ReaderConditional` on JVM/Babashka, a
+`CljReaderConditional` polyfill on ClojureScript) preserving every branch.
+The `step-evaluate-reader-conditionals`
 pipeline stage materializes the platform branch for eval paths. See
 "Reader-conditional evaluation as a pipeline stage" below for the
 architectural rationale.
