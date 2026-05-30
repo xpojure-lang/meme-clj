@@ -843,3 +843,17 @@
     (testing "tokenize invariant: source = concat of :raw fields"
       (let [src (str "a" ls "b" ps "c")]
         (is (= src (apply str (map :raw (tokenizer/tokenize src)))))))))
+
+;; ---------------------------------------------------------------------------
+;; Astral (supplementary-plane) characters segment identically on every
+;; platform. The surrogate-pair merge in parse-expr used (int ch); on CLJS
+;; `ch` is a one-char String and (int s) coerces to 0, so the merge silently
+;; failed and a pair split into two :invalid tokens with divergent boundaries.
+;; ---------------------------------------------------------------------------
+
+(deftest astral-char-is-one-invalid-token
+  (testing "an astral char is consumed as a single :invalid token (not split)"
+    (let [invalids (filterv #(= :invalid (:type %))
+                            (tokenizer/tokenize "🎉"))]
+      (is (= 1 (count invalids)))
+      (is (= "🎉" (:raw (first invalids)))))))

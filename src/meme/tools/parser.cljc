@@ -461,11 +461,18 @@
                     ;; Unknown character — consume as :invalid.
                     ;; Consume surrogate pairs (2 UTF-16 code units) as one token.
                     (let [start (cursor engine)
-                          ch-code (int ch)
+                          ;; Portable code point. `ch` is a Character on JVM but
+                          ;; a one-char String on CLJS, where (int s) coerces to
+                          ;; 0 — which would silently disable surrogate-pair
+                          ;; merging on CLJS. Mirror meme.tools.lexer/char-code
+                          ;; (can't require it: lexer depends on parser).
+                          code (fn [c] #?(:clj (int ^Character c)
+                                          :cljs (.charCodeAt (str c) 0)))
+                          ch-code (code ch)
                           pair? (and (<= 0xD800 ch-code 0xDBFF)
                                      (let [next-ch (peek-char engine 1)]
                                        (and next-ch
-                                            (<= 0xDC00 (int next-ch) 0xDFFF))))]
+                                            (<= 0xDC00 (code next-ch) 0xDFFF))))]
                       (advance! engine (if pair? 2 1))
                       (cst :error {:token (make-token! engine :invalid start)
                                    :message (str "Unexpected token: :invalid")})))
