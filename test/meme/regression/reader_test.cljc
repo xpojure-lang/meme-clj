@@ -607,6 +607,37 @@
                                                 :cljs "{:x 1 #?@(:cljs [:a 1 :b 2])}"))))))
 
 ;; ---------------------------------------------------------------------------
+;; D4: bare #::{...} resolves to the current namespace WHERE a live
+;; :resolve-keyword exists (the REPL evaluates form-by-form against the live
+;; *ns*, so read-time resolution is correct there). Batch run-string/run-file
+;; reads the whole source against one ns before any (ns …) executes, and
+;; resolver-less tooling has no ns — so both keep bare #:: unqualified, by
+;; design. This mirrors the existing #::alias asymmetry exactly.
+;; ---------------------------------------------------------------------------
+
+(deftest bare-auto-namespaced-map-resolves-with-resolver   ; D4
+  (let [demo-ns-rk (fn [_raw] (keyword "demo.ns" "_"))     ; ::_ → :demo.ns/_
+        read-rk    (fn [src rk] (:forms (stages/run src {:grammar grammar/grammar
+                                                         :resolve-keyword rk})))]
+    (testing "bare #::{...} qualifies keys to the resolved current ns"
+      (is (= [#:demo.ns{:a 1 :b 2}] (read-rk "#::{:a 1 :b 2}" demo-ns-rk))))
+    (testing "bare #::{...} with a #?@ splice qualifies the spliced keys too"
+      (is (= [#:demo.ns{:a 1 :b 2}]
+             (:forms (-> {:source #?(:clj "#::{:a 1 #?@(:clj [:b 2])}"
+                                     :cljs "#::{:a 1 #?@(:cljs [:b 2])}")
+                          :opts {:grammar grammar/grammar :resolve-keyword demo-ns-rk}}
+                         stages/step-parse stages/step-read
+                         stages/step-evaluate-reader-conditionals)))))
+    (testing "#::alias still resolves via the same resolver (unchanged)"
+      (is (= [#:clojure.string{:a 1}]
+             (read-rk "#::str{:a 1}" (fn [_raw] :clojure.string/_)))))))
+
+(deftest bare-auto-namespaced-map-unqualified-without-resolver  ; D4
+  (testing "no resolver (batch run / tooling) keeps bare #:: unqualified — by design"
+    (is (= [{:a 1 :b 2}] (:forms (stages/run "#::{:a 1 :b 2}" {:grammar grammar/grammar}))))
+    (is (= [{:a 1 :b 2}] (lang/m1clj->forms "#::{:a 1 :b 2}")))))
+
+;; ---------------------------------------------------------------------------
 ;; Scar tissue: reader token-validation parity with clojure.core/read-string.
 ;; The native reader diverged on trailing-punctuation symbols, char-literal
 ;; greediness, the `_` unqualify directive, and `ns//` division keywords.

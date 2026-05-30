@@ -261,11 +261,17 @@
 
 (defn- lower-namespaced-map [n opts]
   (let [{:keys [ns auto-resolve? inner]} n
-        ;; #::alias resolves the alias to its target namespace (same resolver as
-        ;; ::alias/kw); #:ns uses the literal namespace; bare #::{} stays blank.
-        qual-ns (if (and auto-resolve? (not (str/blank? ns)))
+        ;; #::alias resolves the alias to its target namespace; bare #::{}
+        ;; resolves to the current ns — both only when a live :resolve-keyword
+        ;; is present. #:ns uses the literal namespace. Without a resolver the
+        ;; prefix stays unqualified. Mirrors the cst-reader twin so build→lower
+        ;; and step-read agree (see ast/equivalence_test).
+        qual-ns (cond
+                  (and auto-resolve? (not (str/blank? ns)))
                   (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
-                  ns)
+                  (and auto-resolve? (:resolve-keyword opts))
+                  (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
+                  :else ns)
         items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs inner)))
         _ (when (odd? (count items))
             (errors/meme-error "Namespaced map must contain even number of forms" (:pos n)))

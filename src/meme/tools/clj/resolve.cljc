@@ -418,14 +418,24 @@
     (forms/deferred-auto-keyword raw)))
 
 (defn resolve-namespaced-map-alias
-  "Resolve a `#::alias{...}` map prefix to its target namespace name, reusing
-   the same `:resolve-keyword` fn the `::alias/kw` path uses (it consults
-   ns-aliases). Returns the resolved namespace string. With no resolver
-   (tooling without ns context) the alias is returned verbatim — preserving
-   prior behavior — whereas native Clojure always resolves it."
+  "Resolve a `#::alias{...}` or bare `#::{...}` map prefix to its target
+   namespace name, reusing the same `:resolve-keyword` fn the `::alias/kw`
+   path uses (it consults ns-aliases / the current ns). Returns the resolved
+   namespace string.
+
+   - `#::alias` → the alias resolved to its target namespace.
+   - bare `#::` (blank alias) → the current namespace, via the no-slash
+     auto-keyword `::_` (whose namespace is `(name *ns*)`), matching
+     `clojure.core/read-string`.
+
+   With no resolver (tooling / batch-run without a live ns) the alias is
+   returned verbatim and a blank alias stays blank — preserving prior
+   behavior — whereas native Clojure always resolves it."
   [alias resolve-fn loc]
   (if resolve-fn
-    (namespace (resolve-auto-keyword (str "::" alias "/_") loc resolve-fn))
+    (if (str/blank? alias)
+      (namespace (resolve-auto-keyword "::_" loc resolve-fn))
+      (namespace (resolve-auto-keyword (str "::" alias "/_") loc resolve-fn)))
     alias))
 
 ;; ---------------------------------------------------------------------------

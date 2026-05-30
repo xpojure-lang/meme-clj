@@ -85,8 +85,13 @@
   (testing "#::alias{...} resolves the alias"
     (is (= {:clojure.string/a 1 :clojure.string/b 2}
            (read1 "#::str{:a 1 :b 2}" {:resolve-keyword (fn [_raw] :clojure.string/_)}))))
-  (testing "bare #::{...} stays unqualified (resolver not consulted)"
-    (is (= {:a 1} (read1 "#::{:a 1}" {:resolve-keyword (fn [_raw] :x/_)}))))
+  ;; D4: bare #::{...} resolves to the current ns when a resolver is present,
+  ;; just like #::alias. The no-slash `::_` keyword's namespace is the current
+  ;; ns; here the stub resolver maps it to :x/_, so keys qualify to :x/…
+  (testing "bare #::{...} resolves to the current ns via the resolver"
+    (is (= {:x/a 1} (read1 "#::{:a 1}" {:resolve-keyword (fn [_raw] :x/_)}))))
+  (testing "bare #::{...} with NO resolver stays unqualified (batch / tooling)"
+    (is (= {:a 1} (read1 "#::{:a 1}" nil))))
   (testing "literal #:ns{...} uses the namespace verbatim (no resolution)"
     (is (= {:foo/a 1} (read1 "#:foo{:a 1}" {:resolve-keyword (fn [_raw] :clojure.string/_)}))))
   (testing "no resolver — alias kept verbatim (prior behavior preserved)"

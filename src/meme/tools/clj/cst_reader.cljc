@@ -337,13 +337,21 @@
           _ (when (and (str/blank? ns-name) (not auto-resolve?))
               (errors/meme-error "Namespaced map must specify a namespace"
                                  (node-loc node)))
-          ;; #::alias resolves the alias to its target namespace (same resolver
-          ;; as ::alias/kw); #:ns uses the literal namespace; bare #::{} (blank)
-          ;; stays unqualified.
-          qual-ns (if (and auto-resolve? (not (str/blank? ns-name)))
+          ;; #::alias resolves the alias to its target namespace; bare #::{}
+          ;; resolves to the current ns — both only when a live :resolve-keyword
+          ;; is present (REPL / tooling with ns context). #:ns uses the literal
+          ;; namespace. With no resolver (batch run-string/run-file, where the
+          ;; whole source is read against one ns before any (ns …) executes,
+          ;; and resolver-less tooling) the prefix stays unqualified — same
+          ;; asymmetry #::alias already had.
+          qual-ns (cond
+                    (and auto-resolve? (not (str/blank? ns-name)))
                     (resolve/resolve-namespaced-map-alias
                       ns-name (:resolve-keyword opts) (node-loc node))
-                    ns-name)
+                    (and auto-resolve? (:resolve-keyword opts))
+                    (resolve/resolve-namespaced-map-alias
+                      ns-name (:resolve-keyword opts) (node-loc node))
+                    :else ns-name)
           items (read-children (:children node) opts)]
       (if (some splicing-rc? items)
         ;; Defer #?@-completed namespaced maps; walk-rc materializes, then
