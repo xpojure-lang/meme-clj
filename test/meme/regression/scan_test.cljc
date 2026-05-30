@@ -111,14 +111,31 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Bug: bare # at EOF emitted empty tagged-literal token with confusing error.
+;; G2: bare # / lone \ at EOF are INCOMPLETE (the dispatch target / char body
+;; is still to come), not invalid — the error carries :incomplete so the REPL
+;; keeps reading the next line. This is the reader-tier scar; it runs on JVM
+;; and CLJS (the JVM-only REPL classifier test lives in repl_test).
 ;; ---------------------------------------------------------------------------
 
 (deftest bare-hash-at-eof
-  (testing "bare # at EOF gives clear error"
-    ;; Experimental tokenizer produces :invalid token; CST reader reports it
+  (testing "bare # at EOF is an incomplete error (EOF mid-dispatch)"
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
-                          #"Unexpected token: :invalid"
-                          (lang/m1clj->forms "#")))))
+                          #"end of input"
+                          (lang/m1clj->forms "#")))
+    (is (true? (:incomplete (ex-data (try (lang/m1clj->forms "#")
+                                          (catch #?(:clj Exception :cljs :default) e e)))))
+        "bare # at EOF must tag ex-data :incomplete")))
+
+(deftest lone-backslash-at-eof
+  (testing "lone \\ at EOF is an incomplete error (char body still to come)"
+    (is (true? (:incomplete (ex-data (try (lang/m1clj->forms "\\")
+                                          (catch #?(:clj Exception :cljs :default) e e)))))
+        "lone \\ at EOF must tag ex-data :incomplete"))
+  (testing "a malformed-but-complete char literal stays invalid (no over-reach)"
+    (doseq [src ["\\xx" "\\u00g1"]]
+      (let [e (try (lang/m1clj->forms src)
+                   (catch #?(:clj Exception :cljs :default) e e))]
+        (is (not (:incomplete (ex-data e))) (str src " must NOT be incomplete"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: reader conditionals (#?, #?@) are opaque.
@@ -243,12 +260,15 @@
                   (catch #?(:clj Exception :cljs :default) e e))]
       (is (some? ex))
       (is (not (:incomplete (ex-data ex))))))
-  (testing "bare \\ at EOF signals error"
-    ;; Experimental pipeline: bare backslash is an invalid char literal
+  (testing "bare \\ at EOF is :incomplete (char body still to come), not invalid"
+    ;; G2: a lone trailing backslash is EOF mid-literal — tag :incomplete so the
+    ;; REPL keeps reading. (A partial unicode escape like \u0 stays :invalid:
+    ;; G2 scopes only the *lone* backslash, not partial \uXX continuations.)
     (let [ex (try (lang/m1clj->forms "\\")
                   (catch #?(:clj Exception :cljs :default) e e))]
       (is (some? ex))
-      (is (re-find #"Invalid character literal" (ex-message ex)))))
+      (is (re-find #"end of input" (ex-message ex)))
+      (is (true? (:incomplete (ex-data ex))))))
   (testing "lone backtick signals :incomplete"
     (let [ex (try (lang/m1clj->forms "`")
                   (catch #?(:clj Exception :cljs :default) e e))]

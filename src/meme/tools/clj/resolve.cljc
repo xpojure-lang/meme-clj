@@ -122,6 +122,15 @@
   ;; Documented in doc/PRD.md known limitations.
   (let [name-part (subs raw 1)] ; strip leading backslash
     (cond
+      ;; Lone trailing backslash (`\` with nothing after it) — EOF mid-literal,
+      ;; not a malformed char. Tag :incomplete so the REPL keeps reading the
+      ;; next line instead of rejecting. A malformed-but-non-EOF literal like
+      ;; `\xx` or `\u00g1` always has name-part length >= 1 and falls through
+      ;; to :else as :invalid, so this never over-reaches.
+      (zero? (count name-part))
+      (errors/meme-error "Unexpected end of input after \\"
+                         (assoc loc :incomplete true))
+
       ;; RT3-F5: use nth instead of .charAt for portability (nth returns char on JVM,
       ;; single-char string on CLJS — both work for downstream comparisons).
       ;; Note: on CLJS, char values are JS strings — this is a known platform limitation.

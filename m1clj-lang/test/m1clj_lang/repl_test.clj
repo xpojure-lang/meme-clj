@@ -61,7 +61,13 @@
   (testing "unbalanced open brace"
     (is (= :incomplete (input-state "{:a 1"))))
   (testing "unclosed call"
-    (is (= :incomplete (input-state "defn(f [x] +(x 1)")))))
+    (is (= :incomplete (input-state "defn(f [x] +(x 1)"))))
+  ;; G2: bare # / lone \ at EOF — the dispatch target / char body is still to
+  ;; come, so the REPL keeps reading instead of rejecting.
+  (testing "bare # at EOF is incomplete"
+    (is (= :incomplete (input-state "#"))))
+  (testing "lone \\ at EOF is incomplete"
+    (is (= :incomplete (input-state "\\")))))
 
 (deftest input-state-incomplete-strings
   (testing "unterminated string is :incomplete"
@@ -77,11 +83,17 @@
   (testing "unbalanced close paren is invalid"
     (is (= :invalid (input-state "+(1 2))"))))
   (testing ") alone is invalid"
-    (is (= :invalid (input-state ")")))))
+    (is (= :invalid (input-state ")"))))
+  ;; G2 half-fix-trap guard: a genuinely-invalid dispatch / char literal must
+  ;; stay :invalid — only the bare-EOF cases promote to :incomplete.
+  (testing "#=foo (read-eval dispatch) stays invalid"
+    (is (= :invalid (input-state "#=foo"))))
+  (testing "malformed char literal stays invalid"
+    (is (= :invalid (input-state "\\xx")))))
 
 (deftest incomplete-errors-carry-ex-data-key
   (testing "EOF errors have :incomplete true in ex-data"
-    (doseq [input ["+(1 2" "[1 2 3" "{:a 1"]]
+    (doseq [input ["+(1 2" "[1 2 3" "{:a 1" "#" "\\"]]
       (let [e (try (lang/m1clj->forms input)
                    nil
                    (catch Exception e e))]

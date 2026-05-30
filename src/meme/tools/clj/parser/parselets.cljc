@@ -95,10 +95,13 @@
             len (pratt/source-len engine)
             next-pos (inc (pratt/cursor engine))]
         (if (>= next-pos len)
-          ;; bare # at EOF
+          ;; bare # at EOF — incomplete, not invalid: the dispatch target is
+          ;; still to come. The "end of input" phrasing is the signal the
+          ;; cst-reader's :error branch sniffs to tag the ex-data :incomplete,
+          ;; so the REPL keeps reading the next line instead of rejecting.
           (do (pratt/advance! engine 1)
               (let [tok (pratt/make-token! engine :invalid start)]
-                (pratt/cst :error {:token tok :message "Unexpected token: :invalid"})))
+                (pratt/cst :error {:token tok :message "Unexpected end of input after #"})))
           (let [next-ch (pratt/peek-char engine 1)]
             (cond
               ;; #(
