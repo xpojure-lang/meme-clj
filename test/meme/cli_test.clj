@@ -375,6 +375,27 @@
             "error display must not highlight the shebang line")))))
 
 ;; ---------------------------------------------------------------------------
+;; Scar tissue (G): `run` caught only Exception, so an Error from user code —
+;; a StackOverflowError from deep recursion, or an AssertionError — escaped as
+;; a raw JVM stack dump instead of a formatted CLI error. Broadened to
+;; Throwable (matching the REPL).
+;; ---------------------------------------------------------------------------
+
+(deftest run-catches-errors-not-just-exceptions
+  (testing "an Error (AssertionError) from user code is caught and formatted, not propagated"
+    (let [f    (write-temp-meme! "assert(false \"boom\")")
+          exit (atom nil)
+          err  (java.io.StringWriter.)]
+      ;; If the catch were (catch Exception …), the AssertionError — which
+      ;; extends Error, not Exception — would propagate out of cli/run and
+      ;; fail this test by throwing. The Throwable catch handles it.
+      (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
+        (binding [*err* err]
+          (cli/run {:file (.getAbsolutePath f)})))
+      (is (= 1 @exit) "the Error was caught and turned into a clean exit 1")
+      (is (str/includes? (str err) "Error")))))
+
+;; ---------------------------------------------------------------------------
 ;; help / version / inspect-lang — direct unit tests for the small println
 ;; commands that were only exercised via subprocess e2e.
 ;; ---------------------------------------------------------------------------

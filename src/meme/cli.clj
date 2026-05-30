@@ -123,7 +123,9 @@
                            (spit out (str result "\n"))
                            (println (if (= path out) (str verb " " path) (str path " → " out)))
                            :ok))
-                (catch Exception e
+                ;; Throwable so a StackOverflowError / AssertionError while
+                ;; processing a pathological file is formatted, not dumped.
+                (catch Throwable e
                   (binding [*out* *err*]
                     (println (errors/format-error e (error-source src))))
                   :fail))))
@@ -224,7 +226,11 @@
     (registry/check-support l lang-name :run)
     (try (binding [*command-line-args* (or rest-args [])]
            ((:run l) source (lang-opts opts)))
-         (catch Exception e
+         ;; Throwable, not Exception: deep user recursion throws
+         ;; StackOverflowError (an Error, not an Exception), which would
+         ;; otherwise escape as a raw JVM stack dump instead of a formatted
+         ;; CLI error. Matches the REPL, which already catches Throwable.
+         (catch Throwable e
            (binding [*out* *err*]
              (println (errors/format-error e (error-source source))))
            (cli-exit! 1)))))
@@ -336,7 +342,9 @@
                     (spit out-file (str (to-clj-fn src) "\n"))
                     (println (str path " → " out-path))
                     :ok)
-                  (catch Exception e
+                  ;; Throwable so a StackOverflowError / AssertionError while
+                  ;; transpiling a pathological file is formatted, not dumped.
+                  (catch Throwable e
                     (binding [*out* *err*]
                       (println (errors/format-error e (error-source src))))
                     :fail))))
