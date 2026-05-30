@@ -6,6 +6,7 @@
    itself imports no langs; adding a new built-in means a one-line
    require here plus the lang's own register-builtin! call."
   (:require [meme.tools.clj.errors :as errors]
+            [meme.tools.clj.stages :as stages]
             [meme.registry :as registry]
             ;; Built-in lang registrations fire on ns-load:
             [m1clj-lang.api]
@@ -26,6 +27,16 @@
   [code]
   (throw (ex-info "" {::exit code})))
 
+(defn- error-source
+  "Source to render in a parse-error display. Every eval/format/transpile
+   path parses the *preamble-stripped* source (BOM + shebang removed), so the
+   parser's reported line/col are relative to that. Displaying the original
+   would put the caret on the shebang line and report the wrong line; show the
+   same string the parser saw so the caret lands on the offending token.
+   Identity for ordinary files (no BOM, no shebang)."
+  [src]
+  (if (string? src) (stages/strip-source-preamble src) src))
+
 ;; ---------------------------------------------------------------------------
 ;; File utilities
 ;; ---------------------------------------------------------------------------
@@ -45,6 +56,27 @@
           inputs))
 
 (defn- clj-file? [path] (boolean (re-find #"\.clj[cdsx]?$" path)))
+
+(defn- input-root
+  "Canonical directory used to compute an input's relative output path.
+   For a directory input, the directory itself; for a file input, its
+   parent directory. Resolves to an absolute file first — a bare filename
+   with no directory component (`foo.m1clj`) has a nil `.getParentFile`,
+   so without this it NPEs in transpile/build."
+  [input]
+  (let [f (.getAbsoluteFile (io/file input))]
+    (if (.isDirectory f)
+      (.getCanonicalPath f)
+      (.getCanonicalPath (.getParentFile f)))))
+
+(defn- delete-tree!
+  "Recursively delete a directory and its contents (children-first so the
+   directory itself is removed last). No-op if it doesn't exist."
+  [dir]
+  (let [f (io/file dir)]
+    (when (.exists f)
+      (doseq [child (reverse (file-seq f))]
+        (.delete ^java.io.File child)))))
 
 (defn- lang-file-pred
   "Predicate matching files whose extension belongs to `lang-map`.
@@ -93,7 +125,7 @@
                            :ok))
                 (catch Exception e
                   (binding [*out* *err*]
-                    (println (errors/format-error e src)))
+                    (println (errors/format-error e (error-source src))))
                   :fail))))
           results (doall (map process-one expanded))
           total   (count results)
@@ -194,7 +226,7 @@
            ((:run l) source (lang-opts opts)))
          (catch Exception e
            (binding [*out* *err*]
-             (println (errors/format-error e source)))
+             (println (errors/format-error e (error-source source))))
            (cli-exit! 1)))))
 
 (defn repl
@@ -231,22 +263,37 @@
      :lang-override :m2clj
      :verb "converted", :usage "Usage: meme to-m2clj <file|dir> [--stdout]"}))
 
+(def ^:private valid-styles
+  "Accepted --style values. nil (unset) defaults to canon."
+  #{"canon" "flat" "clj"})
+
 (defn format-files
   "Format source files of the resolved lang in canonical style. The lang
    is resolved from `--lang`, the (single) input file's extension, or
    the registry default; only files matching that lang's extensions are
    processed. Pass --width, --style, --stdout, --check as needed."
-  [opts]
+  [{:keys [style] :as opts}]
+  (when (and (some? style) (not (valid-styles style)))
+    (binding [*out* *err*]
+      (println (str "Error: unknown --style " (pr-str style)
+                    " (expected: " (str/join ", " (sort valid-styles)) ")")))
+    (cli-exit! 1))
   (file-command opts
     {:cmd :format, :pred-from-lang? true, :output-fn nil
      :verb "formatted", :usage "Usage: meme format <file|dir> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))
 
 (defn- validate-out-dir!
   "Reject an explicit but blank --out value. Without this, `(str \"\" sep rel)`
-   resolves to `/rel` and we silently write into the filesystem root."
+   resolves to `/rel` and we silently write into the filesystem root. Also
+   reject an --out that names an existing regular file — otherwise every
+   write fails per-file with a cryptic OS error (`out.txt/x.clj: Not a
+   directory`) instead of one clear message up front."
   [out]
   (when (and (some? out) (str/blank? out))
     (println "Error: --out cannot be empty")
+    (cli-exit! 1))
+  (when (and (some? out) (not (str/blank? out)) (.isFile (io/file out)))
+    (println (str "Error: --out must be a directory, but " out " is a file"))
     (cli-exit! 1)))
 
 (defn transpile-m1clj
@@ -265,11 +312,7 @@
           to-clj-fn (:to-clj l)
           expanded (expand-inputs inputs (lang-file-pred l))
           ;; Find the common root of all inputs to compute relative paths
-          roots (mapv (fn [input]
-                        (let [f (io/file input)]
-                          (if (.isDirectory f) (.getCanonicalPath f)
-                              (.getCanonicalPath (.getParentFile f)))))
-                      inputs)]
+          roots (mapv input-root inputs)]
       (when (empty? expanded)
         (println "No .m1clj files found.")
         (cli-exit! 1))
@@ -295,7 +338,7 @@
                     :ok)
                   (catch Exception e
                     (binding [*out* *err*]
-                      (println (errors/format-error e src)))
+                      (println (errors/format-error e (error-source src))))
                     :fail))))
             results (doall (map process-one expanded))
             total (count results)
@@ -330,6 +373,12 @@
   (let [inputs (or files (when file [file]) ["src"])
         stage-dir "target/m1clj"
         aot-dir (or out "target/classes")]
+    ;; Clean the staging dir first. It's a fixed, internal location under
+    ;; target/; without this, a source file deleted since the last build
+    ;; leaves an orphaned .clj that the namespace scan below would still
+    ;; discover and AOT-compile, emitting bytecode for code no longer in
+    ;; the source tree.
+    (delete-tree! stage-dir)
     (println (str "[1/2] Transpiling to " stage-dir "..."))
     (transpile-m1clj (cond-> {:out stage-dir :lang lang}
                       (seq files) (assoc :files files)
@@ -413,7 +462,12 @@
     (merge (dissoc opts :file) base)))
 
 (def ^:private file-spec
-  {:args->opts [:file] :spec {:stdout {:coerce :boolean} :lang {:coerce :string}}})
+  ;; :restrict true surfaces mistyped flags (`--stdou`, `--lnag`) through the
+  ;; :org.babashka/cli error branch in -main instead of silently dropping them.
+  ;; :file is declared in :spec so :restrict accepts the positional value that
+  ;; :args->opts maps onto it (otherwise :restrict rejects :file itself).
+  {:args->opts [:file] :restrict true
+   :spec {:file {} :stdout {:coerce :boolean} :lang {:coerce :string}}})
 
 (defn -main
   "CLI entry point. Parses args and dispatches to subcommands."
@@ -430,23 +484,23 @@
         [{:cmds ["run"]     :fn (fn [{:keys [opts args]}]
                                       (run (assoc opts :rest-args (vec args))))
           :args->opts [:file] :spec {:lang {:coerce :string}}}
-         {:cmds ["repl"]    :fn (comp repl :opts) :spec {:lang {:coerce :string}}}
+         {:cmds ["repl"]    :fn (comp repl :opts) :restrict true :spec {:lang {:coerce :string}}}
          (assoc file-spec :cmds ["to-clj"]    :fn (file-cmd to-clj))
          (assoc file-spec :cmds ["from-meme"] :fn (file-cmd to-clj))
          (assoc file-spec :cmds ["to-m1clj"]   :fn (file-cmd to-m1clj))
          (assoc file-spec :cmds ["from-clj"]  :fn (file-cmd to-m1clj))
          (assoc file-spec :cmds ["to-m2clj"]   :fn (file-cmd to-m2clj))
-         {:cmds ["format"]  :fn (file-cmd format-files)
-          :args->opts [:file] :spec {:stdout {:coerce :boolean} :check {:coerce :boolean}
+         {:cmds ["format"]  :fn (file-cmd format-files) :restrict true
+          :args->opts [:file] :spec {:file {} :stdout {:coerce :boolean} :check {:coerce :boolean}
                                      :lang {:coerce :string} :style {:coerce :string}
                                      :width {:coerce :long}}}
-         {:cmds ["transpile"] :fn (file-cmd transpile-m1clj)
-          :args->opts [:file] :spec {:out {:coerce :string} :lang {:coerce :string}}}
-         {:cmds ["compile"]   :fn (file-cmd transpile-m1clj)
-          :args->opts [:file] :spec {:out {:coerce :string} :lang {:coerce :string}}}
-         {:cmds ["build"]     :fn (file-cmd build)
-          :args->opts [:file] :spec {:out {:coerce :string} :lang {:coerce :string}}}
-         {:cmds ["inspect"] :fn (comp inspect-lang :opts) :spec {:lang {:coerce :string}}}
+         {:cmds ["transpile"] :fn (file-cmd transpile-m1clj) :restrict true
+          :args->opts [:file] :spec {:file {} :out {:coerce :string} :lang {:coerce :string}}}
+         {:cmds ["compile"]   :fn (file-cmd transpile-m1clj) :restrict true
+          :args->opts [:file] :spec {:file {} :out {:coerce :string} :lang {:coerce :string}}}
+         {:cmds ["build"]     :fn (file-cmd build) :restrict true
+          :args->opts [:file] :spec {:file {} :out {:coerce :string} :lang {:coerce :string}}}
+         {:cmds ["inspect"] :fn (comp inspect-lang :opts) :restrict true :spec {:lang {:coerce :string}}}
          {:cmds ["version"] :fn (fn [_] (version nil))}
          {:cmds [] :fn (fn [{:keys [args]}]
                          (when (seq args)

@@ -1,5 +1,6 @@
 (ns meme.cli-test
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [meme.cli :as cli])
   (:import [java.io File]))
@@ -257,6 +258,121 @@
         (validate! "/absolute/path"))
       (is (false? @exit-called?)
           "nil and non-blank strings must not trigger exit"))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C1): transpile/build NPE'd on a bare filename with no
+;; directory component. `(io/file "foo.m1clj").getParentFile` is nil, so the
+;; relative-path root computation did `(.getCanonicalPath nil)` → NPE — and
+;; the documented usage `meme transpile <file>` passes exactly that shape.
+;; Fix: normalize to an absolute file before taking the parent.
+;; ---------------------------------------------------------------------------
+
+(deftest input-root-handles-bare-filename
+  (let [input-root #'cli/input-root
+        cwd (.getCanonicalPath (io/file "."))]
+    (testing "bare filename (no dir component) yields cwd, not an NPE"
+      (is (= cwd (input-root "bare-name-xyz.m1clj"))))
+    (testing "single-segment dotted path yields cwd"
+      (is (= cwd (input-root "./bar.m1clj"))))
+    (testing "directory input yields the directory itself"
+      (let [d (doto (File/createTempFile "meme-input-root" "") (.delete) (.mkdirs))]
+        (.deleteOnExit d)
+        (is (= (.getCanonicalPath d) (input-root (.getPath d))))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C3): build never cleaned its fixed staging dir (target/m1clj),
+;; so a source deleted since the last build left an orphaned .clj that the
+;; namespace scan still discovered and AOT-compiled. delete-tree! is the
+;; recursive cleaner build now runs first.
+;; ---------------------------------------------------------------------------
+
+(deftest delete-tree-removes-dir-and-contents
+  (let [delete-tree! #'cli/delete-tree!
+        d   (doto (File/createTempFile "meme-deltree" "") (.delete) (.mkdirs))
+        sub (doto (File. d "sub") (.mkdirs))]
+    (spit (File. d "a.clj") "x")
+    (spit (File. sub "b.clj") "y")
+    (is (.exists d))
+    (delete-tree! (.getPath d))
+    (is (not (.exists d)) "directory and all contents removed"))
+  (testing "no-op on a path that does not exist"
+    (let [delete-tree! #'cli/delete-tree!]
+      (is (nil? (delete-tree! "/no/such/meme/path/here"))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C4): format silently accepted any --style and fell through to
+;; canon, so `--style cannon` (typo) produced canonical output with exit 0.
+;; ---------------------------------------------------------------------------
+
+(deftest format-rejects-unknown-style
+  (testing "unknown --style exits 1 with a message listing the valid styles"
+    (let [f    (write-temp-meme! "println(\"ok\")")
+          exit (atom nil)
+          err  (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [c] (reset! exit c)
+                                    (throw (ex-info "stop" {::stop true})))]
+        (binding [*err* err]
+          (try (cli/format-files {:file (.getAbsolutePath f) :style "cannon" :stdout true})
+               (catch clojure.lang.ExceptionInfo e
+                 (when-not (::stop (ex-data e)) (throw e))))))
+      (is (= 1 @exit))
+      (is (str/includes? (str err) "unknown --style"))
+      (is (str/includes? (str err) "canon"))))
+  (testing "a valid --style passes validation and formats"
+    (let [f   (write-temp-meme! "println(\"ok\")")
+          out (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* out]
+          (cli/format-files {:file (.getAbsolutePath f) :style "flat" :stdout true})))
+      (is (str/includes? (str out) "println")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C5): --out naming an existing regular file produced a cryptic
+;; per-file OS error ("out.txt/x.clj: Not a directory") and a "1 failed" tally
+;; instead of one clear up-front message.
+;; ---------------------------------------------------------------------------
+
+(deftest out-dir-rejects-existing-file
+  (testing "validate-out-dir! rejects an --out that is an existing file"
+    (let [validate! #'cli/validate-out-dir!
+          f         (write-temp-meme! "x")
+          exit      (atom nil)
+          out       (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
+        (binding [*out* out]
+          (validate! (.getAbsolutePath f))))
+      (is (= 1 @exit))
+      (is (str/includes? (str out) "must be a directory")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C2): a parse error in a shebang'd script reported the wrong
+;; line and highlighted the shebang line. The parser sees preamble-stripped
+;; source (positions relative to that), but error display used the original,
+;; so "line 1, col 4" pointed the caret at `#!/usr/bin/env ...`. Fix: display
+;; the same preamble-stripped source the parser parsed.
+;; ---------------------------------------------------------------------------
+
+(deftest error-source-strips-preamble-for-display
+  (let [error-source #'cli/error-source]
+    (testing "shebang line removed so caret/line align with the parser's view"
+      (is (= "def(x)" (error-source "#!/usr/bin/env meme run\ndef(x)"))))
+    (testing "ordinary source is unchanged (identity for no-preamble files)"
+      (is (= "(foo bar)" (error-source "(foo bar)"))))
+    (testing "non-string passes through untouched"
+      (is (nil? (error-source nil))))))
+
+(deftest run-shebang-error-points-at-code-not-shebang
+  (testing "a parse error in a shebang'd script highlights the code line, not the shebang"
+    (let [f   (write-temp-meme! "#!/usr/bin/env meme run\ndef(x foo(bar")
+          err (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*err* err]
+          (cli/run {:file (.getAbsolutePath f)})))
+      (let [out (str err)]
+        (is (str/includes? out "def(x foo(bar")
+            "error display shows the offending code line")
+        (is (not (str/includes? out "/usr/bin/env"))
+            "error display must not highlight the shebang line")))))
 
 ;; ---------------------------------------------------------------------------
 ;; help / version / inspect-lang — direct unit tests for the small println
