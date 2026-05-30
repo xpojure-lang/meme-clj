@@ -2,7 +2,8 @@
   "Tests for the m1clj-lang.run module."
   (:require [clojure.test :refer [deftest is testing]]
             [m1clj-lang.api :as lang]
-            [m1clj-lang.run :as run]))
+            [m1clj-lang.run :as run]
+            [meme.tools.clj.run :as clj-run]))
 
 ;; ---------------------------------------------------------------------------
 ;; run-string
@@ -155,6 +156,30 @@
   (testing "gensym still works with resolution"
     (let [result (run/run-string "`x#")]
       (is (re-find #"__auto__$" (name result))))))
+
+;; Scar tissue (review B1): default-resolve-symbol must consult ns-aliases,
+;; matching Clojure's SyntaxQuoteReader.resolveSymbol. Before the fix, an
+;; aliased symbol like `str/join` (after (require '[clojure.string :as str]))
+;; passed through unchanged instead of resolving to clojure.string/join,
+;; breaking the alias/var pattern in macro bodies expanded elsewhere.
+(deftest default-resolve-symbol-consults-ns-aliases
+  ;; Bind *ns* to this (normal) test namespace so the alias we add, the
+  ;; java.lang import, and default-resolve-symbol's *ns* lookups all agree.
+  (binding [*ns* (the-ns 'm1clj-lang.run-test)]
+    (try
+      (alias 'strx 'clojure.string)
+      (testing "alias rewrites the ns component to the full ns name"
+        (is (= 'clojure.string/join (clj-run/default-resolve-symbol 'strx/join))))
+      (testing "alias rewrite is independent of whether the var exists"
+        (is (= 'clojure.string/nonexistent
+               (clj-run/default-resolve-symbol 'strx/nonexistent))))
+      (testing "qualified gensym keeps the bare name, resolves the alias"
+        (is (= 'clojure.string/foo# (clj-run/default-resolve-symbol 'strx/foo#))))
+      (finally (ns-unalias *ns* 'strx)))
+    (testing "fully-qualified ns passes through unchanged"
+      (is (= 'clojure.string/join (clj-run/default-resolve-symbol 'clojure.string/join))))
+    (testing "Class/member static call still rewrites ns to class (class wins over any alias)"
+      (is (= 'java.lang.String/valueOf (clj-run/default-resolve-symbol 'String/valueOf))))))
 
 ;; Test moved to meme.registry-test — lang dispatch is no longer a
 ;; m1clj-lang.run concern (see run-file's :resolve-lang-for-path opt).

@@ -42,6 +42,29 @@
   (testing "(quote (quote x)) form → bare paren containing a symbol"
     (is (= "(quote x)" (flat/format-form '(quote (quote x)))))))
 
+;; Scar tissue (review B4): the bare-paren canonicalisation must fire for
+;; quoted LISTS only, never vectors. Before the fix the guard was
+;; `(sequential? arg)` — true for vectors — so (quote [1 2 3]) rendered as
+;; "(1 2 3)", which re-reads as a quoted LIST, silently corrupting the type.
+;; value-equality alone cannot catch this (both read as sequential), so assert
+;; the rendered string AND the re-read type.
+(deftest plain-form-quote-of-vector-renders-as-tick
+  (testing "(quote [1 2 3]) form → '[1 2 3], NOT bare paren"
+    (is (= "'[1 2 3]" (flat/format-form '(quote [1 2 3])))))
+  (testing "(quote []) empty vector → '[]"
+    (is (= "'[]" (flat/format-form '(quote [])))))
+  (testing "round-trip preserves the vector type (must not degrade to a list)"
+    (let [out      (flat/format-form '(quote [1 2 3]))
+          reparsed (m2/m2clj->forms out)]
+      (is (= [(list 'quote [1 2 3])] reparsed))
+      (is (vector? (second (first reparsed))) "inner must stay a vector")
+      (is (not (seq? (second (first reparsed))))))))
+
+(deftest plain-form-quote-of-set-and-map-stay-tick
+  (testing "non-sequential quoted collections keep tick notation (guard must not broaden to coll?)"
+    (is (= "'#{1}" (flat/format-form '(quote #{1}))))
+    (is (= "'{:a 1}" (flat/format-form '(quote {:a 1}))))))
+
 (deftest plain-form-quote-of-symbol-renders-as-tick
   (testing "(quote foo) form → 'foo"
     (is (= "'foo" (flat/format-form '(quote foo)))))

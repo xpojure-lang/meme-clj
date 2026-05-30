@@ -43,10 +43,12 @@
   [k]
   (if (forms/raw? k) (:value k) k))
 
-(defn- first-duplicate
+(defn first-duplicate
   "Return the first element of coll whose canonical-key form appears more
    than once, or nil. Preserves the original element (with notation) for
-   error reporting."
+   error reporting. Public so the reader-conditional materialization stage
+   (meme.tools.clj.stages/walk-rc) can reuse the same duplicate detection the
+   literal map/set paths use, keeping cross-notation dups (0xFF vs 255) caught."
   [coll]
   (let [freqs (frequencies (map canonical-key coll))]
     (first (filter #(> (get freqs (canonical-key %)) 1) coll))))

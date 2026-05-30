@@ -327,6 +327,73 @@
       (is (str/includes? (str out) "println")))))
 
 ;; ---------------------------------------------------------------------------
+;; Scar tissue (review B3): `meme format` fed raw src to the transform, but the
+;; transform parses preamble-stripped source, so the CLI wrote back output with
+;; the BOM/#!-shebang removed — silently breaking executable .m1clj scripts —
+;; and `--check` compared raw src against preamble-stripped output, always
+;; reporting "would reformat" for shebang/BOM files. Fix: `format` re-prepends
+;; the preamble on write/stdout/check; converters (to-clj/transpile) still drop
+;; it because they change the file extension/identity.
+;; ---------------------------------------------------------------------------
+
+(def ^:private shebang-line "#!/usr/bin/env meme run\n")
+
+(deftest format-preserves-shebang-and-bom
+  (testing "in-place format keeps the shebang and normalises the body"
+    (let [f (write-temp-meme! (str shebang-line "defn(foo    [x]    +(x    1))\n"))]
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* (java.io.StringWriter.)]
+          (cli/format-files {:file (.getAbsolutePath f)})))
+      (is (str/starts-with? (slurp f) shebang-line) "shebang line survives")
+      (is (str/includes? (slurp f) "defn( foo [x] +(x 1))") "body is normalised")))
+  (testing "format --stdout re-prepends the shebang so piped scripts stay executable"
+    (let [f   (write-temp-meme! (str shebang-line "defn(foo    [x]    +(x    1))\n"))
+          out (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* out]
+          (cli/format-files {:file (.getAbsolutePath f) :stdout true})))
+      (is (str/starts-with? (str out) shebang-line))))
+  (testing "a leading UTF-8 BOM survives in-place format"
+    (let [f (write-temp-meme! (str "﻿" "defn(foo    [x] +(x 1))\n"))]
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* (java.io.StringWriter.)]
+          (cli/format-files {:file (.getAbsolutePath f)})))
+      (is (str/starts-with? (slurp f) "﻿") "BOM survives")))
+  (testing "to-clj (extension changes) intentionally does NOT carry the shebang into .clj output"
+    (let [f   (write-temp-meme! (str shebang-line "defn(foo [x] +(x 1))\n"))
+          out (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* out]
+          (cli/to-clj {:file (.getAbsolutePath f) :stdout true})))
+      (is (not (str/starts-with? (str out) "#!")) "converter drops the meme shebang"))))
+
+(deftest format-check-accounts-for-shebang-preamble
+  (testing "--check on an already-canonical shebang file is clean (no false 'would reformat')"
+    (let [;; derive the canonical body by formatting a body-only file in place
+          bf (write-temp-meme! "defn(foo    [x]    +(x    1))\n")
+          _  (with-redefs [cli/cli-exit! (fn [_] nil)]
+               (binding [*out* (java.io.StringWriter.)]
+                 (cli/format-files {:file (.getAbsolutePath bf)})))
+          canon-body (slurp bf)
+          sf   (write-temp-meme! (str shebang-line canon-body))
+          exit (atom nil)
+          out  (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
+        (binding [*out* out]
+          (cli/format-files {:file (.getAbsolutePath sf) :check true})))
+      (is (nil? @exit) "clean file ⇒ no exit")
+      (is (not (str/includes? (str out) "would reformat")))))
+  (testing "--check still flags a shebang file whose BODY is not canonical"
+    (let [f    (write-temp-meme! (str shebang-line "defn(foo    [x]    +(x    1))\n"))
+          exit (atom nil)
+          out  (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
+        (binding [*out* out]
+          (cli/format-files {:file (.getAbsolutePath f) :check true})))
+      (is (= 1 @exit))
+      (is (str/includes? (str out) "would reformat")))))
+
+;; ---------------------------------------------------------------------------
 ;; Scar tissue (C5): --out naming an existing regular file produced a cryptic
 ;; per-file OS error ("out.txt/x.clj: Not a directory") and a "1 failed" tally
 ;; instead of one clear up-front message.

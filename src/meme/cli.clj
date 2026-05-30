@@ -103,24 +103,32 @@
 ;; Generic file processor
 ;; ---------------------------------------------------------------------------
 
-(defn- process-files [{:keys [inputs pred transform output-fn stdout check verb]}]
+(defn- process-files [{:keys [inputs pred transform output-fn stdout check verb
+                              preserve-preamble?]}]
+  ;; preserve-preamble? — re-emit the leading BOM/#!-shebang that the transform
+  ;; strips before parsing. Set only for `format` (same-extension, identity
+  ;; preserved), so executable .m1clj scripts keep their shebang. Converters
+  ;; (to-clj/transpile) change the extension and intentionally drop it.
   (let [expanded (expand-inputs inputs pred)]
     (when (empty? expanded)
       (println "No matching files found.")
       (cli-exit! 1))
     (let [process-one
           (fn [path]
-            (let [src (try (slurp path) (catch Exception _ nil))]
+            (let [src      (try (slurp path) (catch Exception _ nil))
+                  preamble (if (and preserve-preamble? (string? src))
+                             (first (stages/split-source-preamble src))
+                             "")]
               (try
                 (cond
                   (nil? src) (throw (ex-info (str "Cannot read file: " path) {}))
-                  stdout (do (println (transform src)) :ok)
-                  check  (let [formatted (str (transform src) "\n")]
+                  stdout (do (println (str preamble (transform src))) :ok)
+                  check  (let [formatted (str preamble (transform src) "\n")]
                            (if (= src formatted) :ok
                                (do (println (str "would reformat: " path)) :fail)))
                   :else  (let [out    (if output-fn (output-fn path) path)
                                result (transform src)]
-                           (spit out (str result "\n"))
+                           (spit out (str preamble result "\n"))
                            (println (if (= path out) (str verb " " path) (str path " → " out)))
                            :ok))
                 ;; Throwable so a StackOverflowError / AssertionError while
@@ -206,7 +214,11 @@
          :output-fn output-fn
          :stdout    stdout
          :check     check
-         :verb      verb}))))
+         :verb      verb
+         ;; Only `format` keeps the file's identity (same extension), so only
+         ;; it re-emits the BOM/shebang. Converters change the extension and
+         ;; intentionally drop the now-wrong shebang.
+         :preserve-preamble? (= cmd :format)}))))
 
 (defn run
   "Run an m1clj source file (or any registered guest). Requires :file in opts.

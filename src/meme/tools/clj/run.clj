@@ -37,7 +37,8 @@
     `Foo.`           →  `pkg.Foo.`     (constructor — resolve class, keep dot)
     `Class/member`   →  `pkg.Class/member` (static call — resolve namespace
                                             as class)
-    `ns/var`         →  passthrough    (already namespace-qualified)
+    `alias/var`      →  `full.ns/var`  (namespace alias → aliased ns name)
+    `ns/var`         →  passthrough    (already fully-qualified, not an alias)
     special form    →  passthrough    (compiler primitives)
     `name`           →  resolve via `*ns*`'s mappings (var → defining ns,
                        class → fully-qualified, otherwise current ns)"
@@ -58,16 +59,25 @@
           (symbol (str (.getName ^Class resolved) "."))
           sym))
 
-      ;; Namespace-prefixed: if the namespace component itself resolves to
-      ;; a class in *ns*, this is a Class/member static reference and the
-      ;; namespace is rewritten to the fully-qualified class name.
+      ;; Namespace-prefixed. Resolution order matches SyntaxQuoteReader:
+      ;;   1. ns component resolves to a class → Class/member static call,
+      ;;      rewrite ns to the fully-qualified class name (class wins, so a
+      ;;      name that is both a class and an alias resolves to the class);
+      ;;   2. ns component is a namespace alias → rewrite to the aliased ns's
+      ;;      full name (applies whether or not `n` names a var there);
+      ;;   3. otherwise passthrough (already fully-qualified).
       ns-str
-      (if-let [resolved (try (ns-resolve *ns* (symbol ns-str))
-                             (catch Exception _ nil))]
-        (if (class? resolved)
+      (let [ns-sym   (symbol ns-str)
+            resolved (try (ns-resolve *ns* ns-sym)
+                          (catch Exception _ nil))]
+        (cond
+          (class? resolved)
           (symbol (.getName ^Class resolved) n)
-          sym)
-        sym)
+
+          :else
+          (if-let [alias-ns (get (ns-aliases *ns*) ns-sym)]
+            (symbol (name (ns-name alias-ns)) n)
+            sym)))
 
       (contains? sq-special-forms sym) sym
 

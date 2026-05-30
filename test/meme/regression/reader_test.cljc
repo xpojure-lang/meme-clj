@@ -600,6 +600,67 @@
            (eval-rc-forms #?(:clj "#:foo{:x 1 #?@(:clj [:bar/a 1])}"
                              :cljs "#:foo{:x 1 #?@(:cljs [:bar/a 1])}"))))))
 
+;; ---------------------------------------------------------------------------
+;; Scar tissue (review B2): duplicate keys produced by reader-conditional
+;; MATERIALIZATION must be rejected, matching Clojure (which throws "Duplicate
+;; key") and the literal cst-reader paths (which call first-duplicate). Before
+;; the fix, walk-rc's three collection branches trusted array-map/set to throw
+;; on collisions — they do not (array-map is last-write-wins; set silently
+;; dedups) — so invalid input that Clojure rejects was silently accepted. These
+;; cases run the EVAL pipeline; the existing dup-key scar tests use the tooling
+;; path (m1clj->forms), which never runs step-evaluate-reader-conditionals.
+;; ---------------------------------------------------------------------------
+
+(deftest splice-reader-conditional-dup-keys-rejected-eval-path
+  (testing "#?@ splice into a map producing a duplicate key is rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "{:a 1 #?@(:clj [:a 2])}"
+                                            :cljs "{:a 1 #?@(:cljs [:a 2])}")))))
+  (testing "duplicate detected on the QUALIFIED key in a namespaced map (both → :foo/a)"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "#:foo{:a 1 #?@(:clj [:a 2])}"
+                                            :cljs "#:foo{:a 1 #?@(:cljs [:a 2])}")))))
+  #?(:clj
+     (testing "cross-notation duplicate (hex 0xFF vs decimal 255) is caught — JVM only"
+       (is (thrown-with-msg? Exception #"Duplicate key"
+                             (eval-rc-forms "{0xFF 1 #?@(:clj [255 2])}")))))
+  (testing "negative control: distinct spliced keys still build the map"
+    (is (= [{:a 1 :b 2}]
+           (eval-rc-forms #?(:clj "{:a 1 #?@(:clj [:b 2])}"
+                             :cljs "{:a 1 #?@(:cljs [:b 2])}"))))))
+
+(deftest reader-cond-key-materializing-to-dup-rejected-eval-path
+  (testing "a non-splicing #? key that materializes to an existing key is rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "{:a 1 #?(:clj :a :cljs :b) 2}"
+                                            :cljs "{:a 1 #?(:cljs :a :clj :b) 2}")))))
+  (testing "negative control: #? key materializing to a distinct key still builds"
+    (is (= [{:a 1 :b 2}]
+           (eval-rc-forms #?(:clj "{:a 1 #?(:clj :b :cljs :a) 2}"
+                             :cljs "{:a 1 #?(:cljs :b :clj :a) 2}")))))
+  (testing "ordering: a #? key matching no platform drops, leaving odd count → odd-count error (not dup)"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"odd-count"
+                          (eval-rc-forms #?(:clj "{:a 1 #?(:cljs :x) 2}"
+                                            :cljs "{:a 1 #?(:clj :x) 2}"))))))
+
+(deftest splice-reader-conditional-dup-set-elements-rejected-eval-path
+  (testing "#?@ splice producing a duplicate set element is rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "#{1 #?@(:clj [1 2])}"
+                                            :cljs "#{1 #?@(:cljs [1 2])}")))))
+  (testing "a non-splicing #? element that materializes to an existing element is rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "#{:a #?(:clj :a :cljs :z)}"
+                                            :cljs "#{:a #?(:cljs :a :clj :z)}")))))
+  #?(:clj
+     (testing "cross-notation duplicate set element (hex 0xFF vs decimal 255) is caught — JVM only"
+       (is (thrown-with-msg? Exception #"Duplicate key"
+                             (eval-rc-forms "#{0xFF #?@(:clj [255])}")))))
+  (testing "negative control: distinct spliced elements still build the set"
+    (is (= [#{1 2 3}]
+           (eval-rc-forms #?(:clj "#{1 #?@(:clj [2 3])}"
+                             :cljs "#{1 #?@(:cljs [2 3])}"))))))
+
 (deftest map-splice-tooling-path-still-rejects
   (testing "the AST/tooling path (m1clj->forms) rejects #?@ in a map — :read-cond :preserve parity"
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"even number of forms"

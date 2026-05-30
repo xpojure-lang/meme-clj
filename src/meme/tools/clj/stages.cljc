@@ -228,8 +228,13 @@
                                :else k)
                              v])
                           (partition 2 walked)))]
-        ;; apply array-map throws "Duplicate key" on collisions, matching the
-        ;; plain map? branch below and cst-reader's literal-map behavior.
+        ;; Reject duplicate keys post-materialization: array-map is
+        ;; last-write-wins (it does NOT throw on collisions), so we mirror the
+        ;; literal-map path (cst-reader/first-duplicate) and Clojure's
+        ;; :read-cond :allow, which both reject duplicate keys.
+        (when-let [dup (cst-reader/first-duplicate (take-nth 2 kvs))]
+          (errors/meme-error (str "Duplicate key: " (pr-str dup))
+                             (select-keys (meta form) [:line :col])))
         [(with-meta (apply array-map kvs) (meta form))]))
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
@@ -246,6 +251,11 @@
         (errors/meme-error
           "Reader conditional in map produced odd-count key-value sequence"
           (select-keys (meta form) [:line :col])))
+      ;; Reject duplicate keys after a non-splicing #? key materializes into an
+      ;; existing key (array-map is last-write-wins, not throwing).
+      (when-let [dup (cst-reader/first-duplicate (take-nth 2 walked))]
+        (errors/meme-error (str "Duplicate key: " (pr-str dup))
+                           (select-keys (meta form) [:line :col])))
       [(with-meta (apply array-map walked) (meta form))])
 
     (set? form)
@@ -253,6 +263,11 @@
     ;; element). Iterate the set as-is — sets carry no source-order
     ;; metadata in the form path; lossless ordering lives on AST nodes.
     (let [walked (vec (mapcat #(walk-rc % platform) form))]
+      ;; Reject duplicate elements post-materialization ((set …) silently
+      ;; dedups), matching cst-reader's literal :set path and Clojure.
+      (when-let [dup (cst-reader/first-duplicate walked)]
+        (errors/meme-error (str "Duplicate key: " (pr-str dup))
+                           (select-keys (meta form) [:line :col])))
       [(with-meta (set walked) (meta form))])
 
     ;; Tagged literals. Portable keyword access (:tag / :form) instead of host
@@ -353,6 +368,19 @@
    narrower helpers directly."
   [source]
   (-> source strip-bom strip-shebang))
+
+(defn split-source-preamble
+  "Split the leading preamble (UTF-8 BOM + optional #! shebang) off `source`,
+   returning [preamble body]. `body` is exactly what strip-source-preamble
+   returns; `preamble` is the removed prefix, so (str preamble body) equals
+   the original source. Non-strings yield [\"\" source]. Used by callers
+   (e.g. `meme format`) that parse the body but must re-emit the preamble so
+   executable scripts keep their shebang/BOM."
+  [source]
+  (if (string? source)
+    (let [body (strip-source-preamble source)]
+      [(subs source 0 (- (count source) (count body))) body])
+    ["" source]))
 
 (defn run
   "Run the full pipeline: source → CST → forms."

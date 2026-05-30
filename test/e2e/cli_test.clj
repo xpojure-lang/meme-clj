@@ -264,6 +264,29 @@
     (is (= "defn( foo [x] +(x 1))\n" (slurp f)))))
 
 ;; ---------------------------------------------------------------------------
+;; Scar tissue (review B3): `meme format` must preserve a leading #! shebang so
+;; executable .m1clj scripts stay runnable, and --check must not false-positive
+;; on shebang'd files.
+;; ---------------------------------------------------------------------------
+
+(deftest format-shebang-survives-inplace-test
+  (let [f (tmp-meme "#!/usr/bin/env meme run\ndefn(foo    [x]    +(x    1))\n")
+        {:keys [exit]} (bb-meme "format" (str f))]
+    (is (zero? exit))
+    (is (= "#!/usr/bin/env meme run\ndefn( foo [x] +(x 1))\n" (slurp f)))))
+
+(deftest format-check-clean-shebang-test
+  (let [f (tmp-meme "#!/usr/bin/env meme run\ndefn( foo [x] +(x 1))\n")
+        {:keys [exit]} (bb-meme "format" (str f) "--check")]
+    (is (zero? exit))))
+
+(deftest format-check-dirty-shebang-test
+  (let [f (tmp-meme "#!/usr/bin/env meme run\ndefn(foo    [x]    +(x    1))\n")
+        {:keys [exit out]} (bb-meme "format" (str f) "--check")]
+    (is (= 1 exit))
+    (is (str/includes? out "would reformat"))))
+
+;; ---------------------------------------------------------------------------
 ;; format with --lang
 ;; ---------------------------------------------------------------------------
 

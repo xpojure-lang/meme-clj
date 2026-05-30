@@ -744,9 +744,12 @@
         (render/text "()")
 
         ;; (quote x) → notation depends on mode:
-        ;;   :m2clj + non-empty sequential x → bare-paren `(elements...)`
+        ;;   :m2clj + non-empty LIST x       → bare-paren `(elements...)`
         ;;   :m2clj + anything else          → tick `'x`
         ;;   :clj   + anything               → tick `'x`  (Clojure idiom)
+        ;; List-only (seq?), NOT sequential?: a bare paren re-reads as a quoted
+        ;; list, so canonicalising a quoted vector to `(…)` would corrupt its
+        ;; type. Mirrors the AST path's `(instance? CljList …)` guard.
         ;; Routes around the general call-form path, which would emit
         ;; `quote(x)` (m2clj) or `(quote x)` (clj) and round-trip correctly
         ;; but un-idiomatically.
@@ -754,7 +757,7 @@
              (seq? form) (= 'quote (first form))
              (= 2 (count form)))
         (let [arg (second form)]
-          (if (and (= :m2clj (:mode ctx)) (sequential? arg) (seq arg))
+          (if (and (= :m2clj (:mode ctx)) (seq? arg) (seq arg))
             (collection-doc "(" ")" (vec arg) ctx true)
             (render/doc-cat doc-quote (to-doc-inner arg ctx))))
 
