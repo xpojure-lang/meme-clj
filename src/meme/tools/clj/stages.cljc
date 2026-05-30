@@ -229,15 +229,18 @@
     (let [walked (vec (mapcat #(walk-rc % platform) form))]
       [(with-meta (set walked) (meta form))])
 
-    #?@(:clj [(tagged-literal? form)
-              [(tagged-literal (.-tag ^clojure.lang.TaggedLiteral form)
-                               (let [inner (walk-rc (.-form ^clojure.lang.TaggedLiteral form) platform)]
-                                 (case (count inner)
-                                   0 nil
-                                   1 (first inner)
-                                   (errors/meme-error
-                                     "Splicing reader conditional produced multiple forms inside tagged literal"
-                                     {}))))]])
+    ;; Tagged literals. Portable keyword access (:tag / :form) instead of host
+    ;; .-tag / .-form field interop, which throws under Babashka's GraalVM image;
+    ;; unguarded so CLJS walks the interior too.
+    (tagged-literal? form)
+    [(tagged-literal (:tag form)
+                     (let [inner (walk-rc (:form form) platform)]
+                       (case (count inner)
+                         0 nil
+                         1 (first inner)
+                         (errors/meme-error
+                           "Splicing reader conditional produced multiple forms inside tagged literal"
+                           {}))))]
 
     ;; Atom — return unchanged.
     :else [form]))

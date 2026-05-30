@@ -72,16 +72,20 @@
      :cljs (instance? CljReaderConditional x)))
 
 (defn rc-form
-  "Get the form list from a reader conditional."
+  "Get the form list from a reader conditional.
+   Keyword access is portable across the JVM/Babashka native ReaderConditional
+   and the CLJS CljReaderConditional polyfill — host `.-form` field interop
+   throws MissingReflectionRegistrationError under Babashka's GraalVM image."
   [rc]
-  #?(:clj  (.-form ^clojure.lang.ReaderConditional rc)
-     :cljs (:form rc)))
+  (:form rc))
 
 (defn rc-splicing?
-  "Is this a splicing reader conditional (#?@)?"
+  "Is this a splicing reader conditional (#?@)?
+   Native ReaderConditional (JVM/bb) exposes `:splicing?`; the CLJS
+   CljReaderConditional defrecord field is `splicing`. Both avoid the
+   bb-illegal `.-splicing` host field interop."
   [rc]
-  #?(:clj  (.-splicing ^clojure.lang.ReaderConditional rc)
-     :cljs (:splicing rc)))
+  (boolean #?(:clj (:splicing? rc) :cljs (:splicing rc))))
 
 ;; ---------------------------------------------------------------------------
 ;; Syntax-quote / unquote / unquote-splicing AST nodes
@@ -223,9 +227,12 @@
     (set? form) (with-meta
                   (into #{} (map #(walk-anon-fn-body f %)) form)
                   (meta form))
-    ;; Tagged literals (JVM only)
-    #?@(:clj [(tagged-literal? form)
-              (tagged-literal (.-tag form) (walk-anon-fn-body f (.-form form)))])
+    ;; Tagged literals. Portable keyword access (:tag / :form) instead of host
+    ;; .-tag / .-form field interop, which throws under Babashka's GraalVM image.
+    ;; Unguarded (no #?(:clj ...)) so CLJS also walks the literal's interior —
+    ;; the old :clj-only gate silently skipped nested %-params on ClojureScript.
+    (tagged-literal? form)
+    (tagged-literal (:tag form) (walk-anon-fn-body f (:form form)))
     ;; Leaf
     :else (f form)))
 

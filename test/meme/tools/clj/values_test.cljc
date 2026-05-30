@@ -94,10 +94,12 @@
      (is (= "\\newline" (values/emit-value-str \newline str)))
      (is (= "\\a" (values/emit-value-str \a str)))))
 
-#?(:clj
-   (deftest emit-value-str-tagged-literal
-     (let [tl (tagged-literal 'inst "2024-01-01")]
-       (is (= "#inst 2024-01-01" (values/emit-value-str tl str))))))
+;; Portable on JVM/bb/CLJS — the tagged-literal branch uses keyword access
+;; (:tag / :form), not host field interop, so CLJS serializes it too (it
+;; previously returned nil on CLJS, printing the raw record).
+(deftest emit-value-str-tagged-literal
+  (let [tl (tagged-literal 'inst "2024-01-01")]
+    (is (= "#inst 2024-01-01" (values/emit-value-str tl str)))))
 
 (deftest emit-value-str-unknown-returns-nil
   (testing "non-atomic values return nil"

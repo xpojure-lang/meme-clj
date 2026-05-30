@@ -58,7 +58,9 @@
     (instance? #?(:clj java.util.regex.Pattern :cljs js/RegExp) form)
     (emit-regex-str form)
     (number? form) (emit-number-str form)
-    #?@(:clj [(tagged-literal? form)
-              (str "#" (.-tag ^clojure.lang.TaggedLiteral form) " "
-                   (emit-child-fn (.-form ^clojure.lang.TaggedLiteral form)))])
+    ;; Portable keyword access (:tag / :form) instead of host .-tag / .-form
+    ;; field interop. Unguarded so CLJS serializes tagged literals too —
+    ;; the old :clj-only gate returned nil on CLJS, printing the raw record.
+    (tagged-literal? form)
+    (str "#" (:tag form) " " (emit-child-fn (:form form)))
     :else nil))

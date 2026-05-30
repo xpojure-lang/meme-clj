@@ -1,0 +1,35 @@
+; Reader conditionals (#? / #?@) and unknown tagged literals — must process and
+; eval identically on JVM, Babashka, and ClojureScript.
+;
+; Regression guard (Babashka / GraalVM native-image): rc-form, rc-splicing? and
+; the tagged-literal walkers must use portable keyword access (:form / :tag /
+; :splicing?), NOT host clojure.lang.* field interop (.-form / .-tag), which
+; throws MissingReflectionRegistrationError under native-image. The bb tier is
+; the only place these paths run on native-image, and this corpus is its only
+; coverage — so every construct below must appear at least once here.
+
+;; #? — plain reader conditional; :default branch off the JVM (rc-form)
+def(platform-val #?(:clj "jvm" :default "other"))
+assert(string?(platform-val))
+
+;; #? inline in call position
+assert(=(2 +(1 #?(:clj 1 :default 1))))
+
+;; #?@ — splicing reader conditional inside a vector (rc-splicing? path).
+;; Both branches yield two elements, so the count holds on every platform.
+def(spliced [0 #?@(:clj [1 2] :default [9 9]) 3])
+assert(=(4 count(spliced)))
+assert(=(0 first(spliced)))
+assert(=(3 last(spliced)))
+
+;; Unknown tagged literal as top-level data — exercises step-evaluate-reader-
+;; conditionals' walk-rc tagged-literal branch (it walks every form).
+def(tl '#foo/bar [1 2])
+assert(tagged-literal?(tl))
+assert(=('foo/bar :tag(tl)))
+
+;; Unknown tagged literal inside a (quoted) #() body — exercises
+;; walk-anon-fn-body's tagged-literal branch on the read path. Quoted so the
+;; literal stays data (a TaggedLiteral can't be embedded in compiled code).
+def(quoted-anon '#(identity(#foo/bar [1 2])))
+assert(seq?(quoted-anon))
