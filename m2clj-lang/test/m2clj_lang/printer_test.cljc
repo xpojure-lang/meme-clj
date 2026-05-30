@@ -131,3 +131,16 @@
     (let [[printed _ forms] (roundtrip "(quote 1 2 3)")]
       (is (= "(quote 1 2 3)" printed))
       (is (= '[(quote (quote 1 2 3))] forms)))))
+
+;; ---------------------------------------------------------------------------
+;; Programmatically-constructed AST nodes (:raw nil) must render as their value
+;; ---------------------------------------------------------------------------
+
+(deftest raw-less-atom-nodes-render-as-values
+  (testing "CljNumber/CljChar AST nodes without :raw render the value, not a map literal"
+    (let [num-out  (flat/format-form (nodes/->CljNumber 42 nil nil []))
+          char-out (flat/format-form (nodes/->CljChar \a nil nil []))]
+      (is (= "42" num-out))
+      (is (= "\\a" char-out))
+      (is (not (re-find #"\{" num-out)) "number node must not render as a map literal")
+      (is (not (re-find #"\{" char-out)) "char node must not render as a map literal"))))

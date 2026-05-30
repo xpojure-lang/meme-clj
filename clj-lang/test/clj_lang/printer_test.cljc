@@ -5,6 +5,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clj-lang.printer :as printer]
             [clj-lang.form-shape :as form-shape]
+            [meme.tools.clj.ast.nodes :as nodes]
             [meme.tools.render :as render]))
 
 (defn- render
@@ -114,3 +115,16 @@
   (testing "(fn [%1] body) in the form path renders as a plain fn call"
     (let [form (list 'fn '[%1] (list 'inc '%1))]
       (is (re-find #"^\(fn " (render form ##Inf))))))
+
+;; ---------------------------------------------------------------------------
+;; Programmatically-constructed AST nodes (:raw nil) must render as their value
+;; ---------------------------------------------------------------------------
+
+(deftest raw-less-atom-nodes-render-as-values
+  (testing "CljNumber/CljChar AST nodes without :raw render the value, not a map literal"
+    (let [num-out  (render (nodes/->CljNumber 42 nil nil []) ##Inf)
+          char-out (render (nodes/->CljChar \a nil nil []) ##Inf)]
+      (is (= "42" num-out))
+      (is (= "\\a" char-out))
+      (is (not (re-find #"\{" num-out)) "number node must not render as a map literal")
+      (is (not (re-find #"\{" char-out)) "char node must not render as a map literal"))))

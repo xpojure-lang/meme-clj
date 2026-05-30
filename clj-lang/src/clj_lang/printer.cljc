@@ -379,13 +379,17 @@
                      :else         (str prefix name))))
 
     (instance? CljNumber node)
-    (render/text (:raw node))
+    ;; :raw may be nil on programmatically-constructed nodes; fall back to the
+    ;; value's serialization so the node never renders as a literal map.
+    (render/text (or (:raw node) (values/emit-number-str (:value node))))
 
     (instance? CljString node)
     (render/text (or (:raw node) (pr-str (:value node))))
 
     (instance? CljChar node)
-    (render/text (:raw node))
+    (render/text (or (:raw node)
+                     #?(:clj (values/emit-char-str (:value node))
+                        :cljs (str \\ (:value node)))))
 
     (instance? CljRegex node)
     (render/text (str "#\"" (:pattern node) "\""))
