@@ -216,7 +216,7 @@
       (do (check-closed! node "call")
           (let [head (cst->ast-node (:head node) opts)
                 args (read-children (:args node) opts)]
-            (nodes/->CljList (into [head] args) pos trivia [])))
+            (nodes/->CljList (into [head] args) pos trivia (trivia-from (:close node)))))
 
       :list
       ;; Two parser-engine shapes feed this branch:
@@ -226,12 +226,12 @@
       ;; from m1clj's nud-empty-or-error (which always emits :close).
       (do (check-closed! node "list")
           (nodes/->CljList
-            (read-children (:children node) opts) pos trivia []))
+            (read-children (:children node) opts) pos trivia (trivia-from (:close node))))
 
       :vector
       (do (check-closed! node "vector")
           (nodes/->CljVector
-            (read-children (:children node) opts) pos trivia []))
+            (read-children (:children node) opts) pos trivia (trivia-from (:close node))))
 
       :bare-list
       ;; m2clj's bare-paren-as-list-literal: (x y z) at no-adjacency reads to
@@ -243,7 +243,8 @@
       ;; Mirrors the :tick branch, where the quote owns its leading trivia.
       (do (check-closed! node "list")
           (let [inner (nodes/->CljList
-                        (read-children (:children node) opts) pos [] [])]
+                        (read-children (:children node) opts) pos []
+                        (trivia-from (:close node)))]
             (nodes/->CljQuote inner pos trivia :bare)))
 
       :map
@@ -254,12 +255,13 @@
             ;; discards before building the runtime map.
             (when (odd? (count (without-discards items)))
               (errors/meme-error "Map must contain an even number of forms" pos))
-            (nodes/->CljMap (vec (partition-all 2 items)) pos trivia [])))
+            (nodes/->CljMap (vec (partition-all 2 items)) pos trivia
+                            (trivia-from (:close node)))))
 
       :set
       (do (check-closed! node "set")
           (nodes/->CljSet
-            (read-children (:children node) opts) pos trivia []))
+            (read-children (:children node) opts) pos trivia (trivia-from (:close node))))
 
       :quote
       (nodes/->CljQuote (cst->ast-node (:form node) opts) pos trivia :tick)
@@ -325,7 +327,7 @@
                   ;; ast→form lowering. AST stores raw body for fidelity;
                   ;; arity is :unresolved at AST time.
                   arity :unresolved]
-              (nodes/->CljAnonFn body arity pos trivia))))
+              (nodes/->CljAnonFn body arity pos trivia (trivia-from (:close node))))))
 
       :namespaced-map
       (do (check-closed! node "namespaced map")
@@ -340,13 +342,15 @@
               (let [inner-map (nodes/->CljMap
                                 (vec (partition-all 2 items))
                                 pos [] [])]
-                (nodes/->CljNamespacedMap ns-name auto-resolve? inner-map pos trivia)))))
+                (nodes/->CljNamespacedMap ns-name auto-resolve? inner-map pos trivia
+                                          (trivia-from (:close node)))))))
 
       :reader-cond
       (do (check-closed! node "reader conditional")
           (let [items (read-children (:children node) opts)
                 pairs (vec (partition-all 2 items))]
-            (nodes/->CljReaderCond pairs (boolean (:splicing? node)) pos trivia)))
+            (nodes/->CljReaderCond pairs (boolean (:splicing? node)) pos trivia
+                                   (trivia-from (:close node)))))
 
       :error
       (let [msg (or (:message node) "Parse error")

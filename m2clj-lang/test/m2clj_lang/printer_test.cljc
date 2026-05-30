@@ -14,6 +14,7 @@
             [meme.tools.clj.ast.lower :as ast-lower]
             [meme.tools.clj.ast.nodes :as nodes]
             [m2clj-lang.grammar :as grammar]
+            [m2clj-lang.api :as m2]
             [m2clj-lang.formatter.flat :as flat]))
 
 (defn- read-forms [src]
@@ -180,3 +181,33 @@
       (is (instance? meme.tools.clj.ast.nodes.CljList inner))
       (is (seq (:trivia quote-node)) "outer CljQuote carries the leading comment")
       (is (empty? (:trivia inner)) "inner CljList must not duplicate the leading trivia"))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C3): close-trivia round-trip through the m2clj printer.
+;;
+;; The bare-paren CASE is the one place m2clj's emission genuinely diverges
+;; from m1clj: a `CljQuote{:bare}` renders the INNER CljList's children via
+;; collection-doc, bypassing the inner node — so the inner CljList's
+;; :close-trivia (where the `:bare-list` build attached the close comment)
+;; must be threaded in explicitly. This test guards that divergence.
+;; ---------------------------------------------------------------------------
+
+(deftest close-comment-preserved-incl-bare-paren
+  (testing "comment before a closing delimiter survives and re-reads identically"
+    (doseq [src ["(x y z\n ;; bare note\n)"       ; bare-paren — the divergence
+                 "[1 2 3\n ;; close note\n]"
+                 "{:a 1\n ;; close note\n}"
+                 "f(a b\n ;; close note\n)"
+                 "#:x{:a 1\n ;; close note\n}"
+                 "#?(:clj 1\n ;; close note\n)"
+                 "#(inc %\n ;; close note\n)"]]
+      (let [out (m2/format-m2clj src nil)]
+        (is (re-find #";; (bare|close) note" out) (str "comment dropped for: " src))
+        (is (= (m2/m2clj->forms src) (m2/m2clj->forms out))
+            (str "forms changed for: " src "\n got: " out))))))
+
+(deftest bare-paren-close-comment-lands-before-close
+  (testing "the bare-paren close comment is emitted on its own line before `)`"
+    (let [out (m2/format-m2clj "(x y\n ;; tail\n)" nil)]
+      (is (re-find #"(?s);; tail.*\)" out) "comment precedes the close paren")
+      (is (= (m2/m2clj->forms "(x y\n ;; tail\n)") (m2/m2clj->forms out))))))

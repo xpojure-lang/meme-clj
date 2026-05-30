@@ -1,0 +1,30 @@
+; Close-trivia guard (Babashka / GraalVM native-image).
+;
+; A comment immediately before a CLOSING delimiter must survive the lossless
+; format-m1clj path. The AST tier carries it on a :close-trivia record field
+; (populated by the build pass from the close token's trivia) and the printer
+; emits it on its own line before the delimiter, forcing the collection to
+; break. This example runs the close-trivia emission path on native-image,
+; where the JVM/CLJS suites' .cljc scars don't run.
+;
+; The emission uses only portable ops (keyword field access + the render Doc
+; algebra), so there is no host-interop exposure — this is defense-in-depth
+; for the m1clj printer's close-comment path at the GraalVM tier.
+
+require('[m1clj-lang.api :as m])
+
+;; A vector with a comment before the closing bracket.
+def(vec-src "[1 2 3\n ;; tail note\n]")
+def(vec-out m/format-m1clj(vec-src nil))
+assert(clojure.string/includes?(vec-out ";; tail note")
+       "close comment dropped from vector")
+assert(=(m/m1clj->forms(vec-src) m/m1clj->forms(vec-out))
+       "vector forms changed by close-comment formatting")
+
+;; A call with a comment before the closing paren.
+def(call-src "f(a b\n ;; tail note\n)")
+def(call-out m/format-m1clj(call-src nil))
+assert(clojure.string/includes?(call-out ";; tail note")
+       "close comment dropped from call")
+assert(=(m/m1clj->forms(call-src) m/m1clj->forms(call-out))
+       "call forms changed by close-comment formatting")

@@ -90,6 +90,34 @@
           nil
           comments))
 
+(defn- close-comments
+  "Extract trimmed comment lines from an AST node's :close-trivia (comments
+   sitting between the last child and the closing delimiter), or nil."
+  [node]
+  (when (and (some? node)
+             #?(:clj  (instance? meme.tools.clj.ast.nodes.AstNode node)
+                :cljs (satisfies? nodes/AstNode node))
+             (seq (:close-trivia node)))
+    (let [comments (filterv #(= :comment (:type %)) (:close-trivia node))]
+      (when (seq comments)
+        (mapv (fn [t] (str/triml (str/trim-newline (:raw t)))) comments)))))
+
+(defn- close-comment-doc
+  "Doc placed inside a collection's nest immediately before its closing
+   delimiter when the close token carried comments. Each comment breaks
+   onto its own line; a final hardline lands the delimiter on its own line
+   (aligned with the children). Returns nil when the node has no close
+   comments — callers keep their original hugging / line0 close geometry.
+
+   The hardlines force the enclosing group to break, so a close comment is
+   never silently dropped (mirrors leading-comment behaviour)."
+  [node]
+  (when-let [comments (close-comments node)]
+    (render/doc-cat
+      (reduce (fn [acc c] (render/doc-cat acc render/hardline (render/text c)))
+              nil comments)
+      render/hardline)))
+
 ;; ---------------------------------------------------------------------------
 ;; Style — layout policy owned by formatters, threaded through ctx
 ;; ---------------------------------------------------------------------------
@@ -267,14 +295,19 @@
 
 (defn- body-sequence-doc
   "Clojure mode body sequence: `(head a b c)`. Closing paren hugs the
-   last arg per Clojure convention (no line0 before `)`)."
-  [head-doc arg-docs]
-  (if (empty? arg-docs)
+   last arg per Clojure convention (no line0 before `)`). `close-cmt` (or
+   nil) carries comments before `)`; when present it ends in a hardline so
+   `)` drops to its own line."
+  [head-doc arg-docs close-cmt]
+  (if (and (empty? arg-docs) (nil? close-cmt))
     (render/group (render/doc-cat doc-open-paren head-doc doc-close-paren))
     (render/group
      (render/doc-cat
       doc-open-paren head-doc
-      (render/nest 2 (render/doc-cat render/line (intersperse render/line arg-docs)))
+      (render/nest 2 (render/doc-cat
+                       (when (seq arg-docs)
+                         (render/doc-cat render/line (intersperse render/line arg-docs)))
+                       close-cmt))
       doc-close-paren))))
 
 (defn- head-body-split-doc
@@ -282,8 +315,9 @@
    Head-line slots stay inline with the head (forced space, not a
    breakable line) — `(let [bindings]\n  body)` not `(let\n  [bindings]\n  body)`.
    Body slots break onto subsequent lines indented by 2. Closing paren
-   hugs the last body arg per Clojure convention."
-  [head-doc head-docs body-docs]
+   hugs the last body arg per Clojure convention. `close-cmt` (or nil)
+   carries comments before `)`; when present it ends in a hardline."
+  [head-doc head-docs body-docs close-cmt]
   (render/group
    (render/doc-cat
     doc-open-paren head-doc
@@ -291,40 +325,48 @@
     (render/nest 2
                  (render/doc-cat
                   (render/group (intersperse render/line head-docs))
-                  (reduce (fn [acc d] (render/doc-cat acc render/line d)) nil body-docs)))
+                  (reduce (fn [acc d] (render/doc-cat acc render/line d)) nil body-docs)
+                  close-cmt))
     doc-close-paren)))
 
 (defn- call-doc
-  "Build Doc for a call form in Clojure S-expression syntax."
-  [head args ctx]
-  (let [head-doc (to-doc-inner head ctx)]
-    (if-let [slots (form-shape/decompose (:form-shape ctx) head args)]
-      ;; Slot-aware rendering
-      (let [style        (ctx-style ctx)
-            head-set     (:head-line-slots style #{})
-            {head-slots  true
-             body-slots  false} (group-by #(contains? head-set (first %)) slots)
-            head-docs    (mapv #(slot->doc % ctx) head-slots)
-            body-docs    (mapv #(slot->doc % ctx) body-slots)]
-        (cond
-          ;; Both head and body non-empty — split layout applies.
-          (and (seq head-docs) (seq body-docs))
-          (head-body-split-doc head-doc head-docs body-docs)
+  "Build Doc for a call form in Clojure S-expression syntax.
+   `close-cmt` (or nil) carries comments before the closing paren (from the
+   AST node's :close-trivia); threaded to whichever builder emits `)`."
+  ([head args ctx] (call-doc head args ctx nil))
+  ([head args ctx close-cmt]
+   (let [head-doc (to-doc-inner head ctx)]
+     (if-let [slots (form-shape/decompose (:form-shape ctx) head args)]
+       ;; Slot-aware rendering
+       (let [style        (ctx-style ctx)
+             head-set     (:head-line-slots style #{})
+             {head-slots  true
+              body-slots  false} (group-by #(contains? head-set (first %)) slots)
+             head-docs    (mapv #(slot->doc % ctx) head-slots)
+             body-docs    (mapv #(slot->doc % ctx) body-slots)]
+         (cond
+           ;; Both head and body non-empty — split layout applies.
+           (and (seq head-docs) (seq body-docs))
+           (head-body-split-doc head-doc head-docs body-docs close-cmt)
 
-          ;; Only one side has entries — single body sequence.
-          :else
-          (body-sequence-doc head-doc (into head-docs body-docs))))
-      ;; No form-shape registered — plain call, all args in body.
-      (let [arg-docs (mapv #(to-doc-inner % ctx) args)]
-        (body-sequence-doc head-doc arg-docs)))))
+           ;; Only one side has entries — single body sequence.
+           :else
+           (body-sequence-doc head-doc (into head-docs body-docs) close-cmt)))
+       ;; No form-shape registered — plain call, all args in body.
+       (let [arg-docs (mapv #(to-doc-inner % ctx) args)]
+         (body-sequence-doc head-doc arg-docs close-cmt))))))
 
 (defn- collection-doc
   "Build Doc for a delimited collection: [elems], #{elems}, #(body).
    :inline? true puts first element right after open bracket with
-   alignment indent (for vectors); false indents all elements (for sets, #())."
-  ([open close children ctx] (collection-doc open close children ctx false))
-  ([open close children ctx inline?]
-   (if (empty? children)
+   alignment indent (for vectors); false indents all elements (for sets, #()).
+   `close-cmt` (or nil) carries comments before the closing delimiter; placed
+   inside the nest, it ends in a hardline so the delimiter lands on its own
+   line. When non-nil it also suppresses an otherwise-empty fast path."
+  ([open close children ctx] (collection-doc open close children ctx false nil))
+  ([open close children ctx inline?] (collection-doc open close children ctx inline? nil))
+  ([open close children ctx inline? close-cmt]
+   (if (and (empty? children) (nil? close-cmt))
      (render/text (str open close))
      (let [child-docs (mapv #(to-doc-inner % ctx) children)
            open-doc (render/text open)
@@ -335,30 +377,35 @@
           (render/doc-cat
            open-doc
            (render/nest (count open)
-                        (render/doc-cat (intersperse render/line child-docs)))
+                        (render/doc-cat (intersperse render/line child-docs) close-cmt))
            close-doc))
          ;; Block: open\n  indented-elems\n close
          (render/group
           (render/doc-cat
            open-doc
-           (render/nest 2 (render/doc-cat render/line0 (intersperse render/line child-docs)))
-           render/line0
+           (render/nest 2 (render/doc-cat render/line0 (intersperse render/line child-docs)
+                                          close-cmt))
+           (if close-cmt nil render/line0)
            close-doc)))))))
 
 (defn- pairs-doc
   "Build Doc for key-value pairs: {k v ...}, #:ns{k v ...}, #?(k v ...).
    Keys are columnar-aligned when multi-line.
-   First pair inline after open delimiter, rest aligned."
-  [open close entries ctx]
-  (if (empty? entries)
-    (render/text (str open close))
-    (let [pair-docs (columnar-pairs-doc (vec entries) ctx)
-          open-doc (render/text open)]
-      (render/group
-       (render/doc-cat
-        open-doc
-        (render/nest (count open) (render/doc-cat (intersperse render/line pair-docs)))
-        (render/text close))))))
+   First pair inline after open delimiter, rest aligned.
+   `close-cmt` (or nil) carries comments before the closing delimiter; placed
+   inside the nest, it ends in a hardline so the delimiter drops to its own
+   line."
+  ([open close entries ctx] (pairs-doc open close entries ctx nil))
+  ([open close entries ctx close-cmt]
+   (if (and (empty? entries) (nil? close-cmt))
+     (render/text (str open close))
+     (let [pair-docs (columnar-pairs-doc (vec entries) ctx)
+           open-doc (render/text open)]
+       (render/group
+        (render/doc-cat
+         open-doc
+         (render/nest (count open) (render/doc-cat (intersperse render/line pair-docs) close-cmt))
+         (render/text close)))))))
 
 (defn- effective-ast-children
   "Filter CljDiscard nodes from a children vec — discard nodes are notation,
@@ -442,11 +489,12 @@
     (let [body (:body node)]
       (if (instance? CljList body)
         ;; List body: unwrap to #(body...) to avoid double parens.
-        (collection-doc "#(" ")" (effective-ast-children (:children body)) ctx)
+        (collection-doc "#(" ")" (effective-ast-children (:children body)) ctx false
+                        (close-comment-doc node))
         ;; Non-list body: #(42) means (fn [] (42)) in Clojure,
         ;; which calls 42 — different semantics. Fall through to (fn ...).
         ;; Compute %-params from the lowered body so the synthetic fn has
-        ;; the right arity.
+        ;; the right arity. (A close comment on this rare shape is dropped.)
         (let [body-form (ast-lower/ast->form body)
               params (forms/find-percent-params body-form)
               fn-params (forms/build-anon-fn-params params)
@@ -491,36 +539,44 @@
     (instance? CljReaderCond node)
     (let [prefix (if (:splicing? node) "#?@(" "#?(")
           pairs (:pairs node)]
-      (pairs-doc prefix ")" (mapv vec pairs) ctx))
+      (pairs-doc prefix ")" (mapv vec pairs) ctx (close-comment-doc node)))
 
     (instance? CljNamespacedMap node)
+    ;; The closing `}` belongs to the outer namespaced-map node, so its
+    ;; close-trivia rides on `node`, not the inner CljMap.
     (let [{:keys [ns auto-resolve? inner]} node
           open (if auto-resolve?
                  (if (str/blank? ns) "#::{" (str "#::" ns "{"))
                  (str "#:" ns "{"))]
-      (pairs-doc open "}" (mapv vec (:pairs inner)) ctx))
+      (pairs-doc open "}" (mapv vec (:pairs inner)) ctx (close-comment-doc node)))
 
     ;; --- Collections -----------------------------------------------------
 
     (instance? CljList node)
-    (let [children (effective-ast-children (:children node))]
+    (let [children (effective-ast-children (:children node))
+          cc       (close-comment-doc node)]
       (cond
         (empty? children)
-        (render/text "()")
+        ;; `()` — but a bare empty list may still carry a close comment.
+        (if cc
+          (render/group (render/doc-cat doc-open-paren (render/nest 1 cc) doc-close-paren))
+          (render/text "()"))
 
         :else
         (let [head (first children)
               args (vec (rest children))]
-          (call-doc head args ctx))))
+          (call-doc head args ctx cc))))
 
     (instance? CljVector node)
-    (collection-doc "[" "]" (effective-ast-children (:children node)) ctx true)
+    (collection-doc "[" "]" (effective-ast-children (:children node)) ctx true
+                    (close-comment-doc node))
 
     (instance? CljMap node)
-    (pairs-doc "{" "}" (mapv vec (:pairs node)) ctx)
+    (pairs-doc "{" "}" (mapv vec (:pairs node)) ctx (close-comment-doc node))
 
     (instance? CljSet node)
-    (collection-doc "#{" "}" (effective-ast-children (:children node)) ctx true)
+    (collection-doc "#{" "}" (effective-ast-children (:children node)) ctx true
+                    (close-comment-doc node))
 
     :else nil))
 

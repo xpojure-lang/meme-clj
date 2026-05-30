@@ -5,6 +5,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clj-lang.printer :as printer]
             [clj-lang.form-shape :as form-shape]
+            [clj-lang.api :as clj]
+            [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.ast.nodes :as nodes]
             [meme.tools.render :as render]))
 
@@ -146,3 +148,26 @@
     (is (= "^\"java.lang.String\" x"
            (render (with-meta 'x {:tag "java.lang.String"}) ##Inf)))
     (is (= "^\"[B\" x" (render (with-meta 'x {:tag "[B"}) ##Inf)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C3): close-trivia round-trip through the clj-lang printer.
+;; Native S-expressions — both call geometry builders hug the close paren,
+;; so the close comment must be inserted explicitly before the delimiter.
+;; The bb tier only runs .m1clj examples, so a clj-lang-only regression is
+;; invisible there; this .cljc scar covers JVM + CLJS.
+;; ---------------------------------------------------------------------------
+
+(deftest close-comment-preserved-per-kind
+  (testing "comment before a closing delimiter survives and re-reads identically"
+    (doseq [src ["(f a b\n ;; close note\n)"
+                 "[1 2 3\n ;; close note\n]"
+                 "{:a 1\n ;; close note\n}"
+                 "#{1 2\n ;; close note\n}"
+                 "#:x{:a 1\n ;; close note\n}"
+                 "#?(:clj 1 :cljs 2\n ;; close note\n)"
+                 "#(inc %\n ;; close note\n)"
+                 "(defn foo [x]\n  (+ x 1)\n  ;; tail\n)"]]
+      (let [out (clj/format-clj src nil)]
+        (is (re-find #";; (close note|tail)" out) (str "comment dropped for: " src))
+        (is (= (clj-parser/clj->forms src) (clj-parser/clj->forms out))
+            (str "forms changed for: " src "\n got: " out))))))

@@ -394,3 +394,36 @@
          (let [out (fmt-canon/format-form form {:mode :clj :width 25})
                re  (read-string out)]
            (is (= form re) (str "roundtrip mismatch:\n" out)))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C3): a comment immediately before a CLOSING delimiter must
+;; survive source-driven format-m1clj. The lossless AST tier carries it on
+;; :close-trivia; the printer emits it on its own line, forcing the
+;; collection to break so the comment is never dropped.
+;; ---------------------------------------------------------------------------
+
+(deftest close-comment-preserved-per-kind
+  (testing "comment before a closing delimiter survives and re-reads identically"
+    (doseq [src ["[1 2 3\n ;; close note\n]"
+                 "{:a 1 :b 2\n ;; close note\n}"
+                 "#{1 2\n ;; close note\n}"
+                 "f(a b\n ;; close note\n)"
+                 "#:x{:a 1\n ;; close note\n}"
+                 "#?(:clj 1 :cljs 2\n ;; close note\n)"
+                 "#(inc %\n ;; close note\n)"]]
+      (let [out (lang/format-m1clj src nil)]
+        (is (re-find #";; close note" out) (str "comment dropped for: " src))
+        (is (= (lang/m1clj->forms src) (lang/m1clj->forms out))
+            (str "forms changed for: " src "\n got: " out))))))
+
+(deftest close-comment-forces-break-even-when-flat-would-fit
+  (testing "a close comment defeats the group even at infinite width"
+    (let [out (lang/format-m1clj "[1 2\n ;; note\n]" {:width 80})]
+      (is (re-find #"\n\s*;; note" out))
+      (is (re-find #"\n\s*\]" out) "] dropped to its own line"))))
+
+(deftest close-comment-on-empty-collection-survives
+  (testing "an otherwise-empty collection that carries only a close comment"
+    (let [out (lang/format-m1clj "[\n ;; only a comment\n]" nil)]
+      (is (re-find #";; only a comment" out))
+      (is (= (lang/m1clj->forms "[]") (lang/m1clj->forms out))))))

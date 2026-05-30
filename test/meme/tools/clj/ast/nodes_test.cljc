@@ -81,7 +81,7 @@
                (nodes/->CljUnquote inner p tr)
                (nodes/->CljUnquoteSplicing inner p tr)
                (nodes/->CljDiscard inner p tr)
-               (nodes/->CljAnonFn inner 1 p tr)]]
+               (nodes/->CljAnonFn inner 1 p tr [])]]
     (doseq [n cases]
       (testing (str (type n))
         (is (= [inner] (nodes/children n)))
@@ -107,7 +107,7 @@
         k-cljs (nodes/->CljKeyword "cljs" nil false p [])
         v1     (atom-int 1)
         v2     (atom-int 2)
-        rc (nodes/->CljReaderCond [[k-clj v1] [k-cljs v2]] false p tr)]
+        rc (nodes/->CljReaderCond [[k-clj v1] [k-cljs v2]] false p tr [])]
     (is (= [k-clj v1 k-cljs v2] (nodes/children rc)))
     (is (false? (:splicing? rc)))
     (let [rebuilt (nodes/rebuild rc (nodes/children rc))]
@@ -125,7 +125,7 @@
 
 (deftest namespaced-map-protocol
   (let [inner (nodes/->CljMap [] p [] [])
-        nm (nodes/->CljNamespacedMap "my.ns" false inner p tr)]
+        nm (nodes/->CljNamespacedMap "my.ns" false inner p tr [])]
     (is (= [inner] (nodes/children nm)))
     (is (= "my.ns" (:ns nm)))
     (let [inner2 (nodes/->CljMap [[(atom-sym "k") (atom-int 1)]] p [] [])

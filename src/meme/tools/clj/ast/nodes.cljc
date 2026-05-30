@@ -141,7 +141,7 @@
   (-children [_] [form])
   (-rebuild [n [c]] (assoc n :form c)))
 
-(defrecord CljAnonFn [body arity pos trivia]
+(defrecord CljAnonFn [body arity pos trivia close-trivia]
   AstNode
   (-children [_] [body])
   (-rebuild [n [c]] (assoc n :body c)))
@@ -160,7 +160,7 @@
   (-children [_] [form])
   (-rebuild [n [c]] (assoc n :form c)))
 
-(defrecord CljReaderCond [pairs splicing? pos trivia]
+(defrecord CljReaderCond [pairs splicing? pos trivia close-trivia]
   AstNode
   (-children [_] (into [] cat pairs))
   (-rebuild [n cs] (assoc n :pairs (vec (partition-all 2 cs)))))
@@ -170,7 +170,7 @@
   (-children [_] (conj (vec chain) target))
   (-rebuild [n cs] (assoc n :chain (vec (butlast cs)) :target (last cs))))
 
-(defrecord CljNamespacedMap [ns auto-resolve? inner pos trivia]
+(defrecord CljNamespacedMap [ns auto-resolve? inner pos trivia close-trivia]
   AstNode
   (-children [_] [inner])
   (-rebuild [n [c]] (assoc n :inner c)))

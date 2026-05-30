@@ -28,6 +28,26 @@
 ;; Bug: (fn [%1 %2] (inc %1)) printed as #(inc(%1)) — silent arity change.
 ;; ---------------------------------------------------------------------------
 
+;; ---------------------------------------------------------------------------
+;; C3: a comment immediately before a CLOSING delimiter was silently dropped
+;; by the lossless formatter (the AST carried it nowhere). Fix: the build pass
+;; copies the close token's trivia to a :close-trivia record field, and the
+;; printer emits it on its own line before the delimiter (forcing a break).
+;; Scar: the comment survives a source-driven format round-trip and the forms
+;; are unchanged. Per-guest emission scars live in each guest's test tree.
+;; ---------------------------------------------------------------------------
+
+(deftest close-comment-before-delimiter-not-dropped
+  (testing "comment before a closing delimiter survives format-m1clj"
+    (doseq [src ["[1 2 3\n ;; tail\n]"
+                 "f(a b\n ;; tail\n)"
+                 "{:a 1\n ;; tail\n}"
+                 "#?(:clj 1\n ;; tail\n)"]]
+      (let [out (lang/format-m1clj src nil)]
+        (is (re-find #";; tail" out) (str "comment dropped: " src))
+        (is (= (lang/m1clj->forms src) (lang/m1clj->forms out))
+            (str "forms changed: " src))))))
+
 (deftest anon-fn-surplus-params-not-dropped
   (testing "fn with surplus % params in the form path prints as fn(...)"
     (let [form '(fn [%1 %2] (inc %1))
