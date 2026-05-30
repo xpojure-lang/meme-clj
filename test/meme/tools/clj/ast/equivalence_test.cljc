@@ -137,11 +137,42 @@
   (doseq [src ["#?(:clj 1 :cljs 2)"
                "#?@(:clj [1 2] :cljs [3 4])"
                "#:my.ns{:a 1 :b 2}"
+               "#:my.ns{a 1 b 2}"
+               "#:my.ns{_/a 1}"
+               "#:my.ns{q/x 1}"
                "#::{:a 1}"
                "#inst \"2024-01-01\""
                "#uuid \"00000000-0000-0000-0000-000000000000\""]]
     (testing src
       (check-equiv src))))
+
+;; Scar tissue (review B6): symbol keys in a namespaced map were qualified by
+;; NEITHER pipeline, so check-equiv (which only asserts ref == ast) agreed on a
+;; WRONG value. Pin the absolute, oracle-matching value so the twins cannot
+;; silently re-drift in lockstep.
+(deftest namespaced-map-symbol-keys-oracle
+  (testing "bare symbol keys are qualified with the map namespace"
+    (is (= '[{my.ns/a 1 my.ns/b 2}] (ast-forms "#:my.ns{a 1 b 2}")))
+    (is (= '[{my.ns/a 1 my.ns/b 2}] (ref-forms "#:my.ns{a 1 b 2}"))))
+  (testing "`_` namespace unqualifies a symbol key"
+    (is (= '[{a 1}] (ast-forms "#:my.ns{_/a 1}")))
+    (is (= '[{a 1}] (ref-forms "#:my.ns{_/a 1}"))))
+  (testing "already-qualified symbol key is preserved"
+    (is (= '[{q/x 1}] (ast-forms "#:my.ns{q/x 1}")))
+    (is (= '[{q/x 1}] (ref-forms "#:my.ns{q/x 1}")))))
+
+;; Scar tissue (review B7): a % inside a user (fn …) nested in an #() belongs to
+;; the OUTER #() (Clojure's #() scoping). The AST tier was correct; the
+;; cst-reader (eval) twin mis-scoped it, leaving % unbound. check-equiv pins
+;; ref == ast (it diverged before the fix); the direct assertion pins the
+;; concrete corrected form.
+(deftest anon-fn-nested-user-fn-equiv
+  (doseq [src ["#(reduce(fn([_ p] parser(%)) xs))"
+               "#(mapv(fn([x] vector(% x)) coll))"]]
+    (testing src (check-equiv src)))
+  (testing "% binds to the outer #() across a nested user (fn …)"
+    (is (= '[(fn [%1] (reduce (fn [_ p] (parser %1)) xs))]
+           (ref-forms "#(reduce(fn([_ p] parser(%)) xs))")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Metadata

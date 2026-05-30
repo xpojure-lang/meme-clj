@@ -280,11 +280,18 @@
                       (cond
                         ;; `_` namespace = explicit unqualify directive:
                         ;; #:foo{:_/a 1} → {:a 1}. Clojure-compatible.
+                        ;; Symbol keys qualify/unqualify symmetrically with
+                        ;; keyword keys, matching Clojure's reader.
                         (and (keyword? k) (= "_" (namespace k)))
                         (keyword (clojure.core/name k))
+                        (and (symbol? k) (= "_" (namespace k)))
+                        (symbol (clojure.core/name k))
                         (and (keyword? k) (nil? (namespace k))
                              (not (str/blank? qual-ns)))
                         (keyword qual-ns (clojure.core/name k))
+                        (and (symbol? k) (nil? (namespace k))
+                             (not (str/blank? qual-ns)))
+                        (symbol qual-ns (clojure.core/name k))
                         :else k))
         qualified-ks (mapv (comp qualify-key first) pairs)
         _ (when-let [dup (first-duplicate qualified-ks)]

@@ -815,3 +815,62 @@
   (testing "plain-form path renders a string tag as ^\"X\""
     (is (= "^\"java.lang.String\" x"
            (fmt-flat/format-form (with-meta 'x {:tag "java.lang.String"}))))))
+
+;; Scar tissue (review B7): the :clj-mode non-list anon-fn body branch lowered
+;; the body without normalizing bare %, emitting the uncompilable (fn [%1] %).
+;; % is only special inside #(); the eval path normalizes, so the textual :clj
+;; output must too.
+(deftest anon-fn-clj-mode-bare-percent-normalized
+  (testing "#(%) :clj output emits compilable (fn [%1] %1), not bare %"
+    (is (= "(fn [%1] %1)" (lang/m1clj->clj "#(%)")))
+    (is (= "(fn [%1] [%1])" (lang/m1clj->clj "#([%])")))
+    (is (= "(fn [%1 %2] %2)" (lang/m1clj->clj "#(%2)"))))
+  #?(:clj
+     ;; m1clj's #(%) is identity (body is the bare symbol %); note this differs
+     ;; from native Clojure's #(%) = (fn [x] (x)). Pre-fix the emitted "(fn [%1] %)"
+     ;; would not even compile (% unresolvable outside #()).
+     (testing "emitted Clojure compiles and is the identity fn"
+       (let [f (eval (read-string (lang/m1clj->clj "#(%)")))]
+         (is (fn? f))
+         (is (= 42 (f 42)))))))
+
+;; Scar tissue (review B5 item 1): the CljMeta chain rebuilt each keyword into a
+;; plain {kw true} map, dropping :auto-resolve?, so ^::foo printed as ^:foo — a
+;; transparency violation AND a semantic change (::foo is namespace-qualified).
+;; Routing chain keywords through the leaf renderer preserves the :: marker.
+(deftest meta-chain-auto-resolve-keyword-preserved
+  (testing "^::foo / ^::ns/name keep their :: through format-m1clj (portable path)"
+    (is (re-find #"\^::foo\b" (lang/format-m1clj "^::foo x" nil)))
+    (is (re-find #"\^::ns/name\b" (lang/format-m1clj "^::ns/name x" nil))))
+  (testing "stacked auto-resolve markers both keep ::"
+    (let [out (lang/format-m1clj "^::a ^::b foo" nil)]
+      (is (str/includes? out "^::a"))
+      (is (str/includes? out "^::b"))))
+  (testing "plain ^:foo is unchanged (no over-correction)"
+    (is (= "^:foo x" (lang/format-m1clj "^:foo x" nil))))
+  (testing "idempotent"
+    (let [out (lang/format-m1clj "^::foo x" nil)]
+      (is (= out (lang/format-m1clj out nil)))))
+  #?(:clj
+     (testing "m1clj->clj and clj->m1clj keep :: too"
+       (is (str/includes? (lang/m1clj->clj "^::foo x") "::"))
+       (is (str/includes? (lang/clj->m1clj "^::foo x") "::")))))
+
+;; Scar tissue (review B5 item 2): the lossless AST tier dropped a comment
+;; sitting BETWEEN stacked metadata markers (build flattened the chained CljMeta
+;; but discarded its :trivia). build now folds that trivia onto the chain
+;; element it precedes; the printer emits it.
+(deftest meta-chain-inner-comment-not-dropped
+  (testing "a comment between stacked markers survives the round-trip"
+    (let [out (lang/format-m1clj "^:a ;;c\n^:b foo" nil)]
+      (is (re-find #";;c" out) "inner comment survives")
+      (is (str/includes? out "^:a"))
+      (is (str/includes? out "^:b"))
+      (is (= (lang/m1clj->forms "^:a ;;c\n^:b foo") (lang/m1clj->forms out)))))
+  (testing "outer comment control still survives"
+    (is (re-find #";; outer" (lang/format-m1clj ";; outer\n^:a ^:b foo" nil))))
+  (testing "both fixes coexist: inner comment + auto-resolve markers"
+    (let [out (lang/format-m1clj "^::a ;;c\n^::b foo" nil)]
+      (is (re-find #";;c" out))
+      (is (str/includes? out "^::a"))
+      (is (str/includes? out "^::b")))))

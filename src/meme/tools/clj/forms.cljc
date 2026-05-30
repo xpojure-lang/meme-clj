@@ -225,6 +225,41 @@
            (not= n "%&")
            (nil? (percent-param-type sym))))))
 
+(defn- walk-anon-fn-body*
+  "Core walker over anonymous-function body forms. When `skip-fn?` is true a
+   nested (fn ...) form is a boundary — `f` is called on it without recursing
+   (used when collecting % for the immediate #() only). When false, seqs always
+   recurse, so a % inside a user (fn ...) nested in an #() is reached — matching
+   Clojure's #() scoping and the AST tier (which boundaries only on CljAnonFn).
+   Handles AST node types, maps, sets, tagged literals, seqs, and vectors."
+  [skip-fn? f form]
+  (cond
+    ;; Nested fn boundary — only when skipping
+    (and skip-fn? (seq? form) (= 'fn (first form))) (f form)
+    ;; Sequential containers
+    (seq? form) (with-meta (apply list (map #(walk-anon-fn-body* skip-fn? f %) form)) (meta form))
+    (vector? form) (with-meta (mapv #(walk-anon-fn-body* skip-fn? f %) form) (meta form))
+    ;; AST nodes — before map? since defrecords satisfy map?
+    (raw? form) (f form)
+    (syntax-quote? form) (->CljSyntaxQuote (walk-anon-fn-body* skip-fn? f (:form form)))
+    (unquote? form) (->CljUnquote (walk-anon-fn-body* skip-fn? f (:form form)))
+    (unquote-splicing? form) (->CljUnquoteSplicing (walk-anon-fn-body* skip-fn? f (:form form)))
+    ;; Maps and sets
+    (map? form) (with-meta
+                  (into {} (map (fn [[k v]] [(walk-anon-fn-body* skip-fn? f k) (walk-anon-fn-body* skip-fn? f v)]) form))
+                  (meta form))
+    (set? form) (with-meta
+                  (into #{} (map #(walk-anon-fn-body* skip-fn? f %)) form)
+                  (meta form))
+    ;; Tagged literals. Portable keyword access (:tag / :form) instead of host
+    ;; .-tag / .-form field interop, which throws under Babashka's GraalVM image.
+    ;; Unguarded (no #?(:clj ...)) so CLJS also walks the literal's interior —
+    ;; the old :clj-only gate silently skipped nested %-params on ClojureScript.
+    (tagged-literal? form)
+    (tagged-literal (:tag form) (walk-anon-fn-body* skip-fn? f (:form form)))
+    ;; Leaf
+    :else (f form)))
+
 (defn walk-anon-fn-body
   "Generic walker over anonymous function body forms. Skips nested (fn ...) bodies.
    Handles AST node types (raw, syntax-quote, unquote, unquote-splicing), maps,
@@ -234,38 +269,35 @@
    For containers, the walker recurses and rebuilds the structure.
    Use this to avoid duplicating the form-type dispatch across multiple walkers."
   [f form]
-  (cond
-    ;; Nested fn boundary — don't recurse
-    (and (seq? form) (= 'fn (first form))) (f form)
-    ;; Sequential containers
-    (seq? form) (with-meta (apply list (map #(walk-anon-fn-body f %) form)) (meta form))
-    (vector? form) (with-meta (mapv #(walk-anon-fn-body f %) form) (meta form))
-    ;; AST nodes — before map? since defrecords satisfy map?
-    (raw? form) (f form)
-    (syntax-quote? form) (->CljSyntaxQuote (walk-anon-fn-body f (:form form)))
-    (unquote? form) (->CljUnquote (walk-anon-fn-body f (:form form)))
-    (unquote-splicing? form) (->CljUnquoteSplicing (walk-anon-fn-body f (:form form)))
-    ;; Maps and sets
-    (map? form) (with-meta
-                  (into {} (map (fn [[k v]] [(walk-anon-fn-body f k) (walk-anon-fn-body f v)]) form))
-                  (meta form))
-    (set? form) (with-meta
-                  (into #{} (map #(walk-anon-fn-body f %)) form)
-                  (meta form))
-    ;; Tagged literals. Portable keyword access (:tag / :form) instead of host
-    ;; .-tag / .-form field interop, which throws under Babashka's GraalVM image.
-    ;; Unguarded (no #?(:clj ...)) so CLJS also walks the literal's interior —
-    ;; the old :clj-only gate silently skipped nested %-params on ClojureScript.
-    (tagged-literal? form)
-    (tagged-literal (:tag form) (walk-anon-fn-body f (:form form)))
-    ;; Leaf
-    :else (f form)))
+  (walk-anon-fn-body* true f form))
+
+(defn walk-anon-fn-body-deep
+  "Like walk-anon-fn-body but does NOT treat a nested (fn ...) as a boundary —
+   seqs always recurse. Used by cst-reader's #() lowering: nested #() is already
+   rejected, so any (fn ...) inside an #() body is a USER fn whose % belongs to
+   the enclosing #() (Clojure's #() scoping), matching the AST tier. Keep this
+   distinct from walk-anon-fn-body, which the printer's restore/arity paths rely
+   on to skip nested (fn ...)."
+  [f form]
+  (walk-anon-fn-body* false f form))
 
 (defn find-percent-params
   "Walk form collecting % param types. Skips nested (fn ...) bodies."
   [form]
   (let [result (volatile! #{})]
     (walk-anon-fn-body
+     (fn [f]
+       (when-let [p (percent-param-type f)] (vswap! result conj p))
+       f)
+     form)
+    @result))
+
+(defn find-percent-params-deep
+  "Like find-percent-params but recurses into nested (fn ...) bodies — collects
+   every %/%N/%& anywhere in the body, matching Clojure's #() reader."
+  [form]
+  (let [result (volatile! #{})]
+    (walk-anon-fn-body-deep
      (fn [f]
        (when-let [p (percent-param-type f)] (vswap! result conj p))
        f)
@@ -285,10 +317,30 @@
      form)
     @found))
 
+(defn find-invalid-percent-symbols-deep
+  "Like find-invalid-percent-symbols but recurses into nested (fn ...) bodies."
+  [form]
+  (let [found (volatile! nil)]
+    (walk-anon-fn-body-deep
+     (fn [f]
+       (when (and (nil? @found) (invalid-percent-symbol? f))
+         (vreset! found f))
+       f)
+     form)
+    @found))
+
 (defn normalize-bare-percent
   "Replace bare % with %1 in form. Skips nested (fn ...) bodies."
   [form]
   (walk-anon-fn-body
+   (fn [f]
+     (if (and (symbol? f) (= "%" (name f))) (symbol "%1") f))
+   form))
+
+(defn normalize-bare-percent-deep
+  "Like normalize-bare-percent but recurses into nested (fn ...) bodies."
+  [form]
+  (walk-anon-fn-body-deep
    (fn [f]
      (if (and (symbol? f) (= "%" (name f))) (symbol "%1") f))
    form))

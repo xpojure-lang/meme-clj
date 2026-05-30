@@ -149,6 +149,14 @@
   (testing "nested (fn ...) body is not walked"
     (is (= #{1} (forms/find-percent-params '(+ %1 (fn [x] %2)))))))
 
+;; Scar tissue (review B7): the -deep variant powers cst-reader's #() lowering,
+;; where a nested (fn …) is a user fn whose % belongs to the enclosing #().
+(deftest find-percent-params-deep-walks-nested-fn
+  (testing "deep walker collects % inside a nested (fn ...) — Clojure #() scoping"
+    (is (= #{1 2} (forms/find-percent-params-deep '(+ %1 (fn [x] %2))))))
+  (testing "contrast: the skipping walker stops at the nested fn"
+    (is (= #{1} (forms/find-percent-params '(+ %1 (fn [x] %2)))))))
+
 (deftest find-percent-params-empty
   (is (= #{} (forms/find-percent-params '(+ 1 2)))))
 
@@ -175,3 +183,8 @@
   (testing "nested (fn ...) body is not walked — bare % inside fn is untouched"
     (is (= '(+ %1 (fn [x] %))
            (forms/normalize-bare-percent '(+ % (fn [x] %)))))))
+
+(deftest normalize-bare-percent-deep-walks-nested-fn
+  (testing "deep variant normalizes % inside a nested (fn ...)"
+    (is (= '(+ %1 (fn [x] %1))
+           (forms/normalize-bare-percent-deep '(+ % (fn [x] %)))))))

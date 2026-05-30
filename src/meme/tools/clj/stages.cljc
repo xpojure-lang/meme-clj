@@ -224,7 +224,9 @@
                   (mapcat (fn [[k v]]
                             [(cond
                                (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
+                               (and (symbol? k) (= "_" (namespace k))) (symbol (name k))
                                (and (keyword? k) (nil? (namespace k))) (keyword qual-ns (name k))
+                               (and (symbol? k) (nil? (namespace k))) (symbol qual-ns (name k))
                                :else k)
                              v])
                           (partition 2 walked)))]

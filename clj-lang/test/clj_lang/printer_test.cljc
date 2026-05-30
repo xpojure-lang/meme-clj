@@ -118,6 +118,26 @@
     (let [form (list 'fn '[%1] (list 'inc '%1))]
       (is (re-find #"^\(fn " (render form ##Inf))))))
 
+;; Scar tissue (review B7, sovereign copy): clj-lang's printer emits native
+;; Clojure, so a non-list anon-fn body that leaves bare % produces the
+;; uncompilable (fn [%1] %). Native #(...) always has a LIST body (preserved as
+;; #(...)), so this branch is reached only via programmatically-constructed AST
+;; (tooling); the fix guards it. Build a CljAnonFn whose body is the bare symbol
+;; % and assert the printer normalizes it.
+(deftest anon-fn-bare-percent-normalized
+  (testing "non-list bare-% anon-fn body normalizes % → %1 (compilable)"
+    (let [node (nodes/->CljAnonFn (nodes/->CljSymbol "%" nil nil []) nil nil nil [])
+          out  (render node ##Inf)]
+      (is (= "(fn [%1] %1)" out))
+      #?(:clj (is (= 5 ((eval (read-string out)) 5)) "compiles to the identity fn")))))
+
+;; Scar tissue (review B5, sovereign copy): ^::foo keeps its :: (auto-resolve
+;; was dropped when the chain keyword was rebuilt into a plain map).
+(deftest meta-chain-auto-resolve-keyword-preserved
+  (testing "^::foo / ^::ns/name keep :: through format-clj"
+    (is (re-find #"\^::foo\b" (clj/format-clj "^::foo x" nil)))
+    (is (re-find #"\^::ns/name\b" (clj/format-clj "^::ns/name x" nil)))))
+
 ;; ---------------------------------------------------------------------------
 ;; Programmatically-constructed AST nodes (:raw nil) must render as their value
 ;; ---------------------------------------------------------------------------

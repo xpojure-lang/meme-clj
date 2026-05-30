@@ -65,6 +65,23 @@
     (is (= "'#{1}" (flat/format-form '(quote #{1}))))
     (is (= "'{:a 1}" (flat/format-form '(quote {:a 1}))))))
 
+;; Scar tissue (review B7, sovereign copy): :clj-mode non-list anon-fn body must
+;; normalize bare % so #(%) emits compilable (fn [%1] %1), not (fn [%1] %).
+(deftest anon-fn-clj-mode-bare-percent-normalized
+  (testing "#(%) → compilable (fn [%1] %1)"
+    (is (= "(fn [%1] %1)" (m2/m2clj->clj "#(%)")))
+    (is (= "(fn [%1] [%1])" (m2/m2clj->clj "#([%])"))))
+  #?(:clj
+     (testing "emitted Clojure compiles to an identity fn"
+       (is (= 7 ((eval (read-string (m2/m2clj->clj "#(%)"))) 7))))))
+
+;; Scar tissue (review B5, sovereign copy): ^::foo keeps its :: (auto-resolve
+;; was dropped when the chain keyword was rebuilt into a plain map).
+(deftest meta-chain-auto-resolve-keyword-preserved
+  (testing "^::foo / ^::sql/spec keep :: through format-m2clj"
+    (is (re-find #"\^::foo\b" (m2/format-m2clj "^::foo x" nil)))
+    (is (re-find #"\^::sql/spec\b" (m2/format-m2clj "^::sql/spec x" nil)))))
+
 (deftest plain-form-quote-of-symbol-renders-as-tick
   (testing "(quote foo) form → 'foo"
     (is (= "'foo" (flat/format-form '(quote foo)))))

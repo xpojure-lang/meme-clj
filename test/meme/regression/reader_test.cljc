@@ -598,7 +598,14 @@
   (testing "already-qualified spliced keys keep their namespace"
     (is (= [{:foo/x 1 :bar/a 1}]
            (eval-rc-forms #?(:clj "#:foo{:x 1 #?@(:clj [:bar/a 1])}"
-                             :cljs "#:foo{:x 1 #?@(:cljs [:bar/a 1])}"))))))
+                             :cljs "#:foo{:x 1 #?@(:cljs [:bar/a 1])}")))))
+  (testing "#?@ completes a namespaced map; spliced SYMBOL keys are qualified (review B6)"
+    (is (= '[{foo/x 1 foo/a 1 foo/b 2}]
+           (eval-rc-forms #?(:clj "#:foo{x 1 #?@(:clj [a 1 b 2])}"
+                             :cljs "#:foo{x 1 #?@(:cljs [a 1 b 2])}"))))
+    (is (= '[{x 1}]
+           (eval-rc-forms #?(:clj "#:foo{#?@(:clj [_/x 1])}"
+                             :cljs "#:foo{#?@(:cljs [_/x 1])}"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue (review B2): duplicate keys produced by reader-conditional
@@ -744,6 +751,29 @@
     (is (= [{:a 1}]            (first (list (cst-read "#:foo{:_/a 1}"))))))
   (testing "standalone `:_/a` (no namespaced-map context) keeps its `_` namespace"
     (is (= [:_/a] (lang/m1clj->forms ":_/a")))))
+
+;; Scar tissue (review B6): symbol keys in a namespaced map must qualify (and
+;; honor the `_`-unqualify directive) symmetrically with keyword keys, matching
+;; Clojure. Before the fix all three lowering paths qualified keyword keys only,
+;; silently dropping the namespace from symbol keys. Both pipelines were wrong
+;; in lockstep, so the AST/forms equivalence test could not catch it — see also
+;; equivalence_test/namespaced-map-symbol-keys-oracle which pins the value.
+(deftest namespaced-map-symbol-keys-qualified
+  (testing "bare symbol key is qualified with the map's namespace (AST + eval paths)"
+    (is (= '[{p/x 1}] (lang/m1clj->forms "#:p{x 1}")))
+    (is (= '[{p/x 1}] (cst-read "#:p{x 1}"))))
+  (testing "`_` namespace explicitly unqualifies a symbol key"
+    (is (= '[{x 1}] (lang/m1clj->forms "#:p{_/x 1}")))
+    (is (= '[{x 1}] (cst-read "#:p{_/x 1}"))))
+  (testing "already-qualified symbol key is left untouched"
+    (is (= '[{q/x 1}] (lang/m1clj->forms "#:p{q/x 1}"))))
+  (testing "mixed bare + unqualify directive"
+    (is (= '[{p/a 1 b 2}] (lang/m1clj->forms "#:p{a 1 _/b 2}"))))
+  (testing "duplicate keys after symbol qualification are rejected (both → p/x)"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key: p/x"
+                          (lang/m1clj->forms "#:p{x 1 x 2}"))))
+  (testing "standalone `_/x` (no namespaced-map context) keeps its `_` namespace"
+    (is (= '[_/x] (lang/m1clj->forms "_/x")))))
 
 (deftest division-keyword-parity                        ; D5
   (testing "`:ns//` is a valid division keyword (ns + name \"/\")"

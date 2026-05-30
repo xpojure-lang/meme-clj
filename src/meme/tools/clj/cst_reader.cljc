@@ -319,13 +319,16 @@
       (let [body-form (if (= 1 (count body))
                         (first body)
                         (apply list 'do body))
-            invalid (forms/find-invalid-percent-symbols body-form)
+            ;; Deep walkers: nested #() is rejected above, so any (fn …) inside
+            ;; this body is a user fn whose % belongs to THIS #() (Clojure's
+            ;; #() scoping). The skipping variants would mis-scope such a %.
+            invalid (forms/find-invalid-percent-symbols-deep body-form)
             _ (when (some? invalid)
                 (errors/meme-error
                   (str "Invalid % parameter: " invalid)
                   (node-loc node)))
-            normalized (forms/walk-anon-fn-body forms/normalize-bare-percent body-form)
-            params (forms/find-percent-params normalized)
+            normalized (forms/normalize-bare-percent-deep body-form)
+            params (forms/find-percent-params-deep normalized)
             fn-params (forms/build-anon-fn-params params)]
         (list 'fn fn-params normalized)))
 
@@ -367,11 +370,18 @@
                             (cond
                               ;; `_` namespace = explicit unqualify directive:
                               ;; #:foo{:_/a 1} → {:a 1}. Clojure-compatible.
+                              ;; Symbol keys qualify/unqualify symmetrically
+                              ;; with keyword keys, matching Clojure's reader.
                               (and (keyword? k) (= "_" (namespace k)))
                               (keyword (name k))
+                              (and (symbol? k) (= "_" (namespace k)))
+                              (symbol (name k))
                               (and (keyword? k) (nil? (namespace k))
                                    (not (str/blank? qual-ns)))
                               (keyword qual-ns (name k))
+                              (and (symbol? k) (nil? (namespace k))
+                                   (not (str/blank? qual-ns)))
+                              (symbol qual-ns (name k))
                               :else k))
               qualified-ks (mapv (comp qualify-key first) pairs)
               _ (when-let [dup (first-duplicate qualified-ks)]

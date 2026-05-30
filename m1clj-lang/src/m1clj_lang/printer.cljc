@@ -569,7 +569,9 @@
           ;; Compute %-params from the lowered body so the synthetic fn has
           ;; the right arity. (A close comment on this rare shape is dropped.)
           (and (= mode :clj) (not (instance? CljList body)))
-          (let [body-form (ast-lower/ast->form body)
+          ;; Normalize bare % → %1 in the lowered body: `%` is only special
+          ;; inside #(), so emitting `(fn [%1] %)` would be uncompilable.
+          (let [body-form (forms/normalize-bare-percent (ast-lower/ast->form body))
                 params (forms/find-percent-params body-form)
                 fn-params (forms/build-anon-fn-params params)
                 fn-form (list 'fn fn-params body-form)]
@@ -593,22 +595,31 @@
       (let [chain (:chain node)
             target (:target node)
             prefix-docs (mapv (fn [m]
-                                (let [m-form (cond
-                                               (instance? CljKeyword m)
-                                               {(if-let [n (:ns m)]
-                                                  (keyword n (:name m))
-                                                  (keyword (:name m))) true}
-                                               (instance? CljSymbol m)
-                                               {:tag (if (:ns m)
-                                                       (symbol (:ns m) (:name m))
-                                                       (symbol (:name m)))}
-                                               (instance? CljString m)
-                                               {:tag (:value m)}
-                                               (instance? CljMap m)
-                                               ;; Render the map's pairs as a meta map directly.
-                                               m
-                                               :else m)]
-                                  (emit-meta-prefix-doc m-form ctx)))
+                                (let [marker-doc
+                                      (if (instance? CljKeyword m)
+                                        ;; Route keyword chain items through the leaf renderer
+                                        ;; so `::`-auto-resolve notation survives (rebuilding a
+                                        ;; plain {kw true} map dropped :auto-resolve?, turning
+                                        ;; ^::foo into ^:foo — a semantic change).
+                                        (render/doc-cat doc-caret (to-doc-ast-node m ctx))
+                                        (let [m-form (cond
+                                                       (instance? CljSymbol m)
+                                                       {:tag (if (:ns m)
+                                                               (symbol (:ns m) (:name m))
+                                                               (symbol (:name m)))}
+                                                       (instance? CljString m)
+                                                       {:tag (:value m)}
+                                                       (instance? CljMap m)
+                                                       ;; Render the map's pairs as a meta map directly.
+                                                       m
+                                                       :else m)]
+                                          (emit-meta-prefix-doc m-form ctx)))
+                                      ;; Emit any comment that sat before this marker (e.g. between
+                                      ;; stacked markers `^:a ;;c\n ^:b x`); build folds it here.
+                                      cs (ast-comments m)]
+                                  (if (seq cs)
+                                    (render/doc-cat (comment-doc cs) marker-doc)
+                                    marker-doc)))
                               (reverse chain))
             prefix-doc (reduce (fn [acc d] (render/doc-cat acc doc-space d))
                                (first prefix-docs)

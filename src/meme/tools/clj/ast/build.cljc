@@ -295,10 +295,25 @@
       :meta
       (let [m-ast (cst->ast-node (:meta node) opts)
             target (cst->ast-node (:target node) opts)
-            chain (if (instance? meme.tools.clj.ast.nodes.CljMeta target)
-                    (conj (vec (:chain target)) m-ast)
+            meta-target? (instance? meme.tools.clj.ast.nodes.CljMeta target)
+            ;; Flatten chained metadata (^:a ^:b x). The intermediate CljMeta's
+            ;; own leading trivia — e.g. a comment between stacked markers
+            ;; (^:a ;;c\n ^:b x) — precedes its OUTERMOST marker, which is the
+            ;; LAST element of its chain. Fold it there so the lossless tier
+            ;; keeps it (it was silently dropped before); the printer emits it
+            ;; ahead of that marker.
+            inner-chain (when meta-target? (vec (:chain target)))
+            inner-chain (if (and meta-target?
+                                 (seq (:trivia target))
+                                 (seq inner-chain))
+                          (update-in inner-chain
+                                     [(dec (count inner-chain)) :trivia]
+                                     #(into (vec (:trivia target)) (vec %)))
+                          inner-chain)
+            chain (if meta-target?
+                    (conj inner-chain m-ast)
                     [m-ast])
-            inner-target (if (instance? meme.tools.clj.ast.nodes.CljMeta target)
+            inner-target (if meta-target?
                            (:target target)
                            target)]
         (nodes/->CljMeta chain inner-target pos trivia))
