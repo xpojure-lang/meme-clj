@@ -163,3 +163,16 @@
       (is (= "\\a" char-out))
       (is (not (re-find #"\{" num-out)) "number node must not render as a map literal")
       (is (not (re-find #"\{" char-out)) "char node must not render as a map literal"))))
+
+;; ---------------------------------------------------------------------------
+;; Plain-form TaggedLiteral branch — must use keyword (:tag/:form) access, not
+;; host `.-tag`/`.-form` interop (which crashes on bb/GraalVM native-image).
+;; This is the host-interop-sensitive path; the bb `test-portable` task runs
+;; this ns under Babashka so the branch is exercised on the GraalVM/SCI tier.
+;; m2clj-lang and clj-lang carry their own (sovereign) equivalents.
+;; ---------------------------------------------------------------------------
+
+(deftest print-tagged-literal
+  (testing "unknown tagged literal renders via the plain-form branch (JVM + CLJS)"
+    (is (= "#foo/bar [1 2]" (render-at (tagged-literal 'foo/bar [1 2]) ##Inf)))
+    (is (= "#inst \"2024-01-01\"" (render-at (tagged-literal 'inst "2024-01-01") ##Inf)))))

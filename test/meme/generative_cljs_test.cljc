@@ -2,7 +2,8 @@
   "Cross-platform property-based tests. Portable subset of generative_test.clj.
    Runs on both JVM and ClojureScript to catch CLJS-specific bugs in
    tokenizer, resolve, and formatter that JVM-only generative tests miss."
-  (:require [clojure.test.check.clojure-test :refer [defspec]]
+  (:require [clojure.string :as str]
+            [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [m1clj-lang.api :as lang]
@@ -10,7 +11,7 @@
             [m1clj-lang.formatter.flat :as fmt-flat]))
 
 ;; ===========================================================================
-;; Leaf generators (portable — no chars, ratios, BigDecimal, BigInt)
+;; Leaf generators (portable — ASCII chars and #uuid OK; no ratios, BigDecimal, BigInt)
 ;; ===========================================================================
 
 (def safe-symbol-chars "abcdefghijklmnopqrstuvwxyz")
@@ -48,10 +49,30 @@
    [(gen/fmap #(apply str %) (gen/vector (gen/elements (seq "abcdefghijklmnopqrstuvwxyz 0123456789!?.-_")) 0 20))
     (gen/fmap #(apply str %) (gen/vector (gen/elements [\a \b \c \space \" \\ \newline \tab]) 0 10))]))
 
+(def gen-char
+  (gen/elements [\a \b \c \space \newline \tab]))
+
+;; #uuid resolves to a UUID *value*, which has value-equality on both JVM and
+;; CLJS, so it roundtrips cleanly through value comparison. #inst is excluded
+;; from the value generators: on CLJS it resolves to a js/Date whose = is
+;; reference identity, which would make roundtrip-ok? spuriously fail. #inst /
+;; #uuid *notation* is checked separately by prop-cljs-tagged-renders-dispatch.
+(def gen-uuid gen/uuid)
+
+;; Metadata-bearing forms. Targets are symbols/vectors (always support metadata
+;; on both platforms — no clojure.lang.IObj guard, which would be JVM-only).
+;; Clojure = ignores metadata, so this exercises the ^{} print/read path for
+;; crashes rather than asserting metadata survives.
+(def gen-meta-form
+  (gen/let [k gen-keyword
+            target (gen/one-of [gen-simple-symbol
+                                (gen/vector gen-simple-symbol 1 3)])]
+    (with-meta target {k true})))
+
 (def gen-primitive
   (gen/one-of
    [gen-number gen-string gen-keyword gen-simple-symbol
-    gen/boolean (gen/return nil)]))
+    gen/boolean (gen/return nil) gen-char gen-uuid]))
 
 ;; ===========================================================================
 ;; Collection generators
@@ -117,7 +138,8 @@
        (gen/fmap #(list 'clojure.core/deref %) gen-simple-symbol)
        (gen/fmap #(list 'quote %) gen-simple-symbol)
        (gen/fmap #(list 'var %) gen-simple-symbol)
-       (gen/let [k gen-keyword s gen-simple-symbol] (list k s))]))
+       (gen/let [k gen-keyword s gen-simple-symbol] (list k s))
+       gen-meta-form]))
    gen-primitive))
 
 ;; ===========================================================================
@@ -136,13 +158,23 @@
 ;; Properties
 ;; ===========================================================================
 
-(defspec prop-cljs-matrix-flat 100
+(defspec prop-cljs-matrix-flat 200
   (prop/for-all [form gen-flat-matrix]
     (roundtrip-ok? form)))
 
-(defspec prop-cljs-mixed-form-roundtrip 100
+(defspec prop-cljs-mixed-form-roundtrip 200
   (prop/for-all [form gen-form]
     (roundtrip-ok? form)))
+
+;; Value-equality roundtrip can't catch notation/type corruption — a #uuid that
+;; mis-rendered as a plain string would still compare equal as a value. Assert
+;; the rendered dispatch tag explicitly. #inst is render-only here (its value
+;; is never read back), so the js/Date reference-equality hazard does not apply.
+(defspec prop-cljs-tagged-renders-dispatch 100
+  (prop/for-all [u gen/uuid]
+    (and (str/starts-with? (fmt-flat/format-forms [u]) "#uuid")
+         (str/starts-with? (fmt-flat/format-forms [(tagged-literal 'inst "2024-01-01T00:00:00.000-00:00")])
+                           "#inst"))))
 
 (defspec prop-cljs-errors-have-location 100
   (prop/for-all [meme-str (gen/one-of

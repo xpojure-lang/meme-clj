@@ -1,0 +1,41 @@
+; Printer host-interop guard — ALL THREE guests (Babashka / GraalVM native-image).
+;
+; Companion to 16_printer_host_interop.m1clj, which covers only m1clj. Per
+; guest sovereignty each guest owns its own printer, so the plain-form
+; TaggedLiteral branch is a SEPARATE code path in each. Every one of them must
+; use portable keyword access (:tag / :form), NOT host clojure.lang.TaggedLiteral
+; field interop (.-tag / .-form), which throws MissingReflectionRegistrationError
+; under native-image. This is the only tier where these paths run on a real
+; native-image build, so this example is the load-bearing cross-guest guard.
+;
+; Entry-point note (the guest APIs are not symmetric):
+;   - m1clj / m2clj expose forms->X, which feed a plain TaggedLiteral *value*
+;     straight to their printer's plain-form branch.
+;   - The native-Clojure *output* is forms->clj (m1clj-lang.api), which renders
+;     via m1clj's printer in :clj mode — a distinct plain-form branch.
+;   - clj-lang owns a sovereign 700+ line printer but exposes no forms->clj;
+;     its public entry is format-clj (source -> source). We exercise it on
+;     source containing a tagged literal so clj-lang's own printer renders it.
+
+require('[m1clj-lang.api :as m])
+require('[m2clj-lang.api :as m2])
+require('[clj-lang.api :as clj])
+
+;; An unknown tagged literal (no data reader) stays a raw TaggedLiteral and
+;; reaches each printer's plain-form branch.
+def(tl tagged-literal('foo/bar [1 2]))
+assert(tagged-literal?(tl))
+
+;; m1clj surface — plain-form branch of m1clj's printer.
+assert(=("#foo/bar [1 2]" m/forms->m1clj([tl])))
+assert(=("[#foo/bar [1 2]]" m/forms->m1clj([[tl]])))
+
+;; m2clj surface — plain-form branch of m2clj's sovereign printer.
+assert(=("#foo/bar [1 2]" m2/forms->m2clj([tl])))
+assert(=("[#foo/bar [1 2]]" m2/forms->m2clj([[tl]])))
+
+;; Native-Clojure output — plain-form branch of m1clj's printer in :clj mode.
+assert(=("#foo/bar [1 2]" m/forms->clj([tl])))
+
+;; clj-lang's sovereign printer, reached via its public format-clj entry.
+assert(=("#foo/bar [1 2]" clj/format-clj("#foo/bar [1 2]" nil)))

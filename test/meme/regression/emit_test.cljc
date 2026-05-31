@@ -224,38 +224,38 @@
 ;; Bug: canon formatter lost reader-sugar notation (@, #', ')
 ;; ---------------------------------------------------------------------------
 
-#?(:clj
-   (deftest canon-preserves-deref-sugar
-     (testing "@atom sugar preserved through source-driven canon (AST path)"
-       (let [result (lang/format-m1clj "@my-very-long-atom-name" {:width 10})]
-         (is (str/starts-with? result "@"))
-         (is (not (str/includes? result "clojure.core/deref")))))
-     (testing "clojure.core/deref(x) call form prints structurally in form path"
-       (let [form (list 'clojure.core/deref 'my-atom)
-             result (fmt-canon/format-form form {:width 10})]
-         (is (str/includes? result "clojure.core/deref("))))))
+;; Syntactic-lens transparency: reader sugar must survive source-driven canon
+;; formatting. format-m1clj is portable (.cljc), so these run on JVM, bb, and
+;; CLJS — the lens claim is verified on every tier, not just the JVM.
+(deftest canon-preserves-deref-sugar
+  (testing "@atom sugar preserved through source-driven canon (AST path)"
+    (let [result (lang/format-m1clj "@my-very-long-atom-name" {:width 10})]
+      (is (str/starts-with? result "@"))
+      (is (not (str/includes? result "clojure.core/deref")))))
+  (testing "clojure.core/deref(x) call form prints structurally in form path"
+    (let [form (list 'clojure.core/deref 'my-atom)
+          result (fmt-canon/format-form form {:width 10})]
+      (is (str/includes? result "clojure.core/deref(")))))
 
-#?(:clj
-   (deftest canon-preserves-var-sugar
-     (testing "#'sym sugar preserved through source-driven canon (AST path)"
-       (let [result (lang/format-m1clj "#'some.ns/my-var" {:width 5})]
-         (is (str/starts-with? result "#'"))
-         (is (not (str/includes? result "var(")))))
-     (testing "var(x) call form prints structurally in form path"
-       (let [form (list 'var 'some.ns/my-var)
-             result (fmt-canon/format-form form {:width 5})]
-         (is (str/includes? result "var("))))))
+(deftest canon-preserves-var-sugar
+  (testing "#'sym sugar preserved through source-driven canon (AST path)"
+    (let [result (lang/format-m1clj "#'some.ns/my-var" {:width 5})]
+      (is (str/starts-with? result "#'"))
+      (is (not (str/includes? result "var(")))))
+  (testing "var(x) call form prints structurally in form path"
+    (let [form (list 'var 'some.ns/my-var)
+          result (fmt-canon/format-form form {:width 5})]
+      (is (str/includes? result "var(")))))
 
-#?(:clj
-   (deftest canon-preserves-quote-sugar
-     (testing "'sym sugar preserved through source-driven canon (AST path)"
-       (let [result (lang/format-m1clj "'my-long-symbol-name" {:width 5})]
-         (is (str/starts-with? result "'"))
-         (is (not (str/includes? result "quote(")))))
-     (testing "(quote x) form-path renders structurally as a call"
-       (let [form (list 'quote 'my-long-symbol-name)
-             result (fmt-canon/format-form form {:width 5})]
-         (is (str/starts-with? result "quote("))))))
+(deftest canon-preserves-quote-sugar
+  (testing "'sym sugar preserved through source-driven canon (AST path)"
+    (let [result (lang/format-m1clj "'my-long-symbol-name" {:width 5})]
+      (is (str/starts-with? result "'"))
+      (is (not (str/includes? result "quote(")))))
+  (testing "(quote x) form-path renders structurally as a call"
+    (let [form (list 'quote 'my-long-symbol-name)
+          result (fmt-canon/format-form form {:width 5})]
+      (is (str/starts-with? result "quote(")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Bug: reader-conditional printer emitted S-expressions via pr-str.
@@ -306,37 +306,34 @@
 ;; Scar tissue: canon formatter multi-line paths lost notation-preserving metadata.
 ;; ---------------------------------------------------------------------------
 
-#?(:clj
-   (deftest canon-preserves-anon-fn-sugar
-     (testing "#() sugar preserved through source-driven canon (AST path)"
-       (let [result (lang/format-m1clj "#(long-function(a b c d e f))" {:width 20})]
-         (is (str/starts-with? result "#("))
-         (is (not (str/includes? result "fn(")))))
-     (testing "#() with short body stays flat — bare % preserved through AST"
-       (let [result (lang/format-m1clj "#(inc(%))" {:width 80})]
-         (is (= "#(inc(%))" result))))))
+(deftest canon-preserves-anon-fn-sugar
+  (testing "#() sugar preserved through source-driven canon (AST path)"
+    (let [result (lang/format-m1clj "#(long-function(a b c d e f))" {:width 20})]
+      (is (str/starts-with? result "#("))
+      (is (not (str/includes? result "fn(")))))
+  (testing "#() with short body stays flat — bare % preserved through AST"
+    (let [result (lang/format-m1clj "#(inc(%))" {:width 80})]
+      (is (= "#(inc(%))" result)))))
 
-#?(:clj
-   (deftest canon-preserves-namespaced-map
-     (testing "#:ns{} prefix preserved through source-driven canon"
-       (let [result (lang/format-m1clj "#:user{:name \"x\" :age 42 :email \"long@example.com\"}"
-                                       {:width 20})]
-         (is (str/starts-with? result "#:user{"))
-         (is (not (re-find #"^\{" result)))))
-     (testing "#::ns{} auto-resolve preserved through source-driven canon"
-       (let [result (lang/format-m1clj "#::foo{:a 1 :b 2 :c \"a-very-long-value-here\"}"
-                                       {:width 20})]
-         (is (str/starts-with? result "#::foo{"))))))
+(deftest canon-preserves-namespaced-map
+  (testing "#:ns{} prefix preserved through source-driven canon"
+    (let [result (lang/format-m1clj "#:user{:name \"x\" :age 42 :email \"long@example.com\"}"
+                                    {:width 20})]
+      (is (str/starts-with? result "#:user{"))
+      (is (not (re-find #"^\{" result)))))
+  (testing "#::ns{} auto-resolve preserved through source-driven canon"
+    (let [result (lang/format-m1clj "#::foo{:a 1 :b 2 :c \"a-very-long-value-here\"}"
+                                    {:width 20})]
+      (is (str/starts-with? result "#::foo{")))))
 
-#?(:clj
-   (deftest canon-preserves-meta-chain
-     (testing "^:a ^:b chain preserved through source-driven canon (AST path)"
-       (let [result (lang/format-m1clj "^:private ^:deprecated defn(foo [x] x)" {:width 30})]
-         (is (str/starts-with? result "^:private ^:deprecated"))
-         (is (not (str/includes? result "^{")))))
-     (testing "single ^:key still works"
-       (let [result (lang/format-m1clj "^:private defn(foo [x] x)" {:width 20})]
-         (is (str/starts-with? result "^:private"))))))
+(deftest canon-preserves-meta-chain
+  (testing "^:a ^:b chain preserved through source-driven canon (AST path)"
+    (let [result (lang/format-m1clj "^:private ^:deprecated defn(foo [x] x)" {:width 30})]
+      (is (str/starts-with? result "^:private ^:deprecated"))
+      (is (not (str/includes? result "^{")))))
+  (testing "single ^:key still works"
+    (let [result (lang/format-m1clj "^:private defn(foo [x] x)" {:width 20})]
+      (is (str/starts-with? result "^:private")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Bug: regex patterns containing " printed unescaped.

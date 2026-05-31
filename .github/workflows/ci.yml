@@ -41,6 +41,10 @@ jobs:
         with:
           bb: '1.12.217'
       - run: bb test-meme
+      # Runs interop-sensitive .cljc namespaces (resolve, cst-reader, the three
+      # guest printers' TaggedLiteral branch) under Babashka/SCI — the GraalVM
+      # tier — so a .cljc-path regression that crashes on native-image is caught.
+      - run: bb test-portable
 
   test-cljs:
     name: ClojureScript Tests

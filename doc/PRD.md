@@ -173,6 +173,7 @@ differ between guests.
 | C2 | `meme repl` — start interactive REPL | Done |
 | C3a | `meme to-clj <file\|dir>` — convert .m1clj files to .clj | Done |
 | C3b | `meme to-m1clj <file\|dir>` — convert .clj/.cljc/.cljs files to .m1clj | Done |
+| C3c | `meme to-m2clj <file\|dir>` — convert .clj/.cljc/.cljs files to .m2clj | Done |
 | C4 | `meme format <file\|dir>` — normalize .m1clj files via canonical formatter (in-place or stdout) | Done |
 | C5 | `meme transpile <dir\|file...> [--out dir]` — transpile .m1clj to .clj in a separate output directory for classpath use. Alias: `compile`. | Done |
 | C8 | `meme build <dir\|file...> [--out dir]` — transpile + AOT compile to JVM bytecode. Stops at `.class` files; JAR packaging stays in user's tools.build layer. | Done |
@@ -207,8 +208,12 @@ The codebase has four layers:
 - **`meme.*`** — Shared runtime infrastructure (`meme.registry`, `meme.loader`) and app tier (`meme.cli`).
 
 The pipeline has composable stages (composed by `meme.tools.clj.stages`), each a `ctx → ctx` function with a `step-` prefix:
-1. **strip-shebang** — remove `#!` line from `:source` (for executable scripts).
-   Defined in `meme.tools.clj.stages`, called by runtime before the core pipeline.
+1. **strip-source-preamble** — strip a leading UTF-8 BOM and a `#!` shebang line
+   from `:source` (for executable scripts), BOM first then shebang. Defined in
+   `meme.tools.clj.stages` as `(-> source strip-bom strip-shebang)`; called before
+   the core pipeline by `meme.tools.clj.run`, `meme.tools.clj.parser.api`, and
+   `meme.cli`. (The `format` path instead uses the sibling `split-source-preamble`,
+   which returns `[preamble body]` so the preamble can be re-emitted verbatim.)
 2. **step-parse** (`meme.tools.parser` driven by a lang-supplied grammar) — unified
    scanlet-parselet Pratt parser → lossless CST. Scanning (character dispatch, trivia)
    and parsing (structure) are both defined in the grammar spec. Reads directly from

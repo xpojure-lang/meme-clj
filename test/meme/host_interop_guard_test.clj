@@ -19,9 +19,11 @@
    on actual native-image; this guard is the always-on, all-tiers,
    all-guests source-level net that needs no native-image to run.
 
-   Scope: the direct field-access call form `(.-tag …)` etc. — exactly the
-   shape that caused both regressions. Prose mentions in comments and
-   docstrings (`.-tag` not preceded by `(`) are intentionally not matched."
+   Scope: all three host-access shapes that throw on native-image — the
+   field-access call `(.-tag …)`, the dot-special form `(. x -tag)`, and the
+   method-call `(.getTag x)` / `(.getForm x)` / `(.getSplicing x)`. Prose
+   mentions in comments and docstrings (`.-tag` not preceded by `(`) are
+   intentionally not matched."
   (:require [clojure.test :refer [deftest is]]
             [clojure.java.io :as io]
             [clojure.string :as str]))
@@ -30,10 +32,14 @@
   ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"])
 
 (def ^:private banned-interop
-  ;; (.-tag …) / (.-form …) / (.-splicing …): a `(`, optional whitespace,
-  ;; then the field accessor. Prose (".-tag", "`.-form`") has no preceding
-  ;; paren, so it never matches.
-  #"\(\s*\.-(?:tag|form|splicing)\b")
+  ;; A `(`, optional whitespace, then any of the three host-access shapes that
+  ;; crash on native-image:
+  ;;   (a) field access      (.-tag x)
+  ;;   (b) dot-special form   (. x -tag)
+  ;;   (c) method call        (.getTag x)
+  ;; The trailing \b keeps getTagline-style names from false-positiving. Prose
+  ;; (".-tag", "`.-form`") has no preceding paren, so it never matches.
+  #"\(\s*(?:\.-(?:tag|form|splicing)|\.\s+\S+\s+-(?:tag|form|splicing)|\.get(?:Tag|Form|Splicing))\b")
 
 (defn- source-files []
   (for [root source-roots
@@ -62,3 +68,23 @@
              (str/join "\n"
                        (map #(str "  " (:file %) ":" (:line %) "  " (:text %))
                             hits))))))
+
+(deftest banned-interop-regex-catches-all-host-access-shapes
+  ;; Positive: every forbidden host-access shape must match, so a future
+  ;; regression in any of them turns the whole-tree scan red.
+  (is (re-find banned-interop "(.-tag x)"))
+  (is (re-find banned-interop "(.-form x)"))
+  (is (re-find banned-interop "(.-splicing x)"))
+  (is (re-find banned-interop "(. x -tag)"))
+  (is (re-find banned-interop "(. x -form)"))
+  (is (re-find banned-interop "(. rc -splicing)"))
+  (is (re-find banned-interop "(.getTag x)"))
+  (is (re-find banned-interop "(.getForm rc)"))
+  (is (re-find banned-interop "(.getSplicing rc)"))
+  ;; Negative: prose and unrelated interop must NOT match (no false positives).
+  (is (not (re-find banned-interop ".-tag in a comment")))
+  (is (not (re-find banned-interop "(:tag x)")))
+  (is (not (re-find banned-interop "(:form x)")))
+  (is (not (re-find banned-interop "(.getName f)")))
+  (is (not (re-find banned-interop "(.getTagline x)")))
+  (is (not (re-find banned-interop "(.toString x)"))))

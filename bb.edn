@@ -6,6 +6,24 @@
                    :task (do (require '[meme.test-runner])
                              (let [fails ((resolve 'meme.test-runner/run-all-meme-tests))]
                                (System/exit (if (zero? fails) 0 1))))}
+         test-portable {:doc "Run interop-sensitive .cljc namespaces under Babashka (GraalVM/SCI tier)"
+                        :task (do
+                                (require '[clojure.test]
+                                         'meme.tools.clj.resolve-test
+                                         'meme.tools.clj.cst-reader-test
+                                         'meme.tools.clj.forms-test
+                                         'm1clj-lang.printer-test
+                                         'm2clj-lang.printer-test
+                                         'clj-lang.printer-test)
+                                (let [{:keys [fail error]}
+                                      (clojure.test/run-tests
+                                       'meme.tools.clj.resolve-test
+                                       'meme.tools.clj.cst-reader-test
+                                       'meme.tools.clj.forms-test
+                                       'm1clj-lang.printer-test
+                                       'm2clj-lang.printer-test
+                                       'clj-lang.printer-test)]
+                                  (System/exit (if (pos? (+ fail error)) 1 0))))}
          test-cljs {:doc "Run ClojureScript tests under Node.js"
                     :task (try
                             (shell "clojure" "-M:cljs-test")
@@ -29,6 +47,25 @@
                                (shell "bb" "fuzz" "native-clj"     "--" "-runs=50000" "-max_total_time=60" "-fork=1")
                                (shell "bb" "fuzz" "cross-check"    "--" "-runs=50000" "-max_total_time=60" "-fork=1")
                                (shell "bb" "fuzz" "clj-idempotent" "--" "-runs=50000" "-max_total_time=60" "-fork=1"))}
+         fuzz-ci {:doc "Short fuzz budget over all 7 targets; fail if a new crash reproducer appears"
+                  :task (do
+                          ;; fuzz/corpus is gitignored, so the crashes dir may not exist yet.
+                          (babashka.fs/create-dirs "fuzz/corpus/crashes")
+                          (let [before (count (babashka.fs/list-dir "fuzz/corpus/crashes"))]
+                            (doseq [t ["roundtrip" "format" "idempotent" "forms-to-clj"
+                                       "native-clj" "cross-check" "clj-idempotent"]]
+                              (try
+                                (shell "bb" "fuzz" t "--" "-max_total_time=30" "-runs=20000" "-fork=1")
+                                ;; A libFuzzer crash exits nonzero (propagated as a throw) AND
+                                ;; writes a reproducer; swallow here so every target runs and all
+                                ;; reproducers are collected — the dir delta below is the gate.
+                                (catch Exception _
+                                  (println "Fuzz target reported a finding:" t))))
+                            (let [after (count (babashka.fs/list-dir "fuzz/corpus/crashes"))]
+                              (when (> after before)
+                                (println "New fuzz crash reproducer(s) in fuzz/corpus/crashes/ —"
+                                         (- after before) "new file(s)")
+                                (System/exit 1)))))}
          fuzz {:doc "Run Jazzer fuzz target. Usage: bb fuzz [target] [-- jazzer-opts]"
                :task (let [[target & opts] *command-line-args*
                            target (or target "roundtrip")

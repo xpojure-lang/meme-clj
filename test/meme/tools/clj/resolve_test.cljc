@@ -32,6 +32,38 @@
   (is (thrown? #?(:clj Exception :cljs :default)
                (resolve/resolve-number "1/" {:line 1 :col 1}))))
 
+;; ClojureScript rejects literal number types it cannot represent (BigInt,
+;; BigDecimal, Ratio, hex/radix/octal). On the JVM these resolve to real
+;; values (covered by resolve-number-formats above), so these assertions are
+;; :cljs-only. Pins src/meme/tools/clj/resolve.cljc's :cljs rejection branch.
+#?(:cljs
+   (deftest resolve-number-cljs-rejections
+     (testing "number literal types unsupported in ClojureScript throw a specific message"
+       (is (thrown-with-msg? js/Error #"BigInt"
+                             (resolve/resolve-number "42N" {:line 1 :col 1})))
+       (is (thrown-with-msg? js/Error #"BigDecimal"
+                             (resolve/resolve-number "1.5M" {:line 1 :col 1})))
+       (is (thrown-with-msg? js/Error #"Ratio"
+                             (resolve/resolve-number "1/2" {:line 1 :col 1})))
+       (is (thrown-with-msg? js/Error #"Hex"
+                             (resolve/resolve-number "0xFF" {:line 1 :col 1})))
+       (is (thrown-with-msg? js/Error #"Radix"
+                             (resolve/resolve-number "2r1010" {:line 1 :col 1})))
+       (is (thrown-with-msg? js/Error #"Octal"
+                             (resolve/resolve-number "010" {:line 1 :col 1})))
+       (is (thrown-with-msg? js/Error #"Invalid number"
+                             (resolve/resolve-number "08" {:line 1 :col 1}))))))
+
+;; ClojureScript integers beyond Number.MAX_SAFE_INTEGER (9007199254740991)
+;; would silently lose precision; the resolver throws instead. The boundary
+;; value itself must still resolve (guard uses > not >=). :cljs-only.
+#?(:cljs
+   (deftest resolve-number-cljs-precision-guard
+     (is (= 42 (resolve/resolve-number "42" {:line 1 :col 1})))
+     (is (= 9007199254740991 (resolve/resolve-number "9007199254740991" {:line 1 :col 1})))
+     (is (thrown-with-msg? js/Error #"safe integer range"
+                           (resolve/resolve-number "9007199254740993" {:line 1 :col 1})))))
+
 ;; ---------------------------------------------------------------------------
 ;; Strings
 ;; ---------------------------------------------------------------------------
@@ -91,8 +123,14 @@
 #?(:clj
    (deftest resolve-auto-keyword-with-resolver
      (testing "with resolver, resolves at read time"
+       ;; Deterministic, *ns*-independent resolver: "::foo" -> :user/foo. A
+       ;; read-string-based resolver would resolve ::foo against the ambient
+       ;; *ns*, which is `user` under the JVM test runner but a gensym'd ns
+       ;; under `bb test-portable` (SCI) — making the assertion platform-fragile.
+       ;; What this test pins is that resolve-auto-keyword invokes the resolver
+       ;; with the raw text and returns its result, not the resolver's impl.
        (let [kw (resolve/resolve-auto-keyword "::foo" {:line 1 :col 1}
-                                              #(clojure.core/read-string %))]
+                                              (fn [raw] (keyword "user" (subs raw 2))))]
          (is (keyword? kw))
          (is (= :user/foo kw))))))
 

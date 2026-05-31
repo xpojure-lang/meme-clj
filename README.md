@@ -37,9 +37,12 @@ defn( stars [owner repo]
 stars("xpojure-lang" "meme-clj")
 ```
 
-A second guest, `clj-lang`, registers the native S-expression Clojure surface
-on the same toolkit — proving the parser, AST, and printer are
-language-agnostic. More guests are expected; the plural is the point.
+Two more guests ship today. `m2clj` is m1clj plus one rule: a paren without head
+adjacency (`(x y z)`) lowers to `(quote (x y z))` instead of being a parse error —
+calls still require head adjacency, so call-vs-data stays structural at the reader
+layer. `clj-lang` registers the native S-expression Clojure surface on the same
+toolkit — proving the parser, AST, and printer are language-agnostic. More guests
+are expected; the plural is the point.
 
 > **Naming.** `meme-clj` is the toolkit; `m1clj` is the language. The
 > `meme` binary belongs to the toolkit. See the **Glossary** section in

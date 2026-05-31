@@ -43,7 +43,7 @@ The `m1clj→clj` and `clj→m1clj` paths are **lossless** (route through the AS
 ## Divergence from sibling guests
 
 - **vs `m2clj-lang`** — m2clj is m1clj plus one extra rule: a paren without head adjacency (`(x y z)`) is a list literal that lowers to `(quote (x y z))` instead of being a parse error. m1clj rejects bare parens. The two lang trees are sovereign — even where source files look temporally identical (most of `form-shape.cljc`, `formatter/*`, `printer.cljc`'s non-quote branches), they are owned independently and may diverge. **Do not lift duplicated code into `meme.tools.clj.*`** unless it's genuinely toolkit-level.
-- **vs `clj-lang`** — clj-lang is the native S-expression Clojure surface (no M-expression rule). It's a thin registration shim that reuses `meme.tools.clj.parser.*` for parsing and m1clj's printer in `:clj` mode for emitting.
+- **vs `clj-lang`** — clj-lang is the native S-expression Clojure surface (no M-expression rule). It reuses the shared parser (`meme.tools.clj.parser.api/clj->ast`) and the AST tier (`meme.tools.clj.ast.{nodes,build,lower}`), but is sovereign for emission: it owns its own `clj-lang.printer`, `clj-lang.form-shape`, and `clj-lang.formatter.*`. It does **not** route through `m1clj-lang.printer`; m1clj's `:clj` output mode is m1clj's own, separate from clj-lang.
 
 ## Tests
 

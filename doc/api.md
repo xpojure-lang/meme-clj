@@ -535,15 +535,16 @@ Unified CLI for the toolkit. JVM/Babashka only.
 |---------|-------------|
 | `meme run <file>` | Run a `.m1clj` file |
 | `meme repl` | Start the m1clj REPL |
-| `meme to-clj <file\|dir>` | Convert `.m1clj` files to `.clj` (in-place). |
-| `meme to-m1clj <file\|dir>` | Convert `.clj`/`.cljc`/`.cljs` files to `.m1clj`. |
+| `meme to-clj <file\|dir>` | Convert `.m1clj` files to `.clj` (in-place). Alias: `from-meme`. |
+| `meme to-m1clj <file\|dir>` | Convert `.clj`/`.cljc`/`.cljs` files to `.m1clj`. Alias: `from-clj`. |
+| `meme to-m2clj <file\|dir>` | Convert `.clj`/`.cljc`/`.cljs` files to `.m2clj` (m2clj guest; bare-paren list syntax). |
 | `meme format <file\|dir>` | Format `.m1clj` files via canonical formatter (in-place by default, `--stdout` to print, `--check` for CI) |
 | `meme transpile <dir\|file...>` | Transpile `.m1clj` to `.clj` in a separate output directory (`--out target/m1clj` by default). Output preserves relative paths — add the output dir to `:paths` in deps.edn for standard `require` without runtime patching. Alias: `compile`. |
 | `meme build <dir\|file...>` | Transpile then AOT-compile to JVM bytecode. Staging in `target/m1clj` (implementation detail), output `.class` files to `--out target/classes`. Spawns `clojure` with the staging dir on the classpath and runs `clojure.core/compile` per namespace. Stops at bytecode; use your own tools.build for JAR packaging. See `doc/language-reference.md` for `build.clj`-integrated recipes. |
 | `meme inspect [--lang]` | Show lang info and supported commands |
 | `meme version` | Print version |
 
-All file commands accept directories (processed recursively) and multiple paths. `to-clj`, `to-m1clj`, and `format` accept `--stdout` to print to stdout instead of writing files. Use `--lang` to select a lang backend (default: m1clj).
+All file commands accept directories (processed recursively) and multiple paths. `to-clj`, `to-m1clj`, `to-m2clj`, and `format` accept `--stdout` to print to stdout instead of writing files. `to-clj` and `to-m1clj` also accept the `from-meme` and `from-clj` aliases respectively. Use `--lang` to select a lang backend (default: m1clj).
 
 Entry point: `-main` dispatches via `babashka.cli`. For Clojure JVM, use `-T:meme` (e.g., `clojure -T:meme run :file '"hello.m1clj"'`).
 
@@ -577,7 +578,7 @@ Resolve an auto-resolve keyword (`::foo`). If `resolve-fn` is provided, resolves
 (meme.tools.clj.resolve/resolve-tagged-literal tag data loc)
 ```
 
-Resolve a tagged literal. JVM: produces a `TaggedLiteral` object via `clojure.core/tagged-literal`. CLJS: throws an error.
+Resolve a tagged literal, mirroring `clojure.core/read-string`. On JVM/Babashka, if the tag has a registered data-reader (via `*data-readers*` or `default-data-readers` — which covers `#inst` → `java.util.Date` and `#uuid` → `java.util.UUID`), it is applied and the resolved value returned; otherwise a `TaggedLiteral` is produced via `clojure.core/tagged-literal`. On ClojureScript, `#inst` resolves to `js/Date` and `#uuid` to `cljs.core/UUID`; `cljs.core` carries no `*data-readers*` analogue, so user-registered CLJS tags are not consulted, and unknown tags fall back to a `TaggedLiteral`. A malformed value (e.g. an invalid `#inst` string) or a data-reader that throws raises an error.
 
 
 ## Error Handling
