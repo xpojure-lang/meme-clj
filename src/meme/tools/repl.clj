@@ -90,12 +90,18 @@
         expand-fn (:expand-forms opts)
         format-error-fn (:format-error opts)
         reader-opts (or (:reader-opts opts) {})]
-    (when-let [prelude (seq (:prelude opts))]
-      (doseq [form (expand-fn prelude reader-opts)]
-        (eval-fn form)))
-    (when-let [banner (:banner opts)]
-      (println banner))
-    (loop []
+    ;; One frame around the prelude, the banner and the whole loop. An `ns`
+    ;; typed at the prompt still persists across inputs — it is a `set!` of
+    ;; the thread-local binding this frame establishes — but the caller's
+    ;; namespace is restored when the REPL exits. Same contract as
+    ;; `clojure.main/repl`.
+    (binding [*ns* *ns*]
+      (when-let [prelude (seq (:prelude opts))]
+        (doseq [form (expand-fn prelude reader-opts)]
+          (eval-fn form)))
+      (when-let [banner (:banner opts)]
+        (println banner))
+      (loop []
       (let [ns-str (let [n (str (ns-name *ns*))]
                      (if (re-find #"^user-[0-9a-f]{8}-" n) "user" n))
             prompt (str ns-str "=> ")
@@ -115,4 +121,4 @@
 
             (:error parsed)
             (do (print-error (:error parsed) (:input parsed) format-error-fn)
-                (recur))))))))
+                (recur)))))))))

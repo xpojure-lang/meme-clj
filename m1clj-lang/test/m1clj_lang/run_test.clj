@@ -256,3 +256,26 @@
     ;; Without this control an assertion of "" passes vacuously if the
     ;; *err* rebinding ever stops capturing.
     (is (re-find #"Reflection warning" (reflection-warnings "#(.length(%))")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (F10, RC1a): the guest-level repro. A file that declares its own
+;; namespace used to leave the caller sitting in it.
+;; ---------------------------------------------------------------------------
+
+(deftest run-string-does-not-leak-the-files-namespace
+  (let [before (ns-name *ns*)]
+    (testing "the file's own ns is in effect for the forms after it"
+      (is (= 'f10.fixture
+             (run/run-string "ns(f10.fixture) ns-name(*ns*)"
+                             {:install-loader? false}))))
+    (testing "but the caller is back where it started"
+      (is (= before (ns-name *ns*))))
+    (remove-ns 'f10.fixture)))
+
+(deftest run-file-does-not-leak-the-files-namespace
+  (let [before (ns-name *ns*)
+        f (doto (java.io.File/createTempFile "m1clj-f10-" ".m1clj") .deleteOnExit)]
+    (spit f "ns(f10.file.fixture)\ndef(x 1)\n")
+    (run/run-file (str f) {:install-loader? false})
+    (is (= before (ns-name *ns*)))
+    (remove-ns 'f10.file.fixture)))

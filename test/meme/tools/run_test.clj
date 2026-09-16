@@ -163,3 +163,50 @@
   (testing "a path that does not exist surfaces the slurp IOException"
     (is (thrown? java.io.FileNotFoundException
                  (trun/run-file "/nonexistent/path/to/nothing.txt" base-opts)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (F10, RC1a): the eval pipeline must not leak *ns* to the caller.
+;;
+;; Nothing bound *ns*, so a file's own `ns` form escaped: after `run-file` the
+;; CALLER's *ns* pointed at the file's namespace, and every later unqualified
+;; resolve in the caller resolved there. `bb meme run` exited 1 after any `ns`
+;; form for the same reason. The frame goes around the prelude and the eval
+;; loop; `slurp` stays outside it so a missing file throws exactly as before.
+;; ---------------------------------------------------------------------------
+
+(deftest run-string-does-not-leak-ns-to-the-caller
+  (let [before (ns-name *ns*)
+        target (ns-name (create-ns 'meme.tools.run-test.scar-a))]
+    (testing "an in-band namespace switch is visible to the forms that follow it"
+      (is (= target
+             (trun/run-string "x"
+                              {:run-fn (fn [_ _]
+                                          ;; Fully qualified: `create-ns` does
+                                          ;; not refer clojure.core, so a bare
+                                          ;; `ns-name` would not resolve once
+                                          ;; the switch has happened.
+                                          {:forms ['(in-ns 'meme.tools.run-test.scar-a)
+                                                   '(clojure.core/ns-name clojure.core/*ns*)]})
+                               :expand-forms (fn [forms _] forms)}))))
+    (testing "and is gone once the run returns"
+      (is (= before (ns-name *ns*))))
+    (remove-ns 'meme.tools.run-test.scar-a)))
+
+(deftest run-string-restores-ns-even-when-eval-throws
+  (let [before (ns-name *ns*)]
+    (is (thrown? Exception
+                 (trun/run-string "x"
+                                  {:run-fn (fn [_ _] {:forms ['(in-ns 'meme.tools.run-test.scar-b)
+                                                              '(clojure.core/throw
+                                                                 (clojure.core/ex-info "boom" {}))]})
+                                   :expand-forms (fn [forms _] forms)})))
+    (is (= before (ns-name *ns*))
+        "binding restores on the exceptional path too")
+    (remove-ns 'meme.tools.run-test.scar-b)))
+
+(deftest run-file-slurp-stays-outside-the-binding-frame
+  (testing "a missing file still throws the same exception from the same place"
+    (is (thrown? java.io.FileNotFoundException
+                 (trun/run-file "/definitely/not/a/real/file.m1clj"
+                                {:run-fn (fn [_ _] {:forms []})
+                                 :expand-forms (fn [forms _] forms)})))))
