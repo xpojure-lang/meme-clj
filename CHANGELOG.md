@@ -155,6 +155,20 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   `` `(clojure.core/unquote-splicing f) `` raises "splice not in list" as
   it does in Clojure instead of expanding as an ordinary list.
 
+- **`#_` is transparent to a prefix reader macro's operand** (F5). `'#_a b`
+  read as `(quote nil)` followed by a stranded `b`; `#'#_a b` and `^:m #_a b`
+  threw outright. A discard is not a value, so the prefix binds past it —
+  `(quote b)`, `(var b)`, and the metadata on `b`, as in Clojure. Fixed in the
+  Pratt engine via `parse-operand` and a new grammar key `:transparent-nodes`,
+  so all eight prefix notations in all three guests are covered at one seam.
+  The discarded text is preserved and written back in place, as leading
+  `:discard` trivia on the operand — `'#_a b` formats to `'#_a b`.
+
+  One input changes shape: `` `[~#_ x] `` now raises "Unclosed vector" instead
+  of quietly producing a form, because `~` binds past the discard and nothing
+  is left in the vector for it. `clojure.core/read-string` raises "EOF while
+  reading, expected ]" on the same input, so this is parity.
+
 - **Record literals read back as records** (F12). `#my.ns.Rec{:a 1}` and
   `#my.ns.Rec[1 2]` produced a `TaggedLiteral`; they now call the record's
   map and positional factories, as `clojure.core/read-string` does. A tag

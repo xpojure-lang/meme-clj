@@ -1573,3 +1573,44 @@
     (is (= {:a 1}         (meta (first (lang/m1clj->forms "^{:a 1} f"))))))
   (testing "a number is still rejected"
     (is (thrown? #?(:clj Exception :cljs js/Error) (lang/m1clj->forms "^42 f")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: `#_` is transparent to a prefix reader macro's operand fetch.
+;;
+;; The prefix parselets fetched the next node without skipping discards, so
+;; `'#_a b` read as `(quote nil)` followed by a stranded `b` — the form
+;; changed, not just the text. The top-level and collection readers already
+;; looped past discards; only the operand fetch did not.
+;;
+;; Both halves are pinned here. A parser-only fix turns the form assertions
+;; green while silently deleting the `#_a` text — F1's defect, re-introduced
+;; by the fix for F5 — and nothing else in the suite would notice.
+;; ---------------------------------------------------------------------------
+
+(deftest discard-is-transparent-to-a-prefix-operand
+  (testing "the form matches clojure.core/read-string"
+    (is (= ['(quote b)]                (lang/m1clj->forms "'#_a b")))
+    (is (= ['(clojure.core/deref b)]   (lang/m1clj->forms "@#_a b")))
+    (is (= ['(var b)]                  (lang/m1clj->forms "#'#_a b")))
+    (is (= ['(quote b)]                (lang/m1clj->forms "'#_a #_c b")))
+    (testing "and it is ONE form, not two"
+      (doseq [src ["'#_a b" "@#_a b" "#'#_a b"]]
+        (is (= 1 (count (lang/m1clj->forms src))) src))))
+  (testing "metadata applies past the discard"
+    (let [r (first (lang/m1clj->forms "^:m #_a b"))]
+      (is (= 'b r))
+      (is (= {:m true} (meta r)))))
+  (testing "syntax-quote and unquote too"
+    (is (forms/syntax-quote? (first (lang/m1clj->forms "`#_a b"))))
+    (is (= 'b (:form (first (lang/m1clj->forms "`#_a b"))))))
+  (testing "the discard TEXT is written back where it was written"
+    (doseq [src ["'#_a b" "@#_a b" "#'#_a b" "^:m #_a b" "`#_a b" "'#_a #_c b"]]
+      (is (= src (lang/format-m1clj src nil)) src)))
+  (testing "a bare discard, and stacked discards, are unaffected"
+    (is (= ['b] (lang/m1clj->forms "#_a b")))
+    (is (= ['c] (lang/m1clj->forms "#_#_a b c"))))
+  (testing "a discard inside a discarded form is still the operand of #_"
+    ;; The discard parselet fetches its OWN operand with parse-expr, not
+    ;; parse-operand — `#_#_a b c` is the stacked spelling and is handled by
+    ;; its extra-token loop, not by transparency.
+    (is (= ['c] (lang/m1clj->forms "#_ #_ a b c")))))

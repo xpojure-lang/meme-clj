@@ -647,6 +647,40 @@ The pipeline combines a unified scanlet-parselet Pratt parser (`meme.tools.parse
 
 **Use for:** formatting, tooling integration, roundtrip-sensitive workflows.
 
+## `#_` is transparent to a prefix operand
+
+`#_` is not a value. A prefix reader macro therefore binds to the next *real*
+form: `'#_a b` is `(quote b)`, not `(quote nil)` followed by a stranded `b`.
+The top-level and collection readers already looped past discards; the operand
+fetch did not, which was the whole of F5 — and it corrupted the form, not just
+the text, in every guest at once.
+
+The fix is in the engine, not in a guest. `meme.tools.parser/parse-operand`
+loops past any node whose type a grammar declares in `:transparent-nodes`, and
+every Clojure-surface grammar declares `#{:discard}`. The engine stays
+grammar-agnostic about which nodes those are; `nud-prefix` and `nud-prefix-two`
+are the only two operand fetches, so the change reaches all eight prefix
+notations — `'`, `@`, `#'`, `` ` ``, `~`, `~@`, `^` (both operands) and `#tag`
+— at one seam. A grammar that declares nothing gets `parse-expr` unchanged.
+
+**The skipped discards are kept, as trivia rather than as children.** They ride
+back on the operand node under `::pratt/skipped`, and `cst->ast` re-hangs them
+as leading `:discard` trivia carrying the built `CljDiscard` node, so the
+printers reuse the `#_` branch they already have. The text comes out exactly
+where it was written: `'#_a b` formats to `'#_a b`.
+
+Trivia rather than a positional child is the load-bearing choice. A child would
+have to be spliced into the *enclosing* collection, and inside a map that
+shifts every key/value pairing — `{'#_a b 1}` would stop being a two-element
+map. Trivia rides on the node and cannot disturb its siblings.
+
+One consequence is worth stating plainly, because it looks like a regression
+and is not: `` `[~#_ x] `` now raises "Unclosed vector" rather than quietly
+producing something. `~` binds past the discard, the discard takes `x`, and
+nothing is left in the vector for `~`. Measured, `clojure.core/read-string`
+raises "EOF while reading, expected ] to match [" on the same input, so this is
+parity.
+
 ## Known divergences from Clojure's reader
 
 **An unknown record class falls back instead of throwing.** Clojure raises

@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [meme.tools.clj.errors]
             [meme.tools.clj.resolve :as resolve]
+            [meme.tools.clj.forms :as forms]
             [m1clj-lang.api :as lang]))
 
 ;; ---------------------------------------------------------------------------
@@ -196,8 +197,21 @@
 ;; `[~#_ x] — #_ consumes x, ~ gets nil. This produces a CljSyntaxQuote
 ;; wrapping [CljUnquote{nil}] which is valid at parse time.
 (deftest unquote-discard-in-syntax-quote
-  (testing "`[~#_ x] — #_ consumes x, ~ unquotes nil"
-    (is (some? (lang/m1clj->forms "`[~#_ x]")))))
+  ;; F5. This used to read as "#_ consumes x, ~ unquotes nil", which was the
+  ;; defect: `#_` is not a value, so `~` binds PAST it. With nothing left in
+  ;; the vector for `~` to take, the read runs to the closing bracket.
+  ;; Measured, `clojure.core/read-string` raises "EOF while reading, expected
+  ;; ] to match [" on the same input — so this is parity, not a new refusal.
+  (testing "`[~#_ x] leaves ~ with no operand and the vector unclosed"
+    (let [e (try (lang/m1clj->forms "`[~#_ x]") nil
+                 (catch #?(:clj Throwable :cljs :default) ex ex))]
+      (is (some? e))
+      (is (true? (:incomplete (ex-data e)))
+          "the REPL keeps reading rather than reporting a syntax error")))
+  (testing "and with a real operand after the discard it unquotes that"
+    ;; Oracle: `[~#_x y] is the unquote of y.
+    (is (= ['y] (mapv :form (filter forms/unquote?
+                                    (:form (first (lang/m1clj->forms "`[~#_x y]")))))))))
 
 ;; NOTE: The experimental pipeline wraps multiple #() body forms in (do ...)
 ;; rather than rejecting. This matches Clojure's behavior where #(a b) =

@@ -657,42 +657,53 @@
 ;; 4. A discard following a prefix macro
 ;; ---------------------------------------------------------------------------
 
-(deftest discard-after-a-prefix-macro-is-eaten-as-its-operand
-  ;; CHARACTERIZATION — F5, and the worst row in this file: unlike every
-  ;; discard row in section 1, this one corrupts the FORM, not just the
-  ;; text. The prefix parselet fetches the next node without skipping
-  ;; discards, so `@#_a b` derefs `nil` and leaves `b` stranded as a second
-  ;; top-level form. Real Clojure reads `(deref b)`. RC5-discard (commit
-  ;; C3.7) fixes it in the Pratt engine, for every guest at once.
-  (testing "deref"
-    (is (= [(list 'clojure.core/deref nil) 'b] (m1/m1clj->forms "@#_a b")))
-    (is (= [(list 'clojure.core/deref nil) 'b] (m2/m2clj->forms "@#_a b")))
-    (is (= [(list 'clojure.core/deref nil) 'b] (clj-parser/clj->forms "@#_a b"))))
-  (testing "quote"
-    (is (= [(list 'quote nil) 'b] (m1/m1clj->forms "'#_a b")))
-    (is (= [(list 'quote nil) 'b] (m2/m2clj->forms "'#_a b")))
-    (is (= [(list 'quote nil) 'b] (clj-parser/clj->forms "'#_a b"))))
-  (testing "var-quote rejects the nil outright instead of skipping the discard"
+(deftest a-discard-after-a-prefix-macro-is-stepped-over
+  ;; F5 CLOSED. Previously the worst row in this file: unlike every discard
+  ;; row in section 1, this one corrupted the FORM, not just the text. The
+  ;; prefix parselet fetched the next node without skipping discards, so
+  ;; `@#_a b` deref'd `nil` and left `b` stranded as a second top-level form.
+  ;; `#_` is not a value, so a prefix binds past it — fixed in the Pratt
+  ;; engine (`parse-operand` + the grammars' `:transparent-nodes`), for every
+  ;; guest at once.
+  (testing "the form is what Clojure reads"
+    (is (= [(list 'clojure.core/deref 'b)] (m1/m1clj->forms "@#_a b")))
+    (is (= [(list 'clojure.core/deref 'b)] (m2/m2clj->forms "@#_a b")))
+    (is (= [(list 'clojure.core/deref 'b)] (clj-parser/clj->forms "@#_a b")))
+    (is (= [(list 'quote 'b)] (m1/m1clj->forms "'#_a b")))
+    (is (= [(list 'quote 'b)] (m2/m2clj->forms "'#_a b")))
+    (is (= [(list 'quote 'b)] (clj-parser/clj->forms "'#_a b")))
+    (is (= [(list 'var 'b)] (m1/m1clj->forms "#'#_a b")))
+    (is (= [(list 'var 'b)] (m2/m2clj->forms "#'#_a b")))
+    (is (= [(list 'var 'b)] (clj-parser/clj->forms "#'#_a b"))))
+  (testing "metadata applies to the form past the discard"
     (doseq [[id read-fn] [[:m1clj m1/m1clj->forms]
                           [:m2clj m2/m2clj->forms]
                           [:clj   clj-parser/clj->forms]]]
-      (let [r (attempt #(read-fn "#'#_a b"))]
-        (is (threw? r) (str (name id) " should throw on #'#_a b"))
-        (is (str/includes? (second r) "requires a symbol")
-            (str (name id) " message: " (pr-str (second r)))))))
-  (testing "the printer half — the discard TEXT survives today, and must keep surviving"
+      (let [r (first (read-fn "^:m #_a b"))]
+        (is (= 'b r) (name id))
+        (is (= {:m true} (meta r)) (name id)))))
+  (testing "stacked discards are all stepped over"
+    (is (= [(list 'quote 'b)] (m1/m1clj->forms "'#_a #_c b"))))
+  (testing "the printer half — the discard TEXT still survives"
     ;; RC5-discard has two halves. The parser half stops the prefix parselet
     ;; consuming the discard as its operand; the printer half has to keep
     ;; emitting the discard once it is no longer the operand. A parser-only
     ;; fix turns the form rows above green while silently deleting this text,
-    ;; and nothing else in the suite would notice. Pinned for all three
-    ;; guests. After RC5-discard these become one form rather than two, but
-    ;; `#_a` must still be in the output.
-    (doseq [[src expected] [["@#_a b" "@#_a\n\nb"]
-                            ["'#_a b" "'#_a\n\nb"]]]
-      (is (= expected (m1/format-m1clj src nil)) (str "m1clj " (pr-str src)))
-      (is (= expected (m2/format-m2clj src nil)) (str "m2clj " (pr-str src)))
-      (is (= expected (cl/format-clj src nil))   (str "clj-lang " (pr-str src))))))
+    ;; and nothing else in the suite would notice. It is now ONE form rather
+    ;; than two, and the text is byte-identical to the input.
+    (doseq [src ["@#_a b" "'#_a b" "#'#_a b" "^:m #_a b" "'#_a #_c b"]]
+      (is (= src (m1/format-m1clj src nil)) (str "m1clj " (pr-str src)))
+      (is (= src (m2/format-m2clj src nil)) (str "m2clj " (pr-str src)))
+      (is (= src (cl/format-clj src nil))   (str "clj-lang " (pr-str src)))))
+  (testing "a discard inside a MAP still pairs correctly"
+    ;; Why the skipped discards ride as trivia rather than as a spliced
+    ;; child: a child would land in the enclosing collection, and in a map
+    ;; that shifts every key/value pairing.
+    (is (= [{(list 'quote 'b) 1}] (m1/m1clj->forms "{'#_a b 1}")))
+    (is (= "{'#_a b 1}" (m1/format-m1clj "{'#_a b 1}" nil))))
+  (testing "a bare discard is unaffected"
+    (is (= ['b] (m1/m1clj->forms "#_a b")))
+    (is (= ['c] (m1/m1clj->forms "#_#_a b c")))))
 
 ;; ---------------------------------------------------------------------------
 ;; 5. Lists, quoted and empty

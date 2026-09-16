@@ -391,3 +391,74 @@
       (let [[top] (p/parse "(1)" grammar)]
         (is (= :error (:node top)))
         (is (= "bare parens" (:message top)))))))
+
+;; ---------------------------------------------------------------------------
+;; parse-operand and :transparent-nodes (F5)
+;;
+;; A prefix parselet's operand fetch must step over nodes the grammar declares
+;; transparent — `#{:discard}` for every Clojure surface, where `#_` is not a
+;; value. The engine is grammar-agnostic about WHICH nodes those are, so the
+;; synthetic grammar below uses its own: `~` marks the next atom skippable.
+;; ---------------------------------------------------------------------------
+
+(def ^:private skip-scanlet
+  (lex/single-char-scanlet :skippable (p/nud-prefix :skippable)))
+
+(def ^:private transparent-grammar
+  (-> calc-grammar
+      (assoc-in [:nud \~] skip-scanlet)
+      (assoc :transparent-nodes #{:skippable})))
+
+(def ^:private opaque-grammar
+  ;; The same grammar with no :transparent-nodes — the engine must behave
+  ;; exactly as it did before, so a lang that declares nothing is unaffected.
+  (assoc-in calc-grammar [:nud \~] skip-scanlet))
+
+(deftest parse-operand-steps-over-transparent-nodes
+  (testing "the prefix binds past the transparent node"
+    (let [[node] (p/parse "!~a b" transparent-grammar)]
+      (is (= :not (:node node)))
+      (is (= "b" (raw (:form node))))))
+  (testing "and past a run of them"
+    (let [[node] (p/parse "!~a ~c b" transparent-grammar)]
+      (is (= "b" (raw (:form node))))))
+  (testing "with none present, nothing changes"
+    (let [[node] (p/parse "!b" transparent-grammar)]
+      (is (= "b" (raw (:form node))))
+      (is (nil? (get (:form node) p/skipped-key)))))
+  (testing "a grammar that declares nothing keeps the old behavior"
+    ;; The whole of F5 was this: the operand fetch took the skippable node
+    ;; itself, so the prefix applied to it and the real form was left behind
+    ;; as a separate top-level node.
+    (let [nodes (p/parse "!~a b" opaque-grammar)]
+      (is (= 2 (count nodes)))
+      (is (= :skippable (:node (:form (first nodes)))))
+      (is (= "b" (raw (second nodes)))))))
+
+(deftest parse-operand-parks-what-it-skipped
+  (testing "the skipped nodes ride on the operand, in source order"
+    (let [[node] (p/parse "!~a ~c b" transparent-grammar)
+          skipped (get (:form node) p/skipped-key)]
+      (is (= 2 (count skipped)))
+      (is (= ["a" "c"] (mapv #(raw (:form %)) skipped)))
+      (is (every? #(= :skippable (:node %)) skipped))))
+  (testing "nothing is parked when nothing was skipped"
+    (let [[node] (p/parse "!b" transparent-grammar)]
+      (is (not (contains? (:form node) p/skipped-key))))))
+
+(deftest parse-operand-terminates-at-end-of-input
+  ;; A run with no real form after it ends at the :error node parse-expr
+  ;; returns, rather than looping.
+  (let [[node] (p/parse "!~a" transparent-grammar)]
+    (is (= :not (:node node)))
+    (is (= :error (:node (:form node))))))
+
+(deftest parse-operand-covers-both-operands-of-a-two-operand-prefix
+  (let [g (-> transparent-grammar
+              (assoc-in [:nud \?] (lex/single-char-scanlet
+                                   :pair (p/nud-prefix-two :pair :a :b))))
+        [node] (p/parse "?~x a ~y b" g)]
+    (is (= "a" (raw (:a node))))
+    (is (= "b" (raw (:b node))))
+    (is (= ["x"] (mapv #(raw (:form %)) (get (:a node) p/skipped-key))))
+    (is (= ["y"] (mapv #(raw (:form %)) (get (:b node) p/skipped-key))))))

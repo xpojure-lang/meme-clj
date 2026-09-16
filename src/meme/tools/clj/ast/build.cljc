@@ -12,7 +12,8 @@
             [meme.tools.clj.ast.nodes :as nodes]
             [meme.tools.clj.errors :as errors]
             [meme.tools.clj.forms :as forms]
-            [meme.tools.clj.resolve :as resolve]))
+            [meme.tools.clj.resolve :as resolve]
+            [meme.tools.parser :as pratt]))
 
 ;; ---------------------------------------------------------------------------
 ;; Sentinels — kept compatible with cst-reader so that read-forms helpers
@@ -193,6 +194,32 @@
 ;; Main walker
 ;; ---------------------------------------------------------------------------
 
+(declare cst->ast-node)
+
+(defn- attach-skipped-discards
+  "Re-hang the transparent nodes `meme.tools.parser/parse-operand` stepped
+   over as leading `:discard` trivia on the operand they preceded.
+
+   `#_` is not a value, so a prefix reader macro binds past it — but the text
+   is still the user's, and a formatter that deleted it would be F1 all over
+   again, introduced by the fix for F5.
+
+   Trivia rather than a positional child, for a reason worth writing down: a
+   child would have to be spliced into the ENCLOSING collection, and inside a
+   map that shifts every key/value pairing. Trivia rides on the node and
+   cannot disturb its siblings.
+
+   The entry carries the built `CljDiscard` node rather than a raw string, so
+   the printers reuse the `#_` branch they already have instead of growing a
+   second way to render a discard."
+  [ast cst opts]
+  (if-let [skipped (seq (get cst pratt/skipped-key))]
+    (update ast :trivia
+            (fn [t] (into (mapv (fn [d] {:type :discard :node (cst->ast-node d opts)})
+                                skipped)
+                          (vec t))))
+    ast))
+
 (defn cst->ast-node
   "Walk a single CST node, return the AST representation."
   [node opts]
@@ -207,7 +234,8 @@
         token-tok (:token node)
         leading-tok (or token-tok open-tok (:ns node))
         trivia (trivia-from leading-tok)]
-    (case (:node node)
+    (attach-skipped-discards
+     (case (:node node)
 
       :atom
       (atom-node node)
@@ -373,7 +401,8 @@
                      (str/includes? msg "Unexpected end"))]
         (errors/meme-error msg (cond-> pos eof? (assoc :incomplete true))))
 
-      (errors/meme-error (str "Unknown CST node: " (:node node)) pos))))
+      (errors/meme-error (str "Unknown CST node: " (:node node)) pos))
+     node opts)))
 
 ;; ---------------------------------------------------------------------------
 ;; Public API

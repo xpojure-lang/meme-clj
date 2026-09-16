@@ -758,11 +758,39 @@
           (render/text s)
           (render/text (pr-str form))))))
 
+(defn- leading-discards
+  "The `#_` forms `meme.tools.parser/parse-operand` stepped over on the way to
+   this node, as AST nodes in source order, or nil.
+
+   `#_` is not a value, so a prefix reader macro binds past it — `'#_a b` is
+   `(quote b)`. The text is still the user's, though, and dropping it here
+   would be F1 all over again, introduced by the fix for F5. They ride as
+   leading trivia rather than as children so they cannot disturb a map's
+   key/value pairing; see `meme.tools.clj.ast.build/attach-skipped-discards`."
+  [node]
+  (when (and (some? node)
+             #?(:clj  (instance? meme.tools.clj.ast.nodes.AstNode node)
+                :cljs (satisfies? nodes/AstNode node))
+             (seq (:trivia node)))
+    (not-empty (into [] (comp (filter #(= :discard (:type %))) (keep :node))
+                     (:trivia node)))))
+
 (defn- to-doc-inner
   "Internal recursive entry point: form/AST + ctx → Doc with comment attachment.
    Comments come from AST `:trivia`; plain forms carry no comment information."
   [form ctx]
   (let [doc (to-doc-form form ctx)
+        ;; `#_a` written between a prefix and its operand belongs where it was
+        ;; written, so it goes back in front of the operand — one space, no
+        ;; hardline, since a discard does not end a line the way a comment
+        ;; does.
+        doc (if-let [ds (leading-discards form)]
+              (render/doc-cat
+               (reduce (fn [acc d]
+                         (render/doc-cat acc (to-doc-inner d ctx) doc-space))
+                       nil ds)
+               doc)
+              doc)
         comments (ast-comments form)]
     (if comments
       (render/doc-cat (comment-doc comments) doc)

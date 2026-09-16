@@ -277,12 +277,47 @@
   (fn [_engine tok]
     (cst :atom {:token tok})))
 
+(def skipped-key
+  "Key under which `parse-operand` parks transparent nodes it skipped over,
+   on the operand node it finally returned. Namespaced so it cannot collide
+   with a grammar's own CST keys."
+  ::skipped)
+
+(defn parse-operand
+  "Parse one operand for a prefix parselet, stepping over any *transparent*
+   node that precedes it.
+
+   A transparent node is one the grammar declares in `:transparent-nodes` —
+   `#{:discard}` for every Clojure surface. `#_` is not a value, so a prefix
+   reader macro must bind to the next REAL form: `'#_a b` is `(quote b)` in
+   Clojure, not `(quote nil)` followed by `b`. The top-level and collection
+   readers already loop past discards; the operand fetch did not, which is
+   the whole of F5.
+
+   The nodes stepped over are not dropped. They ride back on the returned
+   node under `skipped-key`, so `cst->ast` can re-hang them as leading
+   trivia and the printer can write them out again in the place they were
+   written. A grammar with no `:transparent-nodes` gets `parse-expr`
+   unchanged."
+  [engine bp]
+  (let [transparent (:transparent-nodes (:spec engine))]
+    (if-not (seq transparent)
+      (parse-expr engine bp)
+      (loop [skipped []]
+        (let [node (parse-expr engine bp)]
+          (if (contains? transparent (:node node))
+            ;; An unterminated run — `'#_a` at EOF — ends at the :error node
+            ;; parse-expr returns, so this cannot spin.
+            (recur (conj skipped node))
+            (cond-> node
+              (seq skipped) (assoc skipped-key skipped))))))))
+
 (defn nud-prefix
   "Factory: prefix parselet (consume 1 operand)."
   ([node-type] (nud-prefix node-type 0))
   ([node-type bp]
    (fn [engine tok]
-     (let [form (parse-expr engine bp)]
+     (let [form (parse-operand engine bp)]
        (cst node-type {:token tok :form form})))))
 
 (defn nud-prefix-two
@@ -290,8 +325,8 @@
   ([node-type first-key second-key] (nud-prefix-two node-type first-key second-key 0))
   ([node-type first-key second-key bp]
    (fn [engine tok]
-     (let [a (parse-expr engine bp)
-           b (parse-expr engine bp)]
+     (let [a (parse-operand engine bp)
+           b (parse-operand engine bp)]
        (cst node-type {:token tok first-key a second-key b})))))
 
 (defn nud-delimited

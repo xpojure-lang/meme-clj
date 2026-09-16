@@ -136,6 +136,7 @@ differ between guests.
 | R34 | `#my.ns.Rec{…}` / `#my.ns.Rec[…]` read back as record instances via the record's factories; unknown record classes fall back to a tagged literal. JVM/Babashka only | Done |
 | R35 | Records print as their tagged literal in all three guests, so a record survives read→print→read | Done |
 | R36 | A vector in metadata position is Clojure 1.12 `:param-tags` | Done |
+| R37 | `#_` is transparent to a prefix reader macro's operand: `'#_a b` is `(quote b)`, and the discard text is written back in place | Done |
 
 ### Printer
 

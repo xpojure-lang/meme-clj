@@ -421,18 +421,22 @@
   (prop/for-all [form gen-meta-prefix-form]
                 (meta-roundtrip-ok? form)))
 
-;; NOTE: The experimental pipeline's #_ handling in prefix position differs.
-;; @#_sym target → (deref nil) target (2 forms), not (deref target) (1 form).
-;; The #_ consumes the next token and the prefix applies to nil.
+;; F5: `#_` is not a value, so a prefix reader macro binds past it —
+;; `@#_sym target` is ONE form, `(deref target)`, exactly as in Clojure.
+;; This property read `(= 2 (count forms))` before RC5-discard, pinning the
+;; defect.
 (defspec prop-discard-in-prefix 200
   (prop/for-all [prefix-op (gen/elements ["@" "'"])
                  discard-form gen-simple-symbol
                  target gen-simple-symbol]
-    ;; prefix #_discard target → prefix applies to nil, target is separate
                 (try
                   (let [meme-str (str prefix-op "#_" discard-form " " target)
-                        forms (lang/m1clj->forms meme-str)]
-                    (= 2 (count forms)))
+                        forms (lang/m1clj->forms meme-str)
+                        head (if (= "@" prefix-op) 'clojure.core/deref 'quote)]
+                    (and (= 1 (count forms))
+                         (= (list head target) (first forms))
+                         ;; and the discard text survives the round trip
+                         (= meme-str (lang/format-m1clj meme-str nil))))
                   (catch Exception _ false))))
 
 ;; ===========================================================================

@@ -69,4 +69,9 @@
    ;; primary forms via the `\(` nud entry above.
    :led []
 
+   ;; `#_` is transparent to a prefix parselet's operand fetch: `'#_a b` is
+   ;; `(quote b)`, not `(quote nil)` followed by `b`. See
+   ;; `meme.tools.parser/parse-operand`.
+   :transparent-nodes #{:discard}
+
    :max-depth forms/max-parse-depth})
