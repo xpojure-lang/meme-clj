@@ -1371,3 +1371,131 @@
   (testing "#:ns{:a 1 :b 2} — distinct keys still parse cleanly"
     (let [[m] (lang/m1clj->forms "#:ns{:a 1 :b 2}")]
       (is (= {:ns/a 1 :ns/b 2} m)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: F4 — record sentinels destroyed by the anon-fn walker.
+;;
+;; The corruption site is `step-read` (the CST reader's #() lowering), which
+;; is the FIRST stage of the eval pipeline — not, as first diagnosed, a later
+;; stage. The AST tier (`m1clj->forms`) never had the bug, so the two paths
+;; disagreed on the same input. Every assertion below reads through the CST
+;; path and pins it against the AST path, because agreement between the twins
+;; is the actual invariant.
+;; ---------------------------------------------------------------------------
+
+(defn- cst-read
+  "Read via step-parse → step-read — the eval pipeline's front half, and the
+   twin of lang/m1clj->forms (which goes through the AST tier instead)."
+  [src]
+  (:forms (-> {:source src :opts (grammar/with-grammar {})}
+              stages/step-parse
+              stages/step-read)))
+
+(deftest anon-fn-auto-keyword-survives-step-read
+  (testing "F4: ::x inside #() stays a CljAutoKeyword through step-read"
+    (let [[form] (cst-read "#(assoc(% ::x 1))")
+          sentinel (nth (nth form 2) 2)]
+      (is (forms/deferred-auto-keyword? sentinel)
+          "step-read rebuilt the record as the literal map {:raw \"::x\"}")
+      (is (= "::x" (forms/deferred-auto-keyword-raw sentinel)))))
+  (testing "F4: the AST twin agrees — it never had the bug"
+    (let [[form] (lang/m1clj->forms "#(assoc(% ::x 1))")]
+      (is (forms/deferred-auto-keyword? (nth (nth form 2) 2)))))
+  (testing "F4: ::x outside #() was never affected — the scope really is that narrow"
+    (let [[m] (cst-read "{::x 1}")]
+      (is (forms/deferred-auto-keyword? (first (keys m)))))))
+
+(deftest anon-fn-reader-conditional-widens-arity
+  (testing "F4: a % in ANY #? branch counts toward the arity"
+    ;; Clojure's own reader reads every feature/form pair, selected or not,
+    ;; so `%2` in the unselected branch still registers an arg. step-read
+    ;; treated #? as a leaf and produced (fn [] …) — arity 0.
+    (let [[form] (cst-read "#(inc(#?(:clj % :cljs %2)))")]
+      (is (= '[%1 %2] (second form)))))
+  (testing "F4: and the AST twin produces the same arity"
+    (let [[form] (lang/m1clj->forms "#(inc(#?(:clj % :cljs %2)))")]
+      (is (= '[%1 %2] (second form)))))
+  (testing "F4: bare % inside a #? branch is renamed, not left as %"
+    (let [[form] (cst-read "#(inc(#?(:clj % :cljs %2)))")
+          rc (second (nth form 2))]
+      (is (forms/clj-reader-conditional? rc)
+          "the reader conditional must survive the walk as a record")
+      (is (= (list :clj '%1 :cljs '%2) (forms/rc-form rc)))))
+  (testing "F4: reading inside #? is now strict — an invalid % raises, as it already did on the AST path"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Invalid % parameter: %foo"
+                          (cst-read "#(inc(#?(:clj %1 :cljs %foo)))")))
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Invalid % parameter: %foo"
+                          (lang/m1clj->forms "#(inc(#?(:clj %1 :cljs %foo)))")))))
+
+(deftest anon-fn-deferred-map-survives-step-read
+  (testing "F4: a #?@ splice in a map inside #() keeps its CljDeferredMap type"
+    ;; Flattened to a plain map, the splice would never materialize and the
+    ;; record's own fields (:items / :qual-ns) would leak out as map keys.
+    (let [[form] (cst-read #?(:clj  "#({:x % #?@(:clj [:a 1])})"
+                              :cljs "#({:x % #?@(:cljs [:a 1])})"))
+          body (nth form 2)]
+      (is (forms/deferred-map? body)
+          "step-read produced the literal map {:items […] :qual-ns nil}")
+      (is (= '[:x %1] (take 2 (:items body)))
+          "the interior is still walked — bare % is renamed"))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: F4 — the two `^meta` decoders (cst-reader and ast/lower) share
+;; the same `cond`, and a defrecord satisfies `map?`, so each record sentinel
+;; fell into the `(map? m) m` clause and had its OWN FIELDS merged in as
+;; metadata. Both decoders are asserted here because they are twins.
+;; ---------------------------------------------------------------------------
+
+(deftest meta-decoder-rejects-record-sentinels
+  (testing "F4: ^\"\\u0041\" is the ^tag \"A\", not the CljRaw wrapper's fields"
+    ;; Was {:value "A", :raw "\"\\u0041\""}. Clojure gives {:tag "A"}.
+    (is (= {:tag "A"} (meta (first (cst-read "^\"\\u0041\" bar")))))
+    (is (= {:tag "A"} (meta (first (lang/m1clj->forms "^\"\\u0041\" bar"))))))
+  (testing "F4: ^::foo takes the keyword shorthand, keeping the sentinel as the key"
+    ;; Was {:raw "::foo"} — two invented metadata keys. The sentinel stays
+    ;; deferred (resolving it against the source namespace is F7's job), but
+    ;; the SHAPE is now the keyword shorthand Clojure produces.
+    (doseq [m [(meta (first (cst-read "^::foo bar")))
+               (meta (first (lang/m1clj->forms "^::foo bar")))]]
+      (is (= 1 (count m)))
+      (is (true? (val (first m))))
+      (is (forms/deferred-auto-keyword? (key (first m))))
+      (is (= "::foo" (forms/deferred-auto-keyword-raw (key (first m)))))))
+  (testing "F4: a #?@ splice inside a metadata map is rejected, not silently merged"
+    ;; Was {:items [:a 1 #?@(:clj [:b 2])], :qual-ns nil} as the metadata.
+    ;; walk-rc never descends into metadata, so it can never materialize.
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"#\?@ splicing is not supported inside metadata"
+                          (cst-read #?(:clj  "^{:a 1 #?@(:clj [:b 2])} x"
+                                       :cljs "^{:a 1 #?@(:cljs [:b 2])} x")))))
+  (testing "F4: the ordinary metadata spellings are untouched"
+    (is (= {:tag 'String} (meta (first (cst-read "^String x")))))
+    (is (= {:tag "String"} (meta (first (cst-read "^\"String\" x")))))
+    (is (= {:foo true} (meta (first (cst-read "^:foo x")))))
+    (is (= {:a 1} (meta (first (cst-read "^{:a 1} x")))))
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
+                          #"Metadata must be a keyword, symbol, string, or map"
+                          (cst-read "^1 x"))))
+  (testing "F4: a CljRaw wrapping a non-string is still rejected, by its VALUE"
+    ;; `A` is CljRaw-wrapped on both platforms, so this is the
+    ;; unwrap-then-reject path. Unwrapping also improves the message: it now
+    ;; names the resolved value (\A) instead of printing the wrapper record.
+    ;;
+    ;; Both rows are :clj-only, for two DIFFERENT platform reasons, and
+    ;; neither is something this batch introduced:
+    ;;   • a char: ClojureScript has no char type, so `\A` resolves to the
+    ;;     one-character string "A", which IS valid metadata there. The
+    ;;     :cljs row below pins that instead of asserting a throw that
+    ;;     cannot happen.
+    ;;   • hex: ClojureScript rejects 0xFF in the scanner, well before the
+    ;;     metadata decoder ever sees it.
+    #?(:clj
+       (do
+         (is (thrown-with-msg? Exception
+                               #"Metadata must be a keyword, symbol, string, or map — got \\A"
+                               (cst-read "^\\u0041 x")))
+         (is (thrown-with-msg? Exception
+                               #"Metadata must be a keyword, symbol, string, or map — got 255"
+                               (cst-read "^0xFF x"))))
+       :cljs
+       (is (= {:tag "A"} (meta (first (cst-read "^\\u0041 x"))))
+           "a char is a string on this platform, so it is accepted as a tag"))))

@@ -338,3 +338,20 @@
       (is (str/includes? out ";; ta"))
       (is (str/includes? out ";; tb"))
       (is (= out (m2/format-m2clj out nil)) "and it is idempotent"))))
+
+;; ---------------------------------------------------------------------------
+;; Sovereign twin of m1clj-lang.api-test's F4 scar (RC2a). Same rule, m2clj's
+;; own surface and entry points.
+;; ---------------------------------------------------------------------------
+
+(deftest anon-fn-clj-output-counts-percent-inside-reader-conditionals
+  (testing "F4: arity spans every #? branch, and bare % is renamed"
+    (is (= "(fn [%1 %2] #?(:clj %1 :cljs %2))"
+           (m2/m2clj->clj "#(#?(:clj % :cljs %2))" nil))))
+  (testing "F4: the emitted text re-reads to the very same form"
+    (let [src "#(#?(:clj % :cljs %2))"]
+      (is (= (m2/m2clj->forms src)
+             (m2/clj->forms (m2/m2clj->clj src nil))))))
+  (testing "F4: shapes without a reader conditional are unchanged"
+    (is (= "(fn [] 42)" (m2/m2clj->clj "#(42)" nil)))
+    (is (= "(fn [%1] %1)" (m2/m2clj->clj "#(%)" nil)))))

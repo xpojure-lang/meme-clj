@@ -278,10 +278,29 @@
     :meta
     (let [m (read-node (:meta node) opts)
           target (read-node (:target node) opts)
+          ;; CljRaw only preserves source notation for the printer; in
+          ;; metadata position what matters is the value it wraps, so
+          ;; `^"A" x` is the ^tag "A" and `^0xFF x` is still rejected.
+          m (if (forms/raw? m) (:value m) m)
           entry (cond
                   (keyword? m) {m true}
                   (symbol? m)  {:tag m}
                   (string? m)  {:tag m}
+                  ;; Record sentinels satisfy map?, so every sentinel clause
+                  ;; MUST sit above the (map? m) clause — otherwise the
+                  ;; record's own fields are merged in as metadata. A
+                  ;; deferred auto-keyword is still a keyword, so it takes
+                  ;; the keyword shorthand and stays a sentinel for the
+                  ;; printer and the expander.
+                  (forms/deferred-auto-keyword? m) {m true}
+                  ;; A `#?@` splice inside a metadata map cannot be
+                  ;; materialized here: step-evaluate-reader-conditionals
+                  ;; runs later and walk-rc does not descend into metadata.
+                  ;; Rejecting beats silently emitting {:items […] :qual-ns …}.
+                  (forms/deferred-map? m)
+                  (errors/meme-error
+                    "#?@ splicing is not supported inside metadata"
+                    (node-loc node))
                   (map? m)     m
                   :else
                   (errors/meme-error

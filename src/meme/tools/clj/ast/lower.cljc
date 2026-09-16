@@ -245,16 +245,37 @@
         (str "Metadata cannot be applied to " (pr-str target))
         (:pos n)))
     (let [entries (mapv (fn [m]
-                          (cond
-                            (keyword? m) {m true}
-                            (symbol? m) {:tag m}
-                            (string? m) {:tag m}
-                            (map? m)    m
-                            :else
-                            (errors/meme-error
-                              (str "Metadata must be a keyword, symbol, string, or map — got "
-                                   (pr-str m))
-                              (:pos n))))
+                          ;; CljRaw only preserves source notation for the
+                          ;; printer; in metadata position what matters is
+                          ;; the value it wraps, so `^"A" x` is the
+                          ;; ^tag "A" and `^0xFF x` is still rejected.
+                          (let [m (if (forms/raw? m) (:value m) m)]
+                            (cond
+                              (keyword? m) {m true}
+                              (symbol? m) {:tag m}
+                              (string? m) {:tag m}
+                              ;; Record sentinels satisfy map?, so every
+                              ;; sentinel clause MUST sit above the (map? m)
+                              ;; clause — otherwise the record's own fields
+                              ;; are merged in as metadata. A deferred
+                              ;; auto-keyword is still a keyword, so it takes
+                              ;; the keyword shorthand and stays a sentinel
+                              ;; for the printer and the expander.
+                              (forms/deferred-auto-keyword? m) {m true}
+                              ;; A `#?@` splice inside a metadata map cannot
+                              ;; be materialized here; the AST tier does not
+                              ;; build CljDeferredMap at all, so this is the
+                              ;; belt-and-braces twin of the cst-reader clause.
+                              (forms/deferred-map? m)
+                              (errors/meme-error
+                                "#?@ splicing is not supported inside metadata"
+                                (:pos n))
+                              (map? m)    m
+                              :else
+                              (errors/meme-error
+                                (str "Metadata must be a keyword, symbol, string, or map — got "
+                                     (pr-str m))
+                                (:pos n)))))
                         chain)
           merged-meta (reduce merge entries)]
       (vary-meta target merge merged-meta))))

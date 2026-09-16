@@ -188,3 +188,78 @@
   (testing "deep variant normalizes % inside a nested (fn ...)"
     (is (= '(+ %1 (fn [x] %1))
            (forms/normalize-bare-percent-deep '(+ % (fn [x] %)))))))
+
+;; ============================================================
+;; Scar tissue — F4: record sentinels must survive the anon-fn walker.
+;;
+;; CljAutoKeyword, CljDeferredMap and the ClojureScript CljReaderConditional
+;; polyfill are defrecords, so `map?` is true for all three. The walker's
+;; generic `(map? form)` rebuild turned each of them into a plain map, and
+;; every later consumer (the printer, stages/walk-rc, the expander) keys off
+;; the record TYPE — so the marker was gone. These assert identity of type,
+;; not just of value: `=` between a record and a plain map with the same
+;; entries is TRUE, which is exactly why the bug survived the suite.
+;; ============================================================
+
+(deftest walker-preserves-deferred-auto-keyword
+  (testing "F4: ::x inside an #() body stays a CljAutoKeyword record"
+    (let [ak (forms/deferred-auto-keyword "::x")
+          out (forms/normalize-bare-percent (list 'assoc '% ak 1))
+          sentinel (nth out 2)]
+      (is (forms/deferred-auto-keyword? sentinel)
+          "rebuilt as a plain map — the marker is destroyed")
+      (is (= "::x" (forms/deferred-auto-keyword-raw sentinel)))
+      (is (= '%1 (second out)) "the surrounding walk still renames bare %"))))
+
+(deftest walker-preserves-deferred-map
+  (testing "F4: a CljDeferredMap keeps its type and walks its :items"
+    (let [dm (forms/->CljDeferredMap ['%] "ns")
+          out (forms/normalize-bare-percent (list 'do dm))
+          sentinel (second out)]
+      (is (forms/deferred-map? sentinel)
+          "rebuilt as a plain map — the #?@ splice would never materialize")
+      (is (= ['%1] (:items sentinel)) "the interior is walked, not skipped")
+      (is (= "ns" (:qual-ns sentinel)) "the namespace prefix survives"))))
+
+(deftest walker-recurses-into-reader-conditionals
+  (testing "F4: #? is a container, not a leaf — % in ANY branch is collected"
+    (let [rc (forms/make-reader-conditional (list :clj '% :cljs '%2) false)
+          body (list 'inc rc)]
+      (is (= #{:bare 2} (forms/find-percent-params body))
+          "a reader conditional was treated as a leaf, so arity came out 0")
+      (let [out (forms/normalize-bare-percent body)
+            walked (second out)]
+        (is (forms/clj-reader-conditional? walked)
+            "the reader conditional must be rebuilt as a reader conditional")
+        (is (= (list :clj '%1 :cljs '%2) (forms/rc-form walked)))
+        (is (false? (forms/rc-splicing? walked))))))
+  (testing "F4: #?@ keeps its splicing flag through the walker"
+    (let [rc (forms/make-reader-conditional (list :clj ['%]) true)
+          walked (second (forms/normalize-bare-percent (list 'do rc)))]
+      (is (forms/clj-reader-conditional? walked))
+      (is (true? (forms/rc-splicing? walked))))))
+
+;; ============================================================
+;; Scar tissue — F21: the % → %1 rename dropped the symbol's metadata, so
+;; `#(.length ^String %)` reflected while the `%1` spelling did not. Testing
+;; `%1` is what made the original refutation look right — the rename only
+;; ever fires on BARE %.
+;; ============================================================
+
+(deftest normalize-bare-percent-preserves-metadata
+  (testing "F21: ^String % keeps its tag through the rename"
+    (let [out (forms/normalize-bare-percent (with-meta '% {:tag 'String}))]
+      (is (= '%1 out))
+      (is (= {:tag 'String} (meta out))
+          "(symbol \"%1\") carries no metadata — the type hint was dropped")))
+  (testing "F21: the deep variant had the same bug and takes the same fix"
+    (let [out (forms/normalize-bare-percent-deep (with-meta '% {:tag 'String}))]
+      (is (= '%1 out))
+      (is (= {:tag 'String} (meta out)))))
+  (testing "F21: a bare % with no metadata still renames cleanly"
+    (let [out (forms/normalize-bare-percent '%)]
+      (is (= '%1 out))
+      (is (nil? (meta out)))))
+  (testing "F21: metadata deeper inside a body survives too"
+    (let [out (forms/normalize-bare-percent (list '.length (with-meta '% {:tag 'String})))]
+      (is (= {:tag 'String} (meta (second out)))))))

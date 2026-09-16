@@ -246,6 +246,32 @@
     (syntax-quote? form) (->CljSyntaxQuote (walk-anon-fn-body* skip-fn? f (:form form)))
     (unquote? form) (->CljUnquote (walk-anon-fn-body* skip-fn? f (:form form)))
     (unquote-splicing? form) (->CljUnquoteSplicing (walk-anon-fn-body* skip-fn? f (:form form)))
+    ;; Deferred auto-keyword — an opaque leaf. It is a defrecord, so without
+    ;; this clause the generic (map? form) rebuild below flattens `::x` into
+    ;; the literal map {:raw "::x"} and every later stage stops recognizing
+    ;; it (the printer, walk-rc, and the expander all key off the record
+    ;; type). Mirrors meme.tools.clj.stages/walk-rc, which already special-
+    ;; cases the same three sentinels ahead of its own map? clause.
+    (deferred-auto-keyword? form) (f form)
+    ;; Deferred map (a `#?@` splice inside a map / namespaced-map literal).
+    ;; Also a defrecord, and unlike the auto-keyword it has an interior that
+    ;; can hold `%`, so recurse through :items and rebuild the RECORD — a
+    ;; plain-map rebuild would strand the splice unmaterialized.
+    (deferred-map? form)
+    (with-meta
+      (->CljDeferredMap (mapv #(walk-anon-fn-body* skip-fn? f %) (:items form))
+                        (:qual-ns form))
+      (meta form))
+    ;; Reader conditionals are containers, not leaves. Clojure's `#()` reader
+    ;; reads every feature/form pair — selected or not — so a `%` in ANY
+    ;; branch registers an arg and widens the arity. Treating `#?` as a leaf
+    ;; (JVM: the native type matches no clause above and falls through to
+    ;; :else) silently under-counts params; on ClojureScript the polyfill is
+    ;; a defrecord, so this clause must also precede (map? form).
+    (clj-reader-conditional? form)
+    (make-reader-conditional
+      (apply list (map #(walk-anon-fn-body* skip-fn? f %) (rc-form form)))
+      (rc-splicing? form))
     ;; Maps and sets
     (map? form) (with-meta
                   (into {} (map (fn [[k v]] [(walk-anon-fn-body* skip-fn? f k) (walk-anon-fn-body* skip-fn? f v)]) form))
@@ -331,21 +357,29 @@
      form)
     @found))
 
+(defn- rename-bare-percent
+  "Rename a bare `%` symbol to `%1`, carrying its metadata across.
+
+   `(symbol \"%1\")` alone drops the metadata, so `#(.length ^String %)`
+   loses its type hint and reflects while the `%1` spelling — which never
+   reaches this rename — does not. The AST tier has never had the bug: it
+   renames in place with `(assoc node :name \"%1\")`, which keeps the
+   enclosing CljMeta chain."
+  [f]
+  (if (and (symbol? f) (= "%" (name f)))
+    (with-meta (symbol "%1") (meta f))
+    f))
+
 (defn normalize-bare-percent
-  "Replace bare % with %1 in form. Skips nested (fn ...) bodies."
+  "Replace bare % with %1 in form, preserving each symbol's metadata.
+   Skips nested (fn ...) bodies."
   [form]
-  (walk-anon-fn-body
-   (fn [f]
-     (if (and (symbol? f) (= "%" (name f))) (symbol "%1") f))
-   form))
+  (walk-anon-fn-body rename-bare-percent form))
 
 (defn normalize-bare-percent-deep
   "Like normalize-bare-percent but recurses into nested (fn ...) bodies."
   [form]
-  (walk-anon-fn-body-deep
-   (fn [f]
-     (if (and (symbol? f) (= "%" (name f))) (symbol "%1") f))
-   form))
+  (walk-anon-fn-body-deep rename-bare-percent form))
 
 (defn build-anon-fn-params
   "Build [%1 %2 ...] or [%1 & %&] param vector from collected param types."

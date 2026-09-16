@@ -149,3 +149,22 @@
     (doseq [src ["#!/usr/bin/env bb\n" "; one\n" "#_a\n" ""]]
       (let [once (lang/format-m1clj src nil)]
         (is (= once (lang/format-m1clj once nil)) (pr-str src))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (F4, RC2a): the anon-fn walker must recurse INTO a reader
+;; conditional. Clojure's `#()` reader reads every feature/form pair, selected
+;; or not, so a `%` in any branch registers an argument and widens the arity.
+;; Treating `#?` as a leaf silently under-counted the parameters.
+;; ---------------------------------------------------------------------------
+
+(deftest anon-fn-clj-output-counts-percent-inside-reader-conditionals
+  (testing "F4: arity spans every #? branch, and bare % is renamed"
+    (is (= "(fn [%1 %2] #?(:clj %1 :cljs %2))"
+           (lang/m1clj->clj "#(#?(:clj % :cljs %2))" nil))))
+  (testing "F4: the emitted text re-reads to the very same form"
+    (let [src "#(#?(:clj % :cljs %2))"]
+      (is (= (lang/m1clj->forms src)
+             (lang/clj->forms (lang/m1clj->clj src nil))))))
+  (testing "F4: shapes without a reader conditional are unchanged"
+    (is (= "(fn [] 42)" (lang/m1clj->clj "#(42)" nil)))
+    (is (= "(fn [%1] %1)" (lang/m1clj->clj "#(%)" nil)))))

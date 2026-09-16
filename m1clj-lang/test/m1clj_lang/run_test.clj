@@ -197,3 +197,62 @@
     (is (= 100.0 (run/run-string "1e2"))))
   (testing "negative hex evaluates correctly"
     (is (= -16 (run/run-string "-0x10")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: F4 — record sentinels destroyed inside #() on the EVAL path.
+;;
+;; The unit-level scars live in meme.tools.clj.forms-test and the read-level
+;; ones in meme.regression.reader-test; these two assert the user-visible
+;; end of the pipeline, which is where the finding was filed. Each compares
+;; against Clojure evaluating the equivalent source in the same *ns*, so the
+;; assertion cannot drift with the namespace the runner happens to be in.
+;; ---------------------------------------------------------------------------
+
+(deftest anon-fn-auto-keyword-evaluates-like-clojure
+  (testing "F4: ::x inside #() resolves as a keyword, not as a literal map"
+    ;; Was {{:raw "::x"} 1} — the CljAutoKeyword record rebuilt as a plain map.
+    (is (= (eval (read-string "(#(assoc % ::x 1) {})"))
+           (run/run-string "#(assoc(% ::x 1))({})"))))
+  (testing "F4: the same keyword outside #() always worked — scope stays narrow"
+    (is (= (eval (read-string "{::x 1}"))
+           (run/run-string "{::x 1}")))))
+
+(deftest anon-fn-reader-conditional-arity-on-eval-path
+  (testing "F4: a % in an unselected #? branch still widens the arity"
+    ;; Was (fn [] …) — arity 0, so this call threw ArityException.
+    (is (= 42 (run/run-string "#(inc(#?(:clj % :cljs %2)))(41 0)"))))
+  (testing "F4: a #?@ splice in a map inside #() still materializes"
+    ;; The CljDeferredMap was flattened to a plain map before
+    ;; step-evaluate-reader-conditionals could splice it, leaking
+    ;; {:items […] :qual-ns nil} into the result.
+    (is (= {:x 9 :a 1} (run/run-string "#({:x % #?@(:clj [:a 1])})(9)")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: F21 — the % → %1 rename built a fresh symbol with
+;; `(symbol "%1")`, dropping the type hint, so `#(.length ^String %)`
+;; reflected. The `%1` spelling never reaches the rename, which is why
+;; testing it made the original refutation look right.
+;; ---------------------------------------------------------------------------
+
+(defn- reflection-warnings
+  "Eval `src` with reflection warnings on, returning what was written to *err*."
+  [src]
+  (let [w (java.io.StringWriter.)]
+    (binding [*warn-on-reflection* true *err* w]
+      (run/run-string src))
+    (str w)))
+
+(deftest type-hint-on-bare-percent-survives-the-rename
+  (testing "F21: ^String on bare % compiles without reflection"
+    (is (= "" (reflection-warnings "#(.length(^String %))"))))
+  (testing "F21: the %1 spelling never regressed — it skips the rename"
+    (is (= "" (reflection-warnings "#(.length(^String %1))"))))
+  (testing "F21: Clojure's own spelling is the parity target"
+    (let [w (java.io.StringWriter.)]
+      (binding [*warn-on-reflection* true *err* w]
+        (eval (read-string "#(.length ^String %)")))
+      (is (= "" (str w)))))
+  (testing "F21: an UNhinted % must still reflect — proves the capture works"
+    ;; Without this control an assertion of "" passes vacuously if the
+    ;; *err* rebinding ever stops capturing.
+    (is (re-find #"Reflection warning" (reflection-warnings "#(.length(%))")))))
