@@ -234,17 +234,24 @@
           pairs key-docs key-widths)))
 
 (defn- binding-vector-doc
-  "Format a binding vector with columnar pair-per-line layout."
-  [children ctx]
-  (if (empty? children)
-    (render/text "[]")
-    (let [pairs (partition-all 2 children)
-          pair-docs (columnar-pairs-doc (vec pairs) ctx)]
-      (render/group
-       (render/doc-cat
-        (render/text "[")
-        (render/nest 1 (render/doc-cat (intersperse render/line pair-docs)))
-        (render/text "]"))))))
+  "Format a binding vector with columnar pair-per-line layout.
+
+  `close-cmt` (or nil) is a Doc carrying comments that sat between the last
+  binding and the closing `]` — the CljVector's :close-trivia. `call-doc`
+  threads close-trivia through *lists*; a bracket collection reached through
+  a slot renderer needs the same thread or the comment is deleted from disk
+  (F22)."
+  ([children ctx] (binding-vector-doc children ctx nil))
+  ([children ctx close-cmt]
+   (if (and (empty? children) (nil? close-cmt))
+     (render/text "[]")
+     (let [pairs (partition-all 2 children)
+           pair-docs (columnar-pairs-doc (vec pairs) ctx)]
+       (render/group
+        (render/doc-cat
+         (render/text "[")
+         (render/nest 1 (render/doc-cat (intersperse render/line pair-docs) close-cmt))
+         (render/text "]")))))))
 
 (defn- emit-meta-prefix-doc
   "Compute metadata prefix as a Doc node: ^:key, ^Type, or ^{map}.
@@ -282,12 +289,19 @@
 
 (defn- bindings-slot-renderer
   "Render a :bindings slot value as a columnar pair-per-line binding vector.
-  Polymorphic: accepts a plain vector of forms or a CljVector AST node."
+  Polymorphic: accepts a plain vector of forms or a CljVector AST node.
+
+  A slot renderer is reached from `slot->doc`, which calls it directly
+  instead of going through `to-doc-inner`. So the CljVector's own leading
+  comments and its :close-trivia have to be re-attached here — otherwise
+  `meme format` writes the binding vector back to disk without them (F22)."
   [value ctx]
-  (let [children (if (instance? CljVector value)
-                   (:children value)
-                   value)]
-    (binding-vector-doc children ctx)))
+  (if (instance? CljVector value)
+    (let [doc (binding-vector-doc (:children value) ctx (close-comment-doc value))]
+      (if-let [lead (ast-comments value)]
+        (render/doc-cat (comment-doc lead) doc)
+        doc))
+    (binding-vector-doc value ctx)))
 
 (defn- clause-slot-renderer
   "Render a :clause slot value (a [test value] pair) as `test value`
@@ -403,43 +417,55 @@
 
    `close-cmt` (or nil) is a Doc carrying comments that sat before the
    list's closing paren (from the AST node's :close-trivia); it is threaded
-   to whichever geometry builder emits the close paren."
+   to whichever geometry builder emits the close paren.
+
+   The head's *leading* comments are hoisted out of the geometry group and
+   the head itself is built comment-free via `to-doc-form`. `comment-doc`
+   terminates each comment with a hardline, so a head comment left inside
+   the group made the group unconditionally break and exploded a call that
+   fits (F19) — the same class as the B9 columnar-width fix, which measured
+   key widths on the comment-free key."
   ([head args ctx] (call-doc head args ctx nil))
   ([head args ctx close-cmt]
-   (let [mode     (:mode ctx)
-         head-doc (to-doc-inner head ctx)
-         clj?     (= mode :clj)]
-     (if-let [slots (form-shape/decompose (:form-shape ctx) head args)]
-       ;; Slot-aware rendering
-       (let [style        (ctx-style ctx)
-             head-set     (:head-line-slots style #{})
-             {head-slots  true
-              body-slots  false} (group-by #(contains? head-set (first %)) slots)
-             head-docs    (mapv #(slot->doc % ctx) head-slots)
-             body-docs    (mapv #(slot->doc % ctx) body-slots)]
-         (cond
-           ;; Both head and body non-empty — split layout applies.
-           (and (seq head-docs) (seq body-docs))
-           (if clj?
-             (head-body-split-doc-clj head-doc head-docs body-docs close-cmt)
-             (let [force-set    (:force-open-space-for style #{})
-                   force-space? (boolean (some #(contains? force-set (first %)) head-slots))
-                   after-paren  (if force-space?
-                                  doc-space
-                                  (render/->DocIfBreak doc-space nil))]
-               (head-body-split-doc head-doc head-docs body-docs after-paren close-cmt)))
+   (let [mode      (:mode ctx)
+         head-cmts (ast-comments head)
+         head-doc  (to-doc-form head ctx)
+         clj?      (= mode :clj)
+         body-doc
+         (if-let [slots (form-shape/decompose (:form-shape ctx) head args)]
+           ;; Slot-aware rendering
+           (let [style        (ctx-style ctx)
+                 head-set     (:head-line-slots style #{})
+                 {head-slots  true
+                  body-slots  false} (group-by #(contains? head-set (first %)) slots)
+                 head-docs    (mapv #(slot->doc % ctx) head-slots)
+                 body-docs    (mapv #(slot->doc % ctx) body-slots)]
+             (cond
+               ;; Both head and body non-empty — split layout applies.
+               (and (seq head-docs) (seq body-docs))
+               (if clj?
+                 (head-body-split-doc-clj head-doc head-docs body-docs close-cmt)
+                 (let [force-set    (:force-open-space-for style #{})
+                       force-space? (boolean (some #(contains? force-set (first %)) head-slots))
+                       after-paren  (if force-space?
+                                      doc-space
+                                      (render/->DocIfBreak doc-space nil))]
+                   (head-body-split-doc head-doc head-docs body-docs after-paren close-cmt)))
 
-           ;; Only one side has entries — single body sequence.
-           ;; Preserves prior flat shape for forms like `defn(foo)`.
-           :else
-           (if clj?
-             (body-sequence-doc-clj head-doc (into head-docs body-docs) close-cmt)
-             (body-sequence-doc head-doc (into head-docs body-docs) close-cmt))))
-       ;; No form-shape registered — plain call, all args in body.
-       (let [arg-docs (mapv #(to-doc-inner % ctx) args)]
-         (if clj?
-           (body-sequence-doc-clj head-doc arg-docs close-cmt)
-           (body-sequence-doc head-doc arg-docs close-cmt)))))))
+               ;; Only one side has entries — single body sequence.
+               ;; Preserves prior flat shape for forms like `defn(foo)`.
+               :else
+               (if clj?
+                 (body-sequence-doc-clj head-doc (into head-docs body-docs) close-cmt)
+                 (body-sequence-doc head-doc (into head-docs body-docs) close-cmt))))
+           ;; No form-shape registered — plain call, all args in body.
+           (let [arg-docs (mapv #(to-doc-inner % ctx) args)]
+             (if clj?
+               (body-sequence-doc-clj head-doc arg-docs close-cmt)
+               (body-sequence-doc head-doc arg-docs close-cmt))))]
+     (if head-cmts
+       (render/doc-cat (comment-doc head-cmts) body-doc)
+       body-doc))))
 
 (defn- collection-doc
   "Build Doc for a delimited collection: [elems], #{elems}, #(body).
@@ -492,11 +518,12 @@
          (render/nest (count open) (render/doc-cat (intersperse render/line pair-docs) close-cmt))
          (render/text close)))))))
 
-(defn- effective-ast-children
-  "Filter CljDiscard nodes from a children vec — discard nodes are notation,
-  not data, and don't appear as positional children of their parent."
-  [children]
-  (filterv #(not (instance? CljDiscard %)) children))
+(defn- discard?
+  "True for a CljDiscard AST node. Discards are *notation*: they carry source
+  text that must survive printing, but they contribute no positional child to
+  the form their parent lowers to."
+  [x]
+  (instance? CljDiscard x))
 
 (defn- to-doc-ast-node
   "Build a Doc for a Clj* AST record. Returns nil for non-AST input so the
@@ -552,12 +579,21 @@
       (let [inner (:form node)
             list-quote? (and (= :m2clj (:mode ctx))
                              (instance? CljList inner)
-                             (seq (effective-ast-children (:children inner))))]
+                             (seq (:children inner)))]
         (if list-quote?
           ;; Bare-paren rendering bypasses the inner CljList node, so its
           ;; :close-trivia (where the `:bare-list` build attached the close
           ;; `)` comments) must be threaded in explicitly.
-          (collection-doc "(" ")" (effective-ast-children (:children inner)) ctx true
+          ;;
+          ;; The children go through RAW, discards included. A bare paren is
+          ;; already quoted in m2clj, so `(#_a #_b)` re-reads to `(quote ())`
+          ;; — the same form, with the discard text kept. This is the m2clj
+          ;; half of the discrimination: a node that is ALREADY a bare-paren
+          ;; quote keeps its discards, while a plain CljList whose children
+          ;; are all discards must still collapse to `()` below, because
+          ;; re-spelling THAT as a bare paren would turn `()` into
+          ;; `(quote ())`.
+          (collection-doc "(" ")" (:children inner) ctx true
                           (close-comment-doc inner))
           (render/doc-cat doc-quote (to-doc-inner inner ctx))))
 
@@ -607,15 +643,17 @@
             (to-doc-form fn-form ctx))
           ;; :clj mode + list body: unwrap to #(body...) to avoid double parens.
           (and (= mode :clj) (instance? CljList body))
-          (collection-doc "#(" ")" (effective-ast-children (:children body)) ctx false cc)
+          (collection-doc "#(" ")" (:children body) ctx false cc)
           ;; :m2clj mode: keep #(body) wrapping intact.
           :else
           (collection-doc "#(" ")" [body] ctx false cc)))
 
       (instance? CljDiscard node)
-      ;; #_ form — emit `#_` prefix + recurse. (Top-level discards filtered
-      ;; by the parent collection / formatter; this branch handles cases
-      ;; where a discard was deliberately preserved in the tree.)
+      ;; #_ form — emit `#_` prefix + recurse. Every discard the AST carries
+      ;; reaches this branch: parents pass their raw `:children` through, so
+      ;; the text the reader preserved is the text the printer writes back.
+      ;; The one exception is the headless-list collapse in the CljList
+      ;; branch, which is a notation limit of the M-expression surface.
       (render/doc-cat (render/text "#_") (to-doc-inner (:form node) ctx))
 
       ;; --- Compound nodes --------------------------------------------------
@@ -676,8 +714,11 @@
       ;; --- Collections -----------------------------------------------------
 
       (instance? CljList node)
-      (let [children (effective-ast-children (:children node))
+      (let [children (:children node)
             cc       (close-comment-doc node)
+            ;; Counted on the RAW children, so `(quote #_a x)` is not a
+            ;; two-element quote call and falls through to the plain-call
+            ;; branch below, which preserves the discard text.
             quote-call? (and (= :m2clj mode)
                              (= 2 (count children))
                              (let [h (first children)]
@@ -691,6 +732,17 @@
             (render/group (render/doc-cat doc-open-paren (render/nest 1 cc) doc-close-paren))
             (render/text "()"))
 
+          ;; Every child is a discard, so the list has no head. m2clj cannot
+          ;; spell this: `#_a()` re-reads as a discard OF THE CALL, and
+          ;; re-spelling it as the bare paren `(#_a)` would lower to
+          ;; `(quote ())` rather than `()`. Collapse to `()` — the FORM is
+          ;; preserved, the discard TEXT is dropped. Recorded decision, see
+          ;; `headless-discard-list-keeps-its-form`.
+          (every? discard? children)
+          (if cc
+            (render/group (render/doc-cat doc-open-paren (render/nest 1 cc) doc-close-paren))
+            (render/text "()"))
+
           ;; (quote x) call form in :m2clj mode — canonicalise to bare-paren
           ;; (when x is a non-empty list) or tick (otherwise). Mirrors the
           ;; plain-form path so clj source's explicit (quote ...) renders
@@ -699,18 +751,26 @@
           quote-call?
           (let [arg (second children)]
             (if (and (instance? CljList arg)
-                     (seq (effective-ast-children (:children arg))))
-              (collection-doc "(" ")" (effective-ast-children (:children arg)) ctx true cc)
+                     (seq (:children arg)))
+              ;; Raw children: the bare paren supplies the quote, so
+              ;; `(quote (#_a #_b))` renders `(#_a #_b)` and re-reads to
+              ;; `(quote ())` — the text kept, the form unchanged.
+              (collection-doc "(" ")" (:children arg) ctx true cc)
               (render/doc-cat doc-quote (to-doc-inner arg ctx))))
 
-          ;; Treat as a call: head = first child, args = rest.
+          ;; Treat as a call. The head is the first NON-discard child; every
+          ;; discard that preceded it is re-seated as a leading argument, in
+          ;; order, so its text survives without ever landing in head
+          ;; position — a discard emitted as the head would swallow the call.
           :else
-          (let [head (first children)
-                args (vec (rest children))]
+          (let [lead   (vec (take-while discard? children))
+                remain (vec (drop-while discard? children))
+                head   (first remain)
+                args   (into lead (rest remain))]
             (call-doc head args ctx cc))))
 
       (instance? CljVector node)
-      (collection-doc "[" "]" (effective-ast-children (:children node)) ctx true
+      (collection-doc "[" "]" (:children node) ctx true
                       (close-comment-doc node))
 
       (instance? CljMap node)
@@ -719,7 +779,7 @@
       (instance? CljSet node)
       ;; CljSet `:children` is already source-ordered — no :insertion-order
       ;; metadata lookup needed.
-      (collection-doc "#{" "}" (effective-ast-children (:children node)) ctx true
+      (collection-doc "#{" "}" (:children node) ctx true
                       (close-comment-doc node))
 
       :else nil)))

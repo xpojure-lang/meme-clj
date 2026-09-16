@@ -638,37 +638,48 @@
       (is (not (str/includes? (txt f) "\r")) "every CR is gone"))))
 
 ;; ---------------------------------------------------------------------------
-;; H. What `format` deletes from a file that does have forms
+;; H. What `format` keeps in a file that does have forms
 ;; ---------------------------------------------------------------------------
 
-(deftest format-deletes-discards-from-the-file
-  ;; CHARACTERIZATION — F1, critical, on disk. RC3a (commits C1.4, C1.5)
-  ;; closes it. Note what survives: comments in the same position are kept,
-  ;; so this is not "the formatter drops trivia", it is specifically `#_`.
+(deftest format-keeps-discards-in-the-file
+  ;; F1 CLOSED — RC3a, commits C1.4 and C1.5. This deftest asserted the
+  ;; deletion until the printers stopped filtering `CljDiscard` out; it is
+  ;; flipped here rather than removed, so the diff shows the behaviour
+  ;; change on disk, which is what the tier is for.
   (with-dir [d]
     (let [f (put! d "a.m1clj" "defn(f [x]\n  #_dead-code\n  inc(x))\n")
           {:keys [exit]} (bb-meme "format" f)]
       (is (= 0 exit))
-      (is (= "defn( f [x] inc(x))\n" (txt f)))
-      (is (not (str/includes? (txt f) "#_dead-code"))
-          "F1: the commented-out form is gone from the user's file")))
-  (testing "a top-level discard goes too, once the file has a real form"
+      (is (= "defn( f [x] #_dead-code inc(x))\n" (txt f)))
+      (is (str/includes? (txt f) "#_dead-code")
+          "F1: the commented-out form survives in the user's file")))
+  (testing "a top-level discard survives too — that is the api bridge, step (B)"
     (with-dir [d]
       (let [f (put! d "a.m1clj" "#_a\nprintln(1)\n")]
         (is (= 0 (:exit (bb-meme "format" f))))
-        (is (= "println(1)\n" (txt f))))))
-  (testing "a comment in the same position survives — the loss is specific to #_"
+        (is (= "#_a\n\nprintln(1)\n" (txt f))
+            "a top-level discard now gets a blank line after it"))))
+  (testing "a comment in the same position still survives"
     (with-dir [d]
       (let [f (put! d "a.m1clj" "; a\nprintln(1)\n")]
         (is (= 0 (:exit (bb-meme "format" f))))
-        (is (str/includes? (txt f) "; a"))))))
+        (is (str/includes? (txt f) "; a")))))
+  (testing "a discard-only file is a fixed point, not an empty file"
+    ;; It used to reach `format-*`'s no-forms branch because the printer
+    ;; filtered the discard out and left no children. It is now printed.
+    (with-dir [d]
+      (let [f (put! d "a.m1clj" "#_a\n")]
+        (is (= 0 (:exit (bb-meme "format" f))))
+        (is (= "#_a\n" (txt f)))
+        (is (= 0 (:exit (bb-meme "format" f "--check"))) "and --check agrees")))))
 
-(deftest format-deletes-trailing-comments-from-binding-vectors
-  ;; CHARACTERIZATION — F22, critical, on disk. Promoted from the review's
-  ;; refuted list: the original refutation tested a LEADING comment, which
-  ;; does survive. A comment trailing the last binding pair, and a comment
-  ;; before the closing bracket, are both deleted. RC3a step (D), commit
-  ;; C1.5.
+(deftest format-keeps-trailing-comments-in-binding-vectors
+  ;; F22 CLOSED — RC3a step (D), commit C1.5. The comment on the LAST
+  ;; binding pair used to be deleted from disk while the one above it
+  ;; survived; the original refutation of this finding tested a LEADING
+  ;; comment, which always survived, which is why it looked refuted.
+  ;; A slot renderer is reached directly from `slot->doc`, so the binding
+  ;; vector's own leading and close trivia have to be re-attached there.
   (with-dir [d]
     (let [f (put! d "a.m1clj"
                   (str "let([a 1 ;; trailing a\n"
@@ -678,9 +689,16 @@
           {:keys [exit]} (bb-meme "format" f)
           after (txt f)]
       (is (= 0 exit))
-      (is (str/includes? after ";; trailing a") "the first one survives, relocated")
-      (is (not (str/includes? after ";; trailing b"))
-          "F22: the comment on the LAST binding pair is deleted from the file"))))
+      (is (str/includes? after ";; trailing a"))
+      (is (str/includes? after ";; trailing b")
+          "F22: the comment on the LAST binding pair survives")
+      (is (= 0 (:exit (bb-meme "format" f "--check")))
+          "and the result is a fixed point")))
+  (testing "a comment before the closing bracket survives too"
+    (with-dir [d]
+      (let [f (put! d "a.m1clj" "let([a 1\n     ;; before close\n     ]\n  a)\n")]
+        (is (= 0 (:exit (bb-meme "format" f))))
+        (is (str/includes? (txt f) ";; before close"))))))
 
 (deftest format-with-forms-is-idempotent
   ;; The invariant the tests above are the exceptions to. Whatever `format`

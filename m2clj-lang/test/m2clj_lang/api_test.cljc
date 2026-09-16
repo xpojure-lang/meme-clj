@@ -104,8 +104,15 @@
     ;; a parse error there) and one form here.
     (is (= "(1 2 3)" (api/format-m2clj "#!/usr/bin/env bb\n(1 2 3)\n" nil))))
   (testing "a form-less file with no preamble is returned unchanged"
-    (doseq [src ["" "\n   \n" "; one\n; two\n" "#_a\n"]]
+    (doseq [src ["" "\n   \n" "; one\n; two\n"]]
       (is (= src (api/format-m2clj src nil)) (pr-str src))))
+  (testing "a discard-only file is NOT form-less — RC3a made it printable"
+    ;; Before RC3a the printer filtered CljDiscard out, the child list came
+    ;; back empty, and this took the no-forms branch. Now the discard is a
+    ;; real child and gets printed, so the trailing newline is the caller's
+    ;; to add — which is exactly what `render-output` does.
+    (is (= "#_a" (api/format-m2clj "#_a\n" nil))))
+
   (testing "idempotent — feeding the output back in is a no-op"
     (doseq [src ["#!/usr/bin/env bb\n" "; one\n" "#_a\n" ""]]
       (let [once (api/format-m2clj src nil)]

@@ -186,8 +186,7 @@
   threaded as `:trailing-ws` metadata on the vec — matching the shape
   the formatter's join-with-trailing-comments expects."
   [root]
-  (let [children (filterv #(not (instance? meme.tools.clj.ast.nodes.CljDiscard %))
-                          (:children root))
+  (let [children (vec (:children root))
         trailing (seq (:trailing-trivia root))]
     (if trailing
       (with-meta children

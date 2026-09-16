@@ -220,17 +220,24 @@
           pairs key-docs key-widths)))
 
 (defn- binding-vector-doc
-  "Format a binding vector with columnar pair-per-line layout."
-  [children ctx]
-  (if (empty? children)
-    (render/text "[]")
-    (let [pairs (partition-all 2 children)
-          pair-docs (columnar-pairs-doc (vec pairs) ctx)]
-      (render/group
-       (render/doc-cat
-        (render/text "[")
-        (render/nest 1 (render/doc-cat (intersperse render/line pair-docs)))
-        (render/text "]"))))))
+  "Format a binding vector with columnar pair-per-line layout.
+
+   `close-cmt` (or nil) is a Doc carrying comments that sat between the last
+   binding and the closing `]` — the CljVector's :close-trivia. `call-doc`
+   threads close-trivia through *lists*; a bracket collection reached through
+   a slot renderer needs the same thread or the comment is deleted from disk
+   (F22)."
+  ([children ctx] (binding-vector-doc children ctx nil))
+  ([children ctx close-cmt]
+   (if (and (empty? children) (nil? close-cmt))
+     (render/text "[]")
+     (let [pairs (partition-all 2 children)
+           pair-docs (columnar-pairs-doc (vec pairs) ctx)]
+       (render/group
+        (render/doc-cat
+         (render/text "[")
+         (render/nest 1 (render/doc-cat (intersperse render/line pair-docs) close-cmt))
+         (render/text "]")))))))
 
 (defn- emit-meta-prefix-doc
   "Compute metadata prefix as a Doc node: ^:key, ^Type, or ^{map}.
@@ -263,12 +270,19 @@
 
 (defn- bindings-slot-renderer
   "Render a :bindings slot value as a columnar pair-per-line binding vector.
-   Polymorphic: accepts a plain vector of forms or a CljVector AST node."
+   Polymorphic: accepts a plain vector of forms or a CljVector AST node.
+
+   A slot renderer is reached from `slot->doc`, which calls it directly
+   instead of going through `to-doc-inner`. So the CljVector's own leading
+   comments and its :close-trivia have to be re-attached here — otherwise
+   `meme format` writes the binding vector back to disk without them (F22)."
   [value ctx]
-  (let [children (if (instance? CljVector value)
-                   (:children value)
-                   value)]
-    (binding-vector-doc children ctx)))
+  (if (instance? CljVector value)
+    (let [doc (binding-vector-doc (:children value) ctx (close-comment-doc value))]
+      (if-let [lead (ast-comments value)]
+        (render/doc-cat (comment-doc lead) doc)
+        doc))
+    (binding-vector-doc value ctx)))
 
 (defn- clause-slot-renderer
   "Render a :clause slot value (a [test value] pair) as `test value`
@@ -413,12 +427,6 @@
          (render/nest (count open) (render/doc-cat (intersperse render/line pair-docs) close-cmt))
          (render/text close)))))))
 
-(defn- effective-ast-children
-  "Filter CljDiscard nodes from a children vec — discard nodes are notation,
-   not data, and don't appear as positional children of their parent."
-  [children]
-  (filterv #(not (instance? CljDiscard %)) children))
-
 (defn- to-doc-ast-node
   "Build a Doc for a Clj* AST record. Returns nil for non-AST input so the
    caller can fall through to the form-with-metadata branch."
@@ -495,7 +503,7 @@
     (let [body (:body node)]
       (if (instance? CljList body)
         ;; List body: unwrap to #(body...) to avoid double parens.
-        (collection-doc "#(" ")" (effective-ast-children (:children body)) ctx false
+        (collection-doc "#(" ")" (:children body) ctx false
                         (close-comment-doc node))
         ;; Non-list body: #(42) means (fn [] (42)) in Clojure,
         ;; which calls 42 — different semantics. Fall through to (fn ...).
@@ -570,7 +578,13 @@
     ;; --- Collections -----------------------------------------------------
 
     (instance? CljList node)
-    (let [children (effective-ast-children (:children node))
+    ;; Raw children, discards included — and no head re-seating and no
+    ;; headless collapse, deliberately. clj-lang has real parens: a discard
+    ;; sits inside them exactly where it was written, `(#_a f x)` stays
+    ;; `(#_a f x)`, and `(#_a)` stays `(#_a)`. The M-expression guests need
+    ;; both concessions because their head lives OUTSIDE the parens; copying
+    ;; either one here would lose text for no reason.
+    (let [children (:children node)
           cc       (close-comment-doc node)]
       (cond
         (empty? children)
@@ -585,14 +599,14 @@
           (call-doc head args ctx cc))))
 
     (instance? CljVector node)
-    (collection-doc "[" "]" (effective-ast-children (:children node)) ctx true
+    (collection-doc "[" "]" (:children node) ctx true
                     (close-comment-doc node))
 
     (instance? CljMap node)
     (pairs-doc "{" "}" (mapv vec (:pairs node)) ctx (close-comment-doc node))
 
     (instance? CljSet node)
-    (collection-doc "#{" "}" (effective-ast-children (:children node)) ctx true
+    (collection-doc "#{" "}" (:children node) ctx true
                     (close-comment-doc node))
 
     :else nil))

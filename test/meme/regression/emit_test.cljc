@@ -910,7 +910,7 @@
 
 (deftest format-is-idempotent-on-form-less-source
   (testing "no-forms source is a fixed point of format-m1clj"
-    (doseq [src ["" "\n" "   \n\t\n" "; just a comment\n" ";; two\n;; lines\n" "#_a\n"]]
+    (doseq [src ["" "\n" "   \n\t\n" "; just a comment\n" ";; two\n;; lines\n"]]
       (is (= src (lang/format-m1clj src nil))
           (str "format changed form-less source " (pr-str src)))))
   (testing "a preamble is never re-emitted, so a caller can prepend it once"
@@ -946,3 +946,49 @@
         (let [once (round src)]
           (is (= once (round once))
               (str "second pass changed the bytes for " (pr-str src))))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (F1, RC3a): a `#_` discard is source text the printer must write
+;; back, but it is NOT a positional child of the form its parent lowers to.
+;; Those two facts pull in opposite directions in head position, and the
+;; resolution is a DECISION. It is pinned here, with the rejected alternative
+;; recorded, so it is not re-litigated by whoever reads the printer next.
+;; ---------------------------------------------------------------------------
+
+(deftest headless-discard-list-collapses-to-empty-list
+  ;; A CljList whose every child is a CljDiscard has no head. An M-expression
+  ;; surface cannot put content inside a headless paren, so the discard SOURCE
+  ;; TEXT is dropped while the FORM is preserved.
+  ;;
+  ;; The rejected alternative was to emit the discards and let the empty parens
+  ;; follow — `#_a #_b()`. It was rejected because the separating space would
+  ;; then be load-bearing: `#_a #_b ()` reads as two discards and an empty list,
+  ;; but `#_a #_b()` reads as a discard of a discard of a call, which destroys
+  ;; the form. Paying that for a shape that occurs 0 times in the 252 vendored
+  ;; real-world Clojure files is a bad trade. clj-lang does NOT collapse; it has
+  ;; real parens and gets the text back for free.
+  (testing "headless all-discard list collapses, form preserved"
+    (is (= "()" (lang/clj->m1clj "(#_a #_b)")))
+    (is (= "()" (lang/clj->m1clj "(#_a)")))
+    (is (= [()] (lang/m1clj->forms (lang/clj->m1clj "(#_a #_b)")))))
+  (testing "a discard is NEVER emitted in head position — it would swallow the call"
+    (is (= "f(#_a x)" (lang/clj->m1clj "(#_a f x)")))
+    (is (= [(list 'f 'x)] (lang/m1clj->forms (lang/clj->m1clj "(#_a f x)"))))
+    (is (not (str/starts-with? (lang/clj->m1clj "(#_a f x)") "#_"))))
+  (testing "EVERY leading discard is re-seated, in order — not just the first"
+    ;; The load-bearing half of the fix. Keeping only the first discard still
+    ;; satisfies every single-discard assertion above and still re-reads to the
+    ;; right form, so nothing else in the suite would notice.
+    (is (= "f(#_a #_b x)" (lang/clj->m1clj "(#_a #_b f x)")))
+    (is (= "f(#_a #_b #_c x)" (lang/clj->m1clj "(#_a #_b f #_c x)")))
+    (is (= [(list 'f 'x)] (lang/m1clj->forms (lang/clj->m1clj "(#_a #_b f #_c x)")))))
+  (testing "a head that IS a headless list still works"
+    (is (= [(list () 'x)] (lang/m1clj->forms (lang/clj->m1clj "((#_a #_b) x)")))))
+  (testing "the collapse must not corrupt an enclosing map"
+    (is (= [{:k ()}] (lang/m1clj->forms (lang/clj->m1clj "{:k (#_a #_b)}")))))
+  (testing "a call WITH a head keeps every discard argument"
+    (is (= "f(#_a #_b)" (lang/format-m1clj "f(#_a #_b)" nil)))
+    (is (= [(list 'f)] (lang/m1clj->forms "f(#_a #_b)"))))
+  (testing "F1 proper: a discard among real arguments survives formatting"
+    (is (str/includes? (lang/format-m1clj "defn(f [x]\n  #_dead-code\n  inc(x))" nil)
+                       "#_dead-code"))))

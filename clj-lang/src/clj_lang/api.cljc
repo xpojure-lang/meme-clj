@@ -8,13 +8,10 @@
    toolkit-level infrastructure (`meme.tools.clj.*`)."
   (:require [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.stages :as stages]
-            [meme.tools.clj.ast.nodes :as nodes
-             #?@(:cljs [:refer [CljDiscard]])]
             [clj-lang.formatter.flat :as fmt-flat]
             [clj-lang.formatter.canon :as fmt-canon]
             [clj-lang.form-shape :as form-shape]
-            #?(:clj [meme.registry :as registry]))
-  #?(:clj (:import [meme.tools.clj.ast.nodes CljDiscard])))
+            #?(:clj [meme.registry :as registry])))
 
 ;; ---------------------------------------------------------------------------
 ;; Bridge helpers — extract CljRoot's children for the formatter.
@@ -24,8 +21,7 @@
   "Extract CljRoot's children as a vec, threading :trailing-trivia as
    `:trailing-ws` metadata. Matches the shape the formatter expects."
   [root]
-  (let [children (filterv #(not (instance? CljDiscard %))
-                          (:children root))
+  (let [children (vec (:children root))
         trailing (seq (:trailing-trivia root))]
     (if trailing
       (with-meta children

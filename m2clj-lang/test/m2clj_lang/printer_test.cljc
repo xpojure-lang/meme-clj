@@ -9,6 +9,7 @@
    In :clj mode, all CljQuote variants render as `'<inner>` (Clojure has
    no bare-paren-as-list notation)."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.string :as str]
             [meme.tools.parser :as parser]
             [meme.tools.clj.ast.build :as ast-build]
             [meme.tools.clj.ast.lower :as ast-lower]
@@ -259,3 +260,81 @@
     (let [out (m2/format-m2clj "(x y\n ;; tail\n)" nil)]
       (is (re-find #"(?s);; tail.*\)" out) "comment precedes the close paren")
       (is (= (m2/m2clj->forms "(x y\n ;; tail\n)") (m2/m2clj->forms out))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3a / F1): discards survive the printer — and the m2clj-only
+;; discrimination that makes it safe.
+;;
+;; m2clj has TWO paren spellings, and a discard means something different in
+;; each. A node that is ALREADY a bare-paren quote (`CljQuote{:notation :bare}`,
+;; or a `(quote <list>)` arriving from Clojure source) keeps its discards
+;; verbatim: the paren supplies the quote, so `(#_a #_b)` re-reads to
+;; `(quote ())` — the same form, with the text kept.
+;;
+;; A plain `CljList` whose children are ALL discards must NOT be re-spelled as
+;; a bare paren. `(#_a)` as a bare paren lowers to `(quote ())`, but the node
+;; is the empty list `()`. Re-spelling it there silently changes the form.
+;; That is why the headless case collapses to the literal text "()" instead.
+;; ---------------------------------------------------------------------------
+
+(deftest headless-discard-list-keeps-its-form
+  (testing "a headless all-discard CljList collapses to `()`, NOT to a bare paren"
+    (is (= "()" (m2/clj->m2clj "(#_a)")))
+    (is (= "()" (m2/clj->m2clj "(#_a #_b)")))
+    (testing "and the form is the EMPTY LIST, not (quote ())"
+      (is (= [()] (m2/m2clj->forms (m2/clj->m2clj "(#_a #_b)"))))
+      (is (= (m2/clj->forms "(#_a #_b)")
+             (m2/m2clj->forms (m2/clj->m2clj "(#_a #_b)"))))))
+  (testing "a node that IS already a bare-paren quote keeps its discards"
+    ;; m2clj source: `(#_a #_b)` is a bare paren, so it is CljQuote{:bare}.
+    (let [out (m2/format-m2clj "(#_a #_b)" nil)]
+      (is (= "(#_a #_b)" out) "the discard text survives on the bare-paren path")
+      (is (= (m2/m2clj->forms "(#_a #_b)") (m2/m2clj->forms out)))
+      (is (= [(list 'quote ())] (m2/m2clj->forms out)))))
+  (testing "an explicit (quote <all-discard-list>) from Clojure source"
+    (let [out (m2/clj->m2clj "(quote (#_a #_b))")]
+      (is (= "(#_a #_b)" out))
+      (is (= (m2/clj->forms "(quote (#_a #_b))") (m2/m2clj->forms out)))))
+  (testing "a discard is never emitted as a call head"
+    (is (= "f(#_a x)" (m2/clj->m2clj "(#_a f x)")))
+    (is (= "f(#_a #_b #_c x)" (m2/clj->m2clj "(#_a #_b f #_c x)")))
+    (is (= [(list 'f 'x)] (m2/m2clj->forms (m2/clj->m2clj "(#_a #_b f #_c x)")))))
+  (testing "`(quote x)` with a discard is not mistaken for a two-element quote call"
+    ;; quote-call? counts RAW children, so the discard keeps it off that path
+    ;; and the plain-call branch preserves the text.
+    (let [out (m2/clj->m2clj "(quote #_a x)")]
+      (is (str/includes? out "#_a"))
+      (is (= (m2/clj->forms "(quote #_a x)") (m2/m2clj->forms out)))))
+  (testing "step (B): a lone top-level discard is no longer erased"
+    (is (= "#_a" (m2/clj->m2clj "#_a")))
+    (is (= "#_a" (m2/format-m2clj "#_a" nil)))))
+
+;; Scar tissue (RC3a / F19): a leading comment on a call HEAD forced the whole
+;; call to break. m2clj inherits m1clj's geometry, so it inherited the bug.
+(deftest leading-comment-does-not-explode-a-call-that-fits
+  (testing "the commented call stays on one line, like the bare one"
+    (is (= ";; a note\nf(1 2)" (m2/format-m2clj ";; a note\nf(1 2)\n" nil)))
+    (is (= "f(1 2)" (m2/format-m2clj "f(1 2)\n" nil))))
+  (testing "the comment is still emitted and the form is unchanged"
+    (let [out (m2/format-m2clj ";; a note\nf(1 2)\n" nil)]
+      (is (str/includes? out ";; a note"))
+      (is (= (m2/m2clj->forms "f(1 2)") (m2/m2clj->forms out))))))
+
+;; Scar tissue (RC3a / F22): the `:bindings` slot renderer is reached from
+;; `slot->doc` without passing through `to-doc-inner`, so the binding vector's
+;; leading trivia and :close-trivia were dropped and deleted from disk.
+(deftest binding-vector-keeps-close-and-leading-comments
+  (testing "a comment trailing the last binding pair, and one before `]`"
+    (doseq [src ["let([a 1 ;; ta\n     b 2 ;; tb\n    ]\n  a)"
+                 "let([a 1\n     ;; before close\n    ] a)"
+                 "let(;; about the bindings\n  [a 1] a)"]]
+      (let [out (m2/format-m2clj src nil)]
+        (is (re-find #";; (ta|tb|before close|about the bindings)" out)
+            (str "comment dropped for: " src))
+        (is (= (m2/m2clj->forms src) (m2/m2clj->forms out))
+            (str "forms changed for: " src)))))
+  (testing "both comments survive, not just the relocated first one"
+    (let [out (m2/format-m2clj "let([a 1 ;; ta\n     b 2 ;; tb\n    ]\n  a)" nil)]
+      (is (str/includes? out ";; ta"))
+      (is (str/includes? out ";; tb"))
+      (is (= out (m2/format-m2clj out nil)) "and it is idempotent"))))

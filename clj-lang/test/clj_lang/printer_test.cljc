@@ -199,3 +199,33 @@
         (is (re-find #";; (close note|tail)" out) (str "comment dropped for: " src))
         (is (= (clj-parser/clj->forms src) (clj-parser/clj->forms out))
             (str "forms changed for: " src "\n got: " out))))))
+
+;; ---------------------------------------------------------------------------
+;; Sovereign twin of the M-expression guests' `headless-discard-list-*` scar
+;; (F1, RC3a). The M-expression printers collapse a headless all-discard list
+;; to `()` because their surface has no way to spell content inside a headless
+;; paren. clj-lang has real parens and needs neither the collapse nor the head
+;; re-seating, so this asserts their ABSENCE — nobody should copy the
+;; concession into the guest that does not need it.
+;; ---------------------------------------------------------------------------
+
+(deftest discards-print-verbatim-with-no-collapse-and-no-re-seating
+  (testing "a headless all-discard list keeps its text"
+    (is (= "(#_a #_b)" (clj/format-clj "(#_a #_b)" {:style "flat"})))
+    (is (= "(#_a)" (clj/format-clj "(#_a)" {:style "flat"})))
+    (is (= [()] (clj-parser/clj->forms (clj/format-clj "(#_a #_b)" {:style "flat"})))
+        "and still lowers to the empty list"))
+  (testing "a discard before the head stays before the head — no re-seating"
+    (is (= "(#_a f x)" (clj/format-clj "(#_a f x)" {:style "flat"})))
+    (is (= "(#_a #_b f #_c x)" (clj/format-clj "(#_a #_b f #_c x)" {:style "flat"}))))
+  (testing "nested, and inside collections"
+    (is (= "((#_a #_b) x)" (clj/format-clj "((#_a #_b) x)" {:style "flat"})))
+    (is (= "{:k (#_a #_b)}" (clj/format-clj "{:k (#_a #_b)}" {:style "flat"})))
+    (is (= "[1 #_2 3]" (clj/format-clj "[1 #_2 3]" {:style "flat"})))
+    (is (= "#{1 #_2 3}" (clj/format-clj "#{1 #_2 3}" {:style "flat"}))))
+  (testing "every one of those re-reads to the form the native surface reads"
+    (doseq [src ["(#_a #_b)" "(#_a)" "(#_a f x)" "(#_a #_b f #_c x)"
+                 "((#_a #_b) x)" "{:k (#_a #_b)}" "[1 #_2 3]" "#{1 #_2 3}"]]
+      (is (= (clj-parser/clj->forms src)
+             (clj-parser/clj->forms (clj/format-clj src {:style "flat"})))
+          src))))
