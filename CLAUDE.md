@@ -264,6 +264,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/registry_test` | Lang registry: command maps, EDN loading, extension dispatch, user lang registration. JVM only. |
 | `meme/cli_test` | CLI unit tests: file type checking, extension swapping |
 | `e2e/cli_test` | End-to-end CLI integration tests. JVM only. |
+| `e2e/write_path_test` | End-to-end write path: run the real CLI, read the bytes back, compare bytes and forms. Characterization tier — rows asserting known-bad behavior are tagged by finding id. JVM only. |
 | `m1clj_lang/repl_test` | REPL infrastructure (`input-state`, `read-input`). JVM only. |
 | `m1clj_lang/run_test` | File runner: `run-string`, `run-file`, shebang handling, custom eval-fn |
 | `meme/loader_test` | Namespace loader: `load` interception, classpath `.m1clj` discovery, `install!`/`uninstall!` lifecycle. JVM/Babashka. |
