@@ -51,3 +51,35 @@
           out (clj-lang/to-clj src)]
       (is (string? out))
       (is (re-find #"defn" out)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F18): `format-clj`'s no-forms branch returns the
+;; preamble-STRIPPED body, not the raw argument.
+;;
+;; Every other branch parses `(strip-source-preamble source)` and so returns
+;; text with no BOM/shebang. The no-forms branch handed `source` straight
+;; back, which made the function's contract depend on whether the file
+;; happened to contain a form. `meme format` re-attaches the preamble, so on
+;; a shebang-only file it wrote shebang+shebang — and again on the next run.
+;;
+;; Sovereign: clj-lang's own copy. It matters here even though .clj files
+;; rarely carry a shebang, because `meme format` is one code path over every
+;; registered guest and the CLI must not have to special-case a lang.
+;; ---------------------------------------------------------------------------
+
+(deftest format-clj-no-forms-branch-drops-the-preamble
+  (testing "a shebang-only file formats to the empty body"
+    (is (= "" (clj-lang/format-clj "#!/usr/bin/env bb\n" nil))))
+  (testing "a BOM-only file too — this was never shebang-specific"
+    (is (= "" (clj-lang/format-clj "﻿" nil))))
+  (testing "a preamble followed by form-less trivia keeps the trivia only"
+    (is (= "; note\n" (clj-lang/format-clj "#!/usr/bin/env bb\n; note\n" nil))))
+  (testing "the no-forms contract matches the branch that DOES have forms"
+    (is (= "(println 1)" (clj-lang/format-clj "#!/usr/bin/env bb\n(println 1)\n" nil))))
+  (testing "a form-less file with no preamble is returned unchanged"
+    (doseq [src ["" "\n   \n" "; one\n; two\n" "#_a\n"]]
+      (is (= src (clj-lang/format-clj src nil)) (pr-str src))))
+  (testing "idempotent — feeding the output back in is a no-op"
+    (doseq [src ["#!/usr/bin/env bb\n" "; one\n" "#_a\n" ""]]
+      (let [once (clj-lang/format-clj src nil)]
+        (is (= once (clj-lang/format-clj once nil)) (pr-str src))))))

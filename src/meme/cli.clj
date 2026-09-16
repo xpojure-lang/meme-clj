@@ -57,6 +57,28 @@
 
 (defn- clj-file? [path] (boolean (re-find #"\.clj[cdsx]?$" path)))
 
+(defn- canonical
+  "Canonical filesystem path, for identity comparisons. Falls back to the
+   string itself when the path cannot be canonicalised (a broken symlink,
+   an unreadable parent) — a best-effort identity is still better than
+   treating two spellings of one file as two files."
+  [path]
+  (try (.getCanonicalPath (io/file path)) (catch Exception _ (str path))))
+
+(defn- distinct-by-canonical-path
+  "Expanded inputs with duplicates removed, first spelling wins. `meme
+   format src/ src/a.m1clj` and `meme to-clj a.m1clj a.m1clj` both expand
+   the same file twice; processing it twice is wasted work, and it would
+   make the collision pre-flight below report a file as colliding with
+   itself."
+  [paths]
+  (second
+    (reduce (fn [[seen acc] p]
+              (let [c (canonical p)]
+                (if (contains? seen c) [seen acc] [(conj seen c) (conj acc p)])))
+            [#{} []]
+            paths)))
+
 (defn- input-root
   "Canonical directory used to compute an input's relative output path.
    For a directory input, the directory itself; for a file input, its
@@ -103,48 +125,147 @@
 ;; Generic file processor
 ;; ---------------------------------------------------------------------------
 
+(defn- render-output
+  "The exact bytes one input file becomes — a pure function of the source.
+   No I/O and no writes, so `--check` and `--stdout` route through this and
+   never reach a writer.
+
+   `out-path` is where the result would be written (equal to `path` for an
+   in-place command like `format`). The leading BOM/#!-shebang preamble is
+   re-emitted only when the file keeps its identity — same path, therefore
+   same extension, so an executable .m1clj script keeps its shebang. A
+   converter changes the extension and the now-wrong preamble is
+   intentionally dropped. The decision is derived from the paths rather
+   than from which command is running, so there is one rule instead of a
+   per-command flag that has to be kept in sync.
+
+   The transform receives the preamble-STRIPPED body. Every guest's
+   `format-*` strips the preamble itself before parsing, and its no-forms
+   branch handed the argument straight back — preamble included — which
+   `(str preamble …)` then doubled on every run (F18). Passing the body
+   makes that arithmetic impossible whatever the transform returns, and it
+   is why this holds on `--stdout` too, where no path comparison could ever
+   have helped.
+
+   The trailing newline belongs to the formatted BODY, not to the
+   concatenation, and is added only when the body does not already end in
+   one. Appending unconditionally grew every form-less file by one byte per
+   run — its body is its own trailing-newline-terminated trivia — so
+   `--check` on such a file never converged. Deciding on the concatenation
+   instead would put a newline after a BOM-only file's BOM, editing a file
+   that has nothing to format."
+  [transform src path out-path]
+  (let [[preamble body] (stages/split-source-preamble src)
+        formatted (transform body)
+        formatted (if (or (= "" formatted) (str/ends-with? formatted "\n"))
+                    formatted
+                    (str formatted "\n"))]
+    (str (when (= path out-path) preamble) formatted)))
+
+(defn- check-output-collisions!
+  "Fail the whole batch before ANY write when two inputs map to one output
+   path. Written in sequence they silently destroy all but the last while
+   the command reports every one converted and exits 0 (F15). `paths` must
+   already be de-duplicated, so listing one file twice is not a collision."
+  [paths out-path-fn]
+  (let [groups (->> paths
+                    (group-by #(canonical (out-path-fn %)))
+                    (filter (fn [[_ ins]] (next ins)))
+                    (sort-by first))]
+    (when (seq groups)
+      (binding [*out* *err*]
+        (println "Error: several inputs map to the same output path:")
+        (doseq [[out ins] groups]
+          (println (str "  " out))
+          (doseq [in (sort ins)] (println (str "    <- " in)))))
+      (cli-exit! 1))))
+
+(defn- warn-skipped-guest-files!
+  "Name the files a directory walk dropped because they belong to a sibling
+   guest. One invocation resolves exactly one lang, so `pred` keeps only
+   that lang's extensions; without this a `meme format --check` gate over a
+   mixed tree reports success having checked half the files and never
+   mentions the rest. Files of no registered lang (README.md, deps.edn) are
+   not the user's mistake and stay quiet.
+
+   Only identity-preserving commands ask for this — see `:warn-skipped?`.
+   A converter's target lang is by definition a different lang, so warning
+   there would fire on the converter's own previous output."
+  [inputs pred]
+  (let [skipped (->> (expand-inputs inputs (constantly true))
+                     (remove pred)
+                     (filter #(some? (registry/resolve-by-extension %)))
+                     distinct
+                     sort)]
+    (when (seq skipped)
+      (binding [*out* *err*]
+        (println (str "Warning: skipped " (count skipped)
+                      " file(s) belonging to another lang"
+                      " (re-run with --lang, or one lang at a time):"))
+        (doseq [p skipped] (println (str "  " p)))))))
+
 (defn- process-files [{:keys [inputs pred transform output-fn stdout check verb
-                              preserve-preamble?]}]
-  ;; preserve-preamble? — re-emit the leading BOM/#!-shebang that the transform
-  ;; strips before parsing. Set only for `format` (same-extension, identity
-  ;; preserved), so executable .m1clj scripts keep their shebang. Converters
-  ;; (to-clj/transpile) change the extension and intentionally drop it.
-  (let [expanded (expand-inputs inputs pred)]
+                              warn-skipped?]}]
+  (let [expanded (distinct-by-canonical-path (expand-inputs inputs pred))]
+    (when warn-skipped? (warn-skipped-guest-files! inputs pred))
     (when (empty? expanded)
       (println "No matching files found.")
       (cli-exit! 1))
-    (let [process-one
+    (let [out-path-fn (if output-fn output-fn identity)
+          ;; Pre-flight before the loop opens a single writer. `--check` and
+          ;; `--stdout` write nothing, so a collision cannot destroy anything
+          ;; on those paths and is not an error there.
+          _ (when-not (or stdout check)
+              (check-output-collisions! expanded out-path-fn))
+          process-one
           (fn [path]
-            (let [src      (try (slurp path) (catch Exception _ nil))
-                  preamble (if (and preserve-preamble? (string? src))
-                             (first (stages/split-source-preamble src))
-                             "")]
+            (let [src (try (slurp path) (catch Exception _ nil))]
               (try
-                (cond
-                  (nil? src) (throw (ex-info (str "Cannot read file: " path) {}))
-                  stdout (do (println (str preamble (transform src))) :ok)
-                  check  (let [formatted (str preamble (transform src) "\n")]
-                           (if (= src formatted) :ok
-                               (do (println (str "would reformat: " path)) :fail)))
-                  :else  (let [out    (if output-fn (output-fn path) path)
-                               result (transform src)]
-                           (spit out (str preamble result "\n"))
-                           (println (if (= path out) (str verb " " path) (str path " → " out)))
-                           :ok))
+                (when (nil? src) (throw (ex-info (str "Cannot read file: " path) {})))
+                (let [out    (out-path-fn path)
+                      ;; One render, three consumers. --check never reaches
+                      ;; a writer because there is no writer on its branch.
+                      render (fn [] (render-output transform src path out))]
+                  (cond
+                    stdout (do (print (render)) (flush) :ok)
+                    ;; :dirty, not :fail — "needs reformatting" and "could
+                    ;; not be processed" are different outcomes and the
+                    ;; summary reports them separately. Both still exit 1.
+                    check  (if (= src (render))
+                             :ok
+                             (do (println (str "would reformat: " path)) :dirty))
+                    :else  (do (spit out (render))
+                               (println (if (= path out)
+                                          (str verb " " path)
+                                          (str path " → " out)))
+                               :ok)))
                 ;; Throwable so a StackOverflowError / AssertionError while
                 ;; processing a pathological file is formatted, not dumped.
                 (catch Throwable e
                   (binding [*out* *err*]
+                    ;; Name the file. A directory run used to emit anonymous
+                    ;; `Error:` blocks, so with several failures you could
+                    ;; not tell which file each one came from.
+                    (println (str "Error in " path ":"))
                     (println (errors/format-error e (error-source src))))
                   :fail))))
           results (doall (map process-one expanded))
           total   (count results)
-          failed  (count (filter #{:fail} results))]
+          failed  (count (filter #{:fail} results))
+          dirty   (count (filter #{:dirty} results))]
       (when-not stdout
         (println)
-        (println (str total " file(s), " (- total failed) " " verb
-                      (when (pos? failed) (str ", " failed " failed")))))
-      (when (pos? failed) (cli-exit! 1)))))
+        ;; `--check` wrote nothing, so reporting "N formatted" made the
+        ;; summary line useless for telling a check run from a write run.
+        (println (if check
+                   (str total " file(s) checked"
+                        (if (pos? dirty)
+                          (str ", " dirty " would be reformatted")
+                          ", all canonical")
+                        (when (pos? failed) (str ", " failed " failed")))
+                   (str total " file(s), " (- total failed) " " verb
+                        (when (pos? failed) (str ", " failed " failed"))))))
+      (when (pos? (+ failed dirty)) (cli-exit! 1)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Lang resolution
@@ -196,9 +317,19 @@
    this so a directory walk under one resolved lang doesn't pick up
    sibling-guest files. Commands whose source extension is fixed
    independent of lang (`to-m1clj`, `to-m2clj` — source is .clj) pass
-   `:pred` directly."
+   `:pred` directly.
+
+   `:validate!` (optional) is called with the resolved `[lang-name lang]`
+   after resolution and before any file is touched. It is the hook for
+   opts whose legality depends on which lang the inputs resolved to.
+
+   `:warn-skipped?` true names the sibling-guest files a directory walk
+   dropped. Only identity-preserving commands (`format`) set it: a
+   converter's target lang is a different lang by construction, so the
+   warning would fire on its own previous output."
   [{:keys [file files stdout check lang] :as opts}
-   {:keys [cmd pred pred-from-lang? output-fn verb usage lang-override]}]
+   {:keys [cmd pred pred-from-lang? output-fn verb usage lang-override validate!
+           warn-skipped?]}]
   (let [inputs (or files (when file [file]))]
     (when (empty? inputs) (println usage) (cli-exit! 1))
     (let [[lang-name l] (if lang-override
@@ -207,6 +338,7 @@
           lopts (lang-opts opts)
           actual-pred (if pred-from-lang? (lang-file-pred l) pred)]
       (registry/check-support l lang-name cmd)
+      (when validate! (validate! lang-name l))
       (process-files
         {:inputs    inputs
          :pred      actual-pred
@@ -215,10 +347,7 @@
          :stdout    stdout
          :check     check
          :verb      verb
-         ;; Only `format` keeps the file's identity (same extension), so only
-         ;; it re-emits the BOM/shebang. Converters change the extension and
-         ;; intentionally drop the now-wrong shebang.
-         :preserve-preamble? (= cmd :format)}))))
+         :warn-skipped? warn-skipped?}))))
 
 (defn run
   "Run an m1clj source file (or any registered guest). Requires :file in opts.
@@ -290,7 +419,7 @@
    is resolved from `--lang`, the (single) input file's extension, or
    the registry default; only files matching that lang's extensions are
    processed. Pass --width, --style, --stdout, --check as needed."
-  [{:keys [style] :as opts}]
+  [{:keys [style stdout] :as opts}]
   (when (and (some? style) (not (valid-styles style)))
     (binding [*out* *err*]
       (println (str "Error: unknown --style " (pr-str style)
@@ -298,6 +427,25 @@
     (cli-exit! 1))
   (file-command opts
     {:cmd :format, :pred-from-lang? true, :output-fn nil
+     ;; `format` keeps each file's identity, so a file it skipped is one it
+     ;; was asked about and did not answer for. A `--check` gate over a
+     ;; mixed tree otherwise reports success having checked half the files.
+     :warn-skipped? true
+     ;; `--style clj` renders Clojure S-expressions. `format` writes in
+     ;; place, so without --stdout that puts Clojure into a .m1clj file:
+     ;; the extension still claims m1clj, the guest's own reader rejects
+     ;; the bare parens, and the tool can no longer read the file it just
+     ;; wrote. It is an output mode and needs an output that is not the
+     ;; source file. Harmless — and allowed — for clj-lang, whose
+     ;; canonical output IS Clojure.
+     :validate! (fn [lang-name _]
+                  (when (and (= "clj" style) (not stdout) (not= :clj lang-name))
+                    (binding [*out* *err*]
+                      (println (str "Error: --style clj writes Clojure S-expressions, which "
+                                    (name lang-name) " cannot read back."))
+                      (println (str "  Add --stdout to print it, or use `meme to-clj` to"
+                                    " convert the file properly.")))
+                    (cli-exit! 1)))
      :verb "formatted", :usage "Usage: meme format <file|dir> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))
 
 (defn- validate-out-dir!
@@ -328,27 +476,36 @@
     (let [[lang-name l] (get-lang lang nil)
           _ (registry/check-support l lang-name :to-clj)
           to-clj-fn (:to-clj l)
-          expanded (expand-inputs inputs (lang-file-pred l))
+          expanded (distinct-by-canonical-path
+                     (expand-inputs inputs (lang-file-pred l)))
           ;; Find the common root of all inputs to compute relative paths
           roots (mapv input-root inputs)]
       (when (empty? expanded)
         (println "No .m1clj files found.")
         (cli-exit! 1))
       (let [sep java.io.File/separator
+            ;; Hoisted out of the write loop so the whole batch can be
+            ;; pre-flighted for collisions before the first spit. `transpile`
+            ;; has its own loop, separate from `process-files`, so this is a
+            ;; second site for the same defect and not a duplicate of it.
+            out-path-for
+            (fn [path]
+              (let [abs (canonical path)
+                    ;; Find the matching root to strip. Use the platform
+                    ;; File separator — getCanonicalPath returns `\` on
+                    ;; Windows and `/` elsewhere; a hardcoded `/` would
+                    ;; never match on Windows and collapse every file to
+                    ;; its basename in the flat `out-dir` fallback.
+                    root (some #(when (str/starts-with? abs (str % sep)) %) roots)
+                    rel (if root (subs abs (inc (count root))) (.getName (io/file path)))]
+                (str out-dir sep (swap-ext rel "m1clj" "clj"))))
+            _ (check-output-collisions! expanded out-path-for)
             process-one
             (fn [path]
               (let [src (try (slurp path) (catch Exception _ nil))]
                 (try
                   (when (nil? src) (throw (ex-info (str "Cannot read file: " path) {})))
-                  (let [abs (.getCanonicalPath (io/file path))
-                        ;; Find the matching root to strip. Use the platform
-                        ;; File separator — getCanonicalPath returns `\` on
-                        ;; Windows and `/` elsewhere; a hardcoded `/` would
-                        ;; never match on Windows and collapse every file to
-                        ;; its basename in the flat `out-dir` fallback.
-                        root (some #(when (str/starts-with? abs (str % sep)) %) roots)
-                        rel (if root (subs abs (inc (count root))) (.getName (io/file path)))
-                        out-path (str out-dir sep (swap-ext rel "m1clj" "clj"))
+                  (let [out-path (out-path-for path)
                         out-file (io/file out-path)]
                     (.mkdirs (.getParentFile out-file))
                     (spit out-file (str (to-clj-fn src) "\n"))
@@ -358,6 +515,7 @@
                   ;; transpiling a pathological file is formatted, not dumped.
                   (catch Throwable e
                     (binding [*out* *err*]
+                      (println (str "Error in " path ":"))
                       (println (errors/format-error e (error-source src))))
                     :fail))))
             results (doall (map process-one expanded))
@@ -476,18 +634,48 @@
 ;; bb entry point
 ;; ---------------------------------------------------------------------------
 
-(defn- collect-file-args [{:keys [opts args]}]
-  (let [all  (into (if (:file opts) [(:file opts)] []) args)
-        base (if (= 1 (count all)) {:file (first all)} {:files all})]
-    (merge (dissoc opts :file) base)))
+(defn- collect-file-args
+  "Normalise babashka.cli's parse into {:file <first> :files <all>}.
+
+   `:file` now arrives as a vector (see `all-positionals`); `:args` still
+   catches anything babashka.cli left over. Both `:file` and `:files` are
+   set: `:files` is the batch to process, `:file` is the single path
+   `get-lang` resolves the lang from. Dropping `:file` whenever there were
+   two or more positionals meant `get-lang` saw nil, fell through to the
+   default guest, and `meme format a.clj b.clj` reported \"No matching
+   files found.\" and exited 1 while `meme format a.clj` worked."
+  [{:keys [opts args]}]
+  (let [f   (:file opts)
+        all (into (cond (nil? f)          []
+                        (sequential? f)   (vec f)
+                        :else             [f])
+                  args)]
+    (cond-> (dissoc opts :file)
+      (seq all) (assoc :file (first all) :files (vec all)))))
+
+(def ^:private all-positionals
+  "`:args->opts` that binds EVERY positional argument to `:file`.
+
+   babashka.cli stops parsing options once `:args->opts` is exhausted and a
+   further positional appears, so a fixed `[:file]` silently drops
+   `--check`, `--stdout` and `--out` once a second file is named — the
+   command then writes when it was told not to, and exits 0 (F2). An
+   infinite seq never exhausts, so flags stay flags wherever they appear.
+   Pair it with `positional-file` below, or only the last value survives."
+  (repeat :file))
+
+(def ^:private positional-file
+  "`:spec` entry for the positional argument. `:coerce []` collects every
+   positional into a vector instead of letting each one overwrite the last."
+  {:coerce []})
 
 (def ^:private file-spec
   ;; :restrict true surfaces mistyped flags (`--stdou`, `--lnag`) through the
   ;; :org.babashka/cli error branch in -main instead of silently dropping them.
   ;; :file is declared in :spec so :restrict accepts the positional value that
   ;; :args->opts maps onto it (otherwise :restrict rejects :file itself).
-  {:args->opts [:file] :restrict true
-   :spec {:file {} :stdout {:coerce :boolean} :lang {:coerce :string}}})
+  {:args->opts all-positionals :restrict true
+   :spec {:file positional-file :stdout {:coerce :boolean} :lang {:coerce :string}}})
 
 (defn -main
   "CLI entry point. Parses args and dispatches to subcommands."
@@ -501,6 +689,15 @@
         file-cmd (fn [f] (fn [m] (f (collect-file-args m))))]
     (try
       (dispatch
+        ;; `run` deliberately keeps `:args->opts [:file]` while every other
+        ;; file command moved to `all-positionals`. It takes exactly ONE
+        ;; input file and forwards the remaining positionals to the program
+        ;; as *command-line-args*. Measured: `meme run f.m1clj a --lang x`
+        ;; hands the program ["a" "--lang" "x"], which is the documented
+        ;; contract (`meme run <file> [--lang name] [-- args...]`) and not
+        ;; an instance of the lost-flag class — binding every positional to
+        ;; :file here would try to read `a` as a second input and destroy
+        ;; the program's arguments.
         [{:cmds ["run"]     :fn (fn [{:keys [opts args]}]
                                       (run (assoc opts :rest-args (vec args))))
           :args->opts [:file] :spec {:lang {:coerce :string}}}
@@ -511,15 +708,19 @@
          (assoc file-spec :cmds ["from-clj"]  :fn (file-cmd to-m1clj))
          (assoc file-spec :cmds ["to-m2clj"]   :fn (file-cmd to-m2clj))
          {:cmds ["format"]  :fn (file-cmd format-files) :restrict true
-          :args->opts [:file] :spec {:file {} :stdout {:coerce :boolean} :check {:coerce :boolean}
-                                     :lang {:coerce :string} :style {:coerce :string}
-                                     :width {:coerce :long}}}
+          :args->opts all-positionals
+          :spec {:file positional-file :stdout {:coerce :boolean} :check {:coerce :boolean}
+                 :lang {:coerce :string} :style {:coerce :string}
+                 :width {:coerce :long}}}
          {:cmds ["transpile"] :fn (file-cmd transpile-m1clj) :restrict true
-          :args->opts [:file] :spec {:file {} :out {:coerce :string} :lang {:coerce :string}}}
+          :args->opts all-positionals
+          :spec {:file positional-file :out {:coerce :string} :lang {:coerce :string}}}
          {:cmds ["compile"]   :fn (file-cmd transpile-m1clj) :restrict true
-          :args->opts [:file] :spec {:file {} :out {:coerce :string} :lang {:coerce :string}}}
+          :args->opts all-positionals
+          :spec {:file positional-file :out {:coerce :string} :lang {:coerce :string}}}
          {:cmds ["build"]     :fn (file-cmd build) :restrict true
-          :args->opts [:file] :spec {:file {} :out {:coerce :string} :lang {:coerce :string}}}
+          :args->opts all-positionals
+          :spec {:file positional-file :out {:coerce :string} :lang {:coerce :string}}}
          {:cmds ["inspect"] :fn (comp inspect-lang :opts) :restrict true :spec {:lang {:coerce :string}}}
          {:cmds ["version"] :fn (fn [_] (version nil))}
          {:cmds [] :fn (fn [{:keys [args]}]

@@ -10,12 +10,25 @@
   invisible), and no-partial-write on a mid-batch failure. Form-level
   soundness is `meme.guest-conformance-test`'s job, not this file's.
 
-  **This is a CHARACTERIZATION tier.** It pins what the CLI does *today*,
-  including where that is destructive. Every test that asserts buggy
-  behaviour carries a `CHARACTERIZATION — F<n>` comment naming the finding
-  from `doc/review-2026-09.md`; the batch that fixes the finding flips the
+  **This started as a CHARACTERIZATION tier.** It pinned what the CLI did,
+  including where that was destructive. Every test asserting buggy behaviour
+  carried a `CHARACTERIZATION — F<n>` comment naming the finding from
+  `doc/review-2026-09.md`, and the batch that fixes the finding flips the
   assertion in the same commit. A characterization test of a bug is green,
-  so the all-tiers-green rule holds.
+  so the all-tiers-green rule holds either way.
+
+  **Batch RC3b has landed and flipped its rows.** F2, F14, F15 and F18 are
+  closed here; the rows that pinned them now assert the correct behaviour
+  and say `FIXED by RC3b` with the commit that did it. Two unnumbered
+  defects found while validating RC3b went with them: a form-less file
+  growing a newline per run (\"F18b\"), and a directory run emitting
+  anonymous `Error:` blocks. A third — a mixed-lang directory walk covering
+  only one guest — is only half closed: the skip is now reported, but the
+  exit code and the single-lang dispatch are unchanged, and that row says so.
+
+  **Still characterization:** F1 and F22, which belong to batch RC3a. Those
+  rows keep their `CHARACTERIZATION — F<n>` tags and must not be touched by
+  anyone working on the CLI.
 
   **Why it lands before the fixes and not with them.** A tier that ships
   alongside the fix it defends can only certify that fix. It can never have
@@ -40,10 +53,9 @@
   pattern sets, so this file needs no `deps.edn` change. Run it with
   `clojure -X:e2e`.
 
-  Findings pinned here: F1, F2, F14, F15, F18, F22. Four more defects were
-  found while measuring and have no finding id yet — each is tagged
-  `CHARACTERIZATION — no finding id` in place, so `grep` finds all of them
-  and this sentence cannot drift out of date."
+  Findings covered here: F1 and F22 (still pinned, RC3a), F2, F14, F15 and
+  F18 (closed by RC3b). `grep CHARACTERIZATION` lists exactly what is still
+  pinned as known-bad, so this sentence cannot drift out of date."
   ;; `with-dir` below has the shape `(with-dir [d] body...)`, which is
   ;; `fn`'s shape. Telling clj-kondo that keeps `d` resolvable instead of
   ;; adding a new class of known-noise diagnostics to this repo.
@@ -136,12 +148,14 @@
           {:keys [out exit]} (bb-meme "format" f "--check")]
       (is (= 0 exit))
       (is (= clean (txt f)))
-      ;; CHARACTERIZATION — no finding id. The summary reuses the verb
-      ;; "formatted" for "passed the check", so the summary line cannot be
-      ;; used to tell a check run from a write run. RC3b routes --check
-      ;; through a render closure that reaches no writer; the wording
-      ;; should follow.
-      (is (str/includes? out "1 file(s), 1 formatted")))))
+      ;; FIXED by RC3b (C1.1). The summary used to reuse the write verb
+      ;; ("1 file(s), 1 formatted") for "passed the check", so the summary
+      ;; line could not be used to tell a check run from a write run.
+      ;; --check now routes through a render closure that reaches no
+      ;; writer, and the wording follows it.
+      (is (str/includes? out "1 file(s) checked, all canonical"))
+      (is (not (str/includes? out "formatted"))
+          "the write verb must not appear on a path that wrote nothing"))))
 
 (deftest check-on-a-directory-writes-nothing
   (with-dir [d]
@@ -153,28 +167,30 @@
       (is (= dirty (txt a)))
       (is (= clean (txt b))))))
 
-(deftest check-after-the-second-positional-is-lost-and-both-files-are-rewritten
-  ;; CHARACTERIZATION — F2, critical. The flag is dropped, the files are
-  ;; rewritten, and the command exits 0. A CI job doing
-  ;; `meme format src/*.m1clj --check` reports success while mutating the
-  ;; working tree. RC3b (commit C1.1) closes it.
+(deftest check-after-the-second-positional-is-honored
+  ;; F2, critical — FIXED by RC3b (C1.1). The flag used to be dropped once
+  ;; two positionals had been seen: the files were rewritten and the command
+  ;; exited 0, so a CI job doing `meme format src/*.m1clj --check` reported
+  ;; success while mutating the working tree. `:args->opts` is now an
+  ;; infinite `(repeat :file)`, which never exhausts, so option parsing is
+  ;; never terminated by a positional.
   (with-dir [d]
     (let [a (put! d "a.m1clj" dirty)
           b (put! d "b.m1clj" dirty)
           {:keys [out exit]} (bb-meme "format" a b "--check")]
-      (is (= 0 exit)               "F2: exits 0 despite files needing reformat")
-      (is (not (str/includes? out "would reformat")))
-      (is (str/includes? out "2 file(s), 2 formatted"))
-      (is (= clean (txt a))        "F2: --check rewrote the file")
-      (is (= clean (txt b))        "F2: --check rewrote the file"))))
+      (is (= 1 exit)               "exits non-zero because both files need reformatting")
+      (is (str/includes? out "would reformat"))
+      (is (str/includes? out "2 file(s) checked, 2 would be reformatted"))
+      (is (= dirty (txt a))        "--check wrote nothing")
+      (is (= dirty (txt b))        "--check wrote nothing"))))
 
 (deftest check-before-the-second-positional-is-honored
-  ;; The boundary, measured — F2's own wording is exact: a flag is lost when
-  ;; it comes after the SECOND positional, not merely after the last one.
-  ;; With three files, `format a b --check c` loses it too (pinned below).
-  ;; Whoever fixes F2 must keep the two honored orders working, so each one
-  ;; asserts the positive signal and not just "exit 1 and nothing written" —
-  ;; a parse failure produces that too.
+  ;; The boundary. Before RC3b these were the only two orders that worked —
+  ;; F2's wording was exact, a flag was lost once it came after the SECOND
+  ;; positional, not merely after the last one. They are the control that
+  ;; the fix did not simply move the breakage: each asserts the positive
+  ;; signal and not just "exit 1 and nothing written", which a parse failure
+  ;; would also produce.
   (with-dir [d]
     (let [a (put! d "a.m1clj" dirty)
           b (put! d "b.m1clj" dirty)
@@ -189,84 +205,90 @@
         (is (= dirty (txt a)))
         (is (= dirty (txt b)))))))
 
-(deftest check-in-the-middle-of-three-positionals-is-also-lost
-  ;; CHARACTERIZATION — F2. The discriminating case. It rules out the
+(deftest check-in-the-middle-of-three-positionals-is-also-honored
+  ;; F2 — FIXED by RC3b (C1.1). The discriminating case. It rules out the
   ;; narrower rule "only a trailing flag is lost", which `format a --check b`
   ;; above would otherwise suggest and which a fix could satisfy while
-  ;; leaving this broken.
+  ;; leaving this broken. All three files are still collected as inputs.
   (with-dir [d]
     (let [a (put! d "a.m1clj" dirty)
           b (put! d "b.m1clj" dirty)
           c (put! d "c.m1clj" dirty)
           {:keys [out exit]} (bb-meme "format" a b "--check" c)]
-      (is (= 0 exit))
-      (is (str/includes? out "3 file(s), 3 formatted"))
-      (is (= clean (txt a)))
-      (is (= clean (txt b)))
-      (is (= clean (txt c))))))
+      (is (= 1 exit))
+      (is (str/includes? out "3 file(s) checked, 3 would be reformatted")
+          "the flag is honored AND the positional after it is still an input")
+      (is (= dirty (txt a)))
+      (is (= dirty (txt b)))
+      (is (= dirty (txt c))))))
 
 ;; ---------------------------------------------------------------------------
 ;; B. The whole lost-flag class, not just `format --check`
 ;; ---------------------------------------------------------------------------
 
-(deftest stdout-after-the-second-positional-is-lost-on-every-converter
-  ;; CHARACTERIZATION — F2. `--check` is the harmful instance; the cause is
-  ;; shared by `file-spec`, which `to-clj`, `from-meme`, `to-m1clj`,
-  ;; `from-clj` and `to-m2clj` all use. Fixing only `format` closes the
-  ;; repro and leaves the class open, so each converter gets a row.
-  (testing "to-clj writes .clj files instead of printing"
+(deftest stdout-after-the-second-positional-is-honored-on-every-converter
+  ;; F2 — FIXED by RC3b (C1.1). `--check` is the harmful instance; the cause
+  ;; was shared by `file-spec`, which `to-clj`, `from-meme`, `to-m1clj`,
+  ;; `from-clj` and `to-m2clj` all use. Fixing only `format` would have
+  ;; closed the repro and left the class open, so each converter keeps a row
+  ;; and each one asserts that NOTHING was written.
+  (testing "to-clj prints and writes nothing"
     (with-dir [d]
       (let [a (put! d "a.m1clj" dirty)
             b (put! d "b.m1clj" dirty)
             {:keys [out exit]} (bb-meme "to-clj" a b "--stdout")]
         (is (= 0 exit))
-        (is (str/includes? out "2 file(s), 2 converted"))
-        (is (= #{"a.m1clj" "b.m1clj" "a.clj" "b.clj"} (names d))
-            "F2: --stdout was ignored and two files were written"))))
-  (testing "to-m1clj writes .m1clj files instead of printing"
+        (is (= "(defn foo [x] (+ x 1))\n(defn foo [x] (+ x 1))\n" out)
+            "both conversions printed, exactly the bytes a write would have produced")
+        (is (not (str/includes? out "file(s)"))
+            "--stdout prints no summary line")
+        (is (= #{"a.m1clj" "b.m1clj"} (names d))
+            "F2: --stdout is honored and nothing is written"))))
+  (testing "to-m1clj prints and writes nothing"
     (with-dir [d]
       (let [a (put! d "a.clj" "(defn foo [x] (+ x 1))\n")
             b (put! d "b.clj" "(defn bar [y] (* y 2))\n")
             {:keys [exit]} (bb-meme "to-m1clj" a b "--stdout")]
         (is (= 0 exit))
-        (is (= #{"a.clj" "b.clj" "a.m1clj" "b.m1clj"} (names d))))))
-  (testing "to-m2clj writes .m2clj files instead of printing"
+        (is (= #{"a.clj" "b.clj"} (names d))))))
+  (testing "to-m2clj prints and writes nothing"
     (with-dir [d]
       (let [a (put! d "a.clj" "(defn foo [x] (+ x 1))\n")
             b (put! d "b.clj" "(defn bar [y] (* y 2))\n")
             {:keys [exit]} (bb-meme "to-m2clj" a b "--stdout")]
         (is (= 0 exit))
-        (is (= #{"a.clj" "b.clj" "a.m2clj" "b.m2clj"} (names d))))))
+        (is (= #{"a.clj" "b.clj"} (names d))))))
   (testing "from-meme, the to-clj alias, does the same"
     (with-dir [d]
       (let [a (put! d "a.m1clj" dirty)
             b (put! d "b.m1clj" dirty)
             {:keys [exit]} (bb-meme "from-meme" a b "--stdout")]
         (is (= 0 exit))
-        (is (= #{"a.m1clj" "b.m1clj" "a.clj" "b.clj"} (names d))))))
+        (is (= #{"a.m1clj" "b.m1clj"} (names d))))))
   (testing "from-clj, the to-m1clj alias, does the same"
     (with-dir [d]
       (let [a (put! d "a.clj" "(defn foo [x] (+ x 1))\n")
             b (put! d "b.clj" "(defn bar [y] (* y 2))\n")
             {:keys [exit]} (bb-meme "from-clj" a b "--stdout")]
         (is (= 0 exit))
-        (is (= #{"a.clj" "b.clj" "a.m1clj" "b.m1clj"} (names d))))))
-  (testing "format rewrites in place instead of printing"
+        (is (= #{"a.clj" "b.clj"} (names d))))))
+  (testing "format prints and leaves both files alone"
     (with-dir [d]
       (let [a (put! d "a.m1clj" dirty)
             b (put! d "b.m1clj" dirty)
-            {:keys [exit]} (bb-meme "format" a b "--stdout")]
+            {:keys [out exit]} (bb-meme "format" a b "--stdout")]
         (is (= 0 exit))
-        (is (= clean (txt a)))
-        (is (= clean (txt b)))))))
+        (is (= (str clean clean) out))
+        (is (= dirty (txt a)))
+        (is (= dirty (txt b)))))))
 
-(deftest out-after-the-second-positional-is-lost-on-transpile-and-compile
-  ;; CHARACTERIZATION — F2, the other half of the class. `transpile`,
+(deftest out-after-the-second-positional-is-honored-on-transpile-and-compile
+  ;; F2, the other half of the class — FIXED by RC3b (C1.1). `transpile`,
   ;; `compile` and `build` are standalone dispatch entries that do not share
-  ;; `file-spec`, so an implementer who fixes `file-spec` and `format` closes
-  ;; every row above and leaves these three broken. With two positionals the
-  ;; `--out` directory is ignored and the output lands in the default
-  ;; `target/m1clj` instead.
+  ;; `file-spec`, so an implementer who fixed `file-spec` and `format` would
+  ;; have closed every row above and left these three broken. With two
+  ;; positionals the `--out` directory used to be ignored and the output
+  ;; landed in the default `target/m1clj` instead.
   (doseq [cmd ["transpile" "compile"]]
     (testing cmd
       (with-dir [src]
@@ -274,19 +296,23 @@
           (let [a (put! src "wp_a.m1clj" dirty)
                 b (put! src "wp_b.m1clj" dirty)
                 default-dir (io/file "target" "m1clj")
-                produced (mapv #(io/file default-dir %) ["wp_a.clj" "wp_b.clj"])]
+                leaked (mapv #(io/file default-dir %) ["wp_a.clj" "wp_b.clj"])]
             (try
-              (let [{:keys [out exit]} (bb-meme cmd a b "--out" out)]
+              (let [{:keys [out exit] :as res} (bb-meme cmd a b "--out" out)]
                 (is (= 0 exit))
-                (is (str/includes? out "target/m1clj")
-                    "F2: --out was ignored and the default dir was used")
-                (is (every? #(.exists ^File %) produced)))
-              (is (empty? (names out)) "F2: the requested --out dir stayed empty")
+                (is (not (str/includes? out "target/m1clj"))
+                    "the default dir is not used when --out is given")
+                (is (= 2 (count (re-seq #"→" out)) )
+                    (str "both inputs were transpiled: " (pr-str res))))
+              (is (= #{"wp_a.clj" "wp_b.clj"} (names out))
+                  "F2: the requested --out dir received both files")
+              (is (not-any? #(.exists ^File %) leaked)
+                  "F2: nothing leaked into the default target/m1clj")
               (finally
                 ;; `target/` is the documented, gitignored default output
-                ;; root. Remove only what this test put there, and the dir
-                ;; itself if we were the ones who created it.
-                (doseq [^File f produced] (.delete f))
+                ;; root. Remove only what this test could have put there, and
+                ;; the dir itself if we were the ones who created it.
+                (doseq [^File f leaked] (.delete f))
                 (when (and (.isDirectory default-dir)
                            (zero? (alength (.listFiles default-dir))))
                   (.delete default-dir)))))))))
@@ -311,21 +337,33 @@
 ;; C. `--style clj` in place
 ;; ---------------------------------------------------------------------------
 
-(deftest style-clj-without-stdout-writes-clojure-into-the-m1clj-file
-  ;; CHARACTERIZATION — F14. `--style clj` is an output-mode flag; combined
-  ;; with an in-place write it replaces a .m1clj file with Clojure source,
-  ;; exits 0, and the result no longer parses as m1clj. RC3b (commit C1.1,
-  ;; item 5) refuses `--style clj` without `--stdout`.
+(deftest style-clj-without-stdout-is-refused
+  ;; F14 — FIXED by RC3b (C1.1, item 5). `--style clj` is an output-mode
+  ;; flag; combined with an in-place write it used to replace a .m1clj file
+  ;; with Clojure source, exit 0, and leave a file that no longer parses as
+  ;; m1clj. It is now refused before any file is opened.
   (with-dir [d]
     (let [f (put! d "a.m1clj" dirty)
-          {:keys [exit]} (bb-meme "format" f "--style" "clj")]
-      (is (= 0 exit) "F14: exits 0")
-      (is (= "(defn foo [x] (+ x 1))\n" (txt f))
-          "F14: Clojure S-expressions written into a .m1clj file")
+          {:keys [err exit]} (bb-meme "format" f "--style" "clj")]
+      (is (= 1 exit) "refused")
+      (is (str/includes? err "--style clj"))
+      (is (str/includes? err "m1clj cannot read back"))
+      (is (= dirty (txt f)) "F14: the file is byte-identical")
       (let [again (bb-meme "format" f "--stdout")]
-        (is (= 1 (:exit again))
-            "F14: the tool can no longer read the file it just wrote")
-        (is (str/includes? (:err again) "Bare parentheses not allowed"))))))
+        (is (= 0 (:exit again))
+            "F14: the file is still readable by its own toolchain"))))
+  (testing "--check does not license it either — a check run must be meaningful"
+    (with-dir [d]
+      (let [f (put! d "a.m1clj" dirty)
+            {:keys [exit]} (bb-meme "format" f "--style" "clj" "--check")]
+        (is (= 1 exit))
+        (is (= dirty (txt f))))))
+  (testing "clj-lang is allowed: its canonical output IS Clojure"
+    (with-dir [d]
+      (let [f (put! d "a.clj" "(defn   foo   [x]   (+ x 1))\n")
+            {:keys [exit]} (bb-meme "format" f "--style" "clj")]
+        (is (= 0 exit) "the refusal is lang-aware, not a blanket ban")
+        (is (= "(defn foo [x] (+ x 1))\n" (txt f)))))))
 
 (deftest style-clj-with-stdout-leaves-the-file-alone
   (with-dir [d]
@@ -339,26 +377,23 @@
 ;; D. Output-path collisions
 ;; ---------------------------------------------------------------------------
 
-(deftest colliding-output-paths-silently-destroy-all-but-one-conversion
-  ;; CHARACTERIZATION — F15. Several inputs map to one output path; each is
-  ;; reported converted, each overwrites the last, and the command exits 0.
-  ;; RC3b (commit C1.2) pre-flights the batch for collisions before any
-  ;; write, in both `process-files` and `transpile-m1clj`.
+(deftest colliding-output-paths-fail-the-batch-before-any-write
+  ;; F15 — FIXED by RC3b (C1.2). Several inputs mapping to one output path
+  ;; used to be reported converted one by one, each overwriting the last,
+  ;; exiting 0. The batch is now pre-flighted for collisions before the
+  ;; first write, in both `process-files` and `transpile-m1clj`.
   (testing ".clj and .cljc both convert onto the same .m1clj"
     (with-dir [d]
       (put! d "foo.clj"  "(def marker :FROM-CLJ)\n")
       (put! d "foo.cljc" "(def marker :FROM-CLJC)\n")
-      (let [{:keys [out exit]} (bb-meme "to-m1clj" d)]
-        (is (= 0 exit) "F15: no warning, no failure")
-        (is (str/includes? out "2 file(s), 2 converted")
-            "F15: both reported converted")
-        (is (= #{"foo.clj" "foo.cljc" "foo.m1clj"} (names d))
-            "F15: only one output file exists")
-        (let [survivor (txt (io/file d "foo.m1clj"))
-              markers (filter #(str/includes? survivor %) [":FROM-CLJ)" ":FROM-CLJC)"])]
-          (is (= 1 (count markers))
-              (str "F15: one of two conversions was destroyed; file holds " (pr-str survivor)))))))
-  (testing "transpile has its own write loop, and its own collision"
+      (let [{:keys [err exit]} (bb-meme "to-m1clj" d)]
+        (is (= 1 exit) "F15: the batch fails")
+        (is (str/includes? err "same output path"))
+        (is (str/includes? err "foo.clj"))
+        (is (str/includes? err "foo.cljc") "both colliding inputs are named")
+        (is (= #{"foo.clj" "foo.cljc"} (names d))
+            "F15: nothing was written — the failure is before the first spit"))))
+  (testing "transpile has its own write loop, and its own pre-flight"
     ;; `transpile-m1clj` is a separate loop from `process-files`, so RC3b
     ;; item 4 has two sites. An implementer who pre-flights only
     ;; `process-files` passes every other row in this file.
@@ -366,64 +401,92 @@
       (with-dir [out]
         (put! src "foo.m1clj" "def(marker :FROM-M1CLJ)\n")
         (put! src "foo.meme"  "def(marker :FROM-MEME)\n")
-        (let [{:keys [exit]} (bb-meme "transpile" src "--out" out)]
-          (is (= 0 exit) "F15: no warning, no failure")
-          (is (= #{"foo.clj"} (names out)) "F15: two inputs, one output file")
-          (let [survivor (txt (io/file out "foo.clj"))
-                markers (filter #(str/includes? survivor %) [":FROM-M1CLJ)" ":FROM-MEME)"])]
-            (is (= 1 (count markers))
-                (str "F15: one of two transpiles was destroyed; file holds "
-                     (pr-str survivor))))))))
-  (testing "the same file listed twice writes the output twice"
+        (let [{:keys [err exit]} (bb-meme "transpile" src "--out" out)]
+          (is (= 1 exit) "F15: the batch fails")
+          (is (str/includes? err "same output path"))
+          (is (empty? (names out)) "F15: the out dir stayed empty")))))
+  (testing "the same file listed twice is one input, not a collision"
+    ;; The reason the pre-flight de-duplicates by canonical path first:
+    ;; overlapping inputs (`src/ src/a.m1clj`, or a path repeated) are a
+    ;; user convenience, not a destructive write.
     (with-dir [d]
       (let [a (put! d "a.m1clj" dirty)
             {:keys [out exit]} (bb-meme "to-clj" a a "--stdout")]
         (is (= 0 exit))
-        (is (str/includes? out "2 file(s), 2 converted"))
-        (is (= #{"a.m1clj" "a.clj"} (names d)))))))
+        (is (= "(defn foo [x] (+ x 1))\n" out) "converted once, not twice")
+        (is (= #{"a.m1clj"} (names d)))))
+    (testing "and it writes, rather than reporting a collision with itself"
+      (with-dir [d]
+        (let [a (put! d "a.m1clj" dirty)
+              {:keys [out exit]} (bb-meme "to-clj" a a)]
+          (is (= 0 exit))
+          (is (str/includes? out "1 file(s), 1 converted"))
+          (is (= #{"a.m1clj" "a.clj"} (names d)))))))
+  (testing "a directory and a file inside it overlap without colliding"
+    (with-dir [d]
+      (put! d "a.m1clj" dirty)
+      (let [{:keys [out exit]} (bb-meme "format" d (io/file d "a.m1clj"))]
+        (is (= 0 exit))
+        (is (str/includes? out "1 file(s), 1 formatted"))
+        (is (= clean (txt (io/file d "a.m1clj"))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; E. Mixed-lang inputs
 ;; ---------------------------------------------------------------------------
 
-(deftest format-over-a-mixed-lang-directory-silently-skips-the-other-guest
-  ;; CHARACTERIZATION — no finding id; found while validating RC3b and
-  ;; brought into its scope. A CI gate over a mixed tree reports success
-  ;; while checking half the files.
+(deftest format-over-a-mixed-lang-directory-says-what-it-skipped
+  ;; No finding id; found while validating RC3b and brought into its scope.
+  ;; PARTIALLY FIXED by RC3b (C1.1): one invocation still resolves exactly
+  ;; one lang, so the sibling guest's files are still not formatted — but
+  ;; the run now names them on stderr instead of behaving as if they were
+  ;; not there. The exit code is deliberately left at 0: which lang a
+  ;; directory walk covers is a dispatch question, and turning "you have a
+  ;; mixed tree" into a build failure is a policy change, not a write-path
+  ;; fix. Revisit it with per-file lang dispatch, not here.
   (with-dir [d]
     (let [m1 (put! d "d1.m1clj" dirty)
           c1 (put! d "d2.clj"   "(defn   d2   [x]   (+ x 1))\n")
           c2 (put! d "d3.clj"   "(defn   d3   [x]   (+ x 1))\n")
           m2 (put! d "d4.m1clj" dirty)
-          {:keys [out exit]} (bb-meme "format" d)]
-      (is (= 0 exit) "reports success")
+          {:keys [out err exit]} (bb-meme "format" d)]
+      (is (= 0 exit) "still succeeds")
       (is (= "2 file(s), 2 formatted"
              (str/trim (last (remove str/blank? (str/split-lines out)))))
           "counts only the .m1clj files")
-      (is (not (str/includes? out "d2.clj")) "and never mentions the skipped ones")
-      (is (not (str/includes? out "d3.clj")))
+      (is (str/includes? err "skipped 2 file(s) belonging to another lang")
+          "the skip is no longer silent")
+      (is (str/includes? err "d2.clj") "and each skipped file is named")
+      (is (str/includes? err "d3.clj"))
       (is (= clean (txt m1)))
       (is (= clean (txt m2)))
-      (is (= "(defn   d2   [x]   (+ x 1))\n" (txt c1)) "silently skipped")
-      (is (= "(defn   d3   [x]   (+ x 1))\n" (txt c2)) "silently skipped"))))
+      (is (= "(defn   d2   [x]   (+ x 1))\n" (txt c1)) "skipped, and said so")
+      (is (= "(defn   d3   [x]   (+ x 1))\n" (txt c2)) "skipped, and said so")))
+  (testing "a file of no registered lang stays quiet — it is not the user's mistake"
+    (with-dir [d]
+      (put! d "a.m1clj" dirty)
+      (put! d "README.md" "# hi\n")
+      (let [{:keys [err exit]} (bb-meme "format" d)]
+        (is (= 0 exit))
+        (is (not (str/includes? err "README.md")))))))
 
-(deftest lang-is-resolved-only-from-a-single-positional
-  ;; CHARACTERIZATION — the root of the row above, and stronger than
-  ;; "mixed-lang files are skipped". `collect-file-args` drops `:file`
-  ;; whenever there are two or more positionals, so `get-lang` falls
-  ;; through to the default lang and extension dispatch never happens.
-  ;; Formatting two .clj files at once is therefore impossible.
+(deftest lang-is-resolved-from-the-first-of-several-positionals
+  ;; FIXED by RC3b (C1.1) — the root of the row above. `collect-file-args`
+  ;; used to drop `:file` whenever there were two or more positionals, so
+  ;; `get-lang` saw nil, fell through to the default guest, and extension
+  ;; dispatch never happened: `format a.clj b.clj` reported "No matching
+  ;; files found." and exited 1 while `format a.clj` worked. Multi-file
+  ;; .clj formatting was impossible, not merely partial. `:file` is now
+  ;; kept alongside `:files` and holds the first input.
   (with-dir [d]
     (let [a (put! d "a.clj" "(defn   a   [x]   x)\n")
           b (put! d "b.clj" "(defn   b   [x]   x)\n")
           two (bb-meme "format" a b)]
-      (is (= 1 (:exit two)))
-      (is (str/includes? (:out two) "No matching files found."))
-      (is (= "(defn   a   [x]   x)\n" (txt a)))
-      (is (= "(defn   b   [x]   x)\n" (txt b))))
-    ;; One at a time works fine, which is what makes this a bug and not a
-    ;; missing feature.
-    (let [a (io/file d "a.clj")
+      (is (= 0 (:exit two)))
+      (is (str/includes? (:out two) "2 file(s), 2 formatted"))
+      (is (= "(defn a [x] x)\n" (txt a)))
+      (is (= "(defn b [x] x)\n" (txt b))))
+    ;; One at a time still works — the control that made this a bug.
+    (let [a (put! d "a.clj" "(defn   a   [x]   x)\n")
           one (bb-meme "format" a)]
       (is (= 0 (:exit one)))
       (is (= "(defn a [x] x)\n" (txt a))))))
@@ -445,11 +508,13 @@
       (is (= clean (txt good2)))
       (is (= bad-before (raw bad)) "the failing file is left byte-identical")
       (is (str/includes? err "Bare parentheses not allowed"))
-      ;; CHARACTERIZATION — no finding id. A directory run emits anonymous
-      ;; `Error:` blocks; with three files failing you cannot tell which is
-      ;; which. RC3b prints `path` at the `process-one` catch site.
-      (is (not (str/includes? err "b_bad.m1clj"))
-          "the error message does not name the file"))))
+      ;; FIXED by RC3b (C1.1). A directory run used to emit anonymous
+      ;; `Error:` blocks; with three files failing you could not tell which
+      ;; was which. `process-one` now prints `path` at the catch site.
+      (is (str/includes? err "b_bad.m1clj")
+          "the error message names the file it came from")
+      (is (not (str/includes? err "a_good.m1clj"))
+          "and only the file that actually failed"))))
 
 ;; ---------------------------------------------------------------------------
 ;; G. Preambles and form-less files
@@ -463,52 +528,75 @@
       (is (= 0 (:exit (bb-meme "format" f))))
       (is (= (str "#!/usr/bin/env bb\n" clean) (txt f)) "second pass is a no-op"))))
 
-(deftest a-form-less-file-multiplies-its-preamble-on-every-format
-  ;; CHARACTERIZATION — F18, and worse than the finding records. The
-  ;; duplication is unbounded: each run appends another copy until the file
-  ;; stops parsing, at which point the formatter refuses to touch the file
-  ;; it corrupted and leaves it in the corrupt state.
+(deftest a-form-less-file-keeps-its-preamble-exactly-once
+  ;; F18 — FIXED by RC3b (C1.3 plus the three sovereign guest edits). The
+  ;; duplication used to be unbounded: each run appended another copy until
+  ;; the file stopped parsing, at which point the formatter refused to touch
+  ;; the file it had corrupted and left it corrupt. Each guest's `format-*`
+  ;; now returns the preamble-STRIPPED body from its no-forms branch, and
+  ;; `render-output` hands the transform that body rather than the raw
+  ;; source, so the preamble is emitted by exactly one place.
   (testing "shebang only"
     (with-dir [d]
       (let [f (put! d "a.m1clj" "#!/usr/bin/env bb\n")]
         (bb-meme "format" f)
-        (is (= "#!/usr/bin/env bb\n#!/usr/bin/env bb\n\n" (txt f)) "F18: doubled")
+        (is (= "#!/usr/bin/env bb\n" (txt f)) "unchanged after one pass")
         (bb-meme "format" f)
-        (is (= (str "#!/usr/bin/env bb\n" "#!/usr/bin/env bb\n" "#!/usr/bin/env bb\n" "\n\n")
-               (txt f))
-            "F18: tripled")
-        (let [{:keys [err exit]} (bb-meme "format" f)]
-          (is (= 1 exit) "F18: the third pass can no longer parse what the second wrote")
-          (is (str/includes? err "Unexpected token"))))))
-  (testing "BOM only — F18 is not shebang-specific"
+        (is (= "#!/usr/bin/env bb\n" (txt f)) "and after two")
+        (let [{:keys [exit]} (bb-meme "format" f)]
+          (is (= 0 exit) "the file still parses, so a third pass succeeds")
+          (is (= "#!/usr/bin/env bb\n" (txt f)))))))
+  (testing "BOM only — F18 was not shebang-specific, and neither is the fix"
     (with-dir [d]
       (let [f (put-bytes! d "a.m1clj" bom)]
         (bb-meme "format" f)
-        (is (= (vec (concat bom bom [0x0A])) (raw f)) "F18: the BOM doubled")))))
+        (is (= bom (raw f)) "the BOM survives exactly once")
+        (bb-meme "format" f)
+        (is (= bom (raw f)) "and does not grow"))))
+  (testing "BOM and shebang together, in that order"
+    (with-dir [d]
+      (let [f (put-bytes! d "a.m1clj"
+                          (concat bom (map int "#!/usr/bin/env bb\n")))
+            before (raw f)]
+        (bb-meme "format" f)
+        (is (= before (raw f)))
+        (bb-meme "format" f)
+        (is (= before (raw f)))))))
 
-(deftest the-preamble-is-duplicated-on-stdout-too
-  ;; CHARACTERIZATION — F18. This is the row that constrains the fix.
-  ;; RC3b item 3 derives preamble preservation from `(= path out-path)`,
-  ;; but the duplication happens inside `(str preamble (transform src))`
-  ;; in `process-files`, before any path comparison can matter. A fix keyed
-  ;; purely on path equality leaves `--stdout` wrong.
+(deftest the-preamble-is-not-duplicated-on-stdout-either
+  ;; F18 — FIXED by RC3b, and this is the row that constrained the fix.
+  ;; Item 3 of the plan derives preamble preservation from
+  ;; `(= path out-path)`, but the duplication happened inside
+  ;; `(str preamble (transform src))`, before any path comparison could
+  ;; matter — so a fix keyed purely on path equality would have left
+  ;; `--stdout` wrong. The root fix is that the transform is handed the
+  ;; preamble-stripped BODY and each guest's no-forms branch returns that
+  ;; body, which holds on every output path.
   (with-dir [d]
     (let [f (put! d "a.m1clj" "#!/usr/bin/env bb\n")
           before (raw f)
           {:keys [out exit]} (bb-meme "format" f "--stdout")]
       (is (= 0 exit))
-      (is (= "#!/usr/bin/env bb\n#!/usr/bin/env bb\n\n" out)
-          "F18: doubled on a path that can never equal the input path")
-      (is (= before (raw f)) "--stdout still writes nothing"))))
+      (is (= "#!/usr/bin/env bb\n" out)
+          "F18: emitted once on a path that can never equal the input path")
+      (is (= before (raw f)) "--stdout still writes nothing")))
+  (testing "and --stdout prints exactly what a write would have put on disk"
+    (with-dir [d]
+      (let [f (put! d "a.m1clj" (str "#!/usr/bin/env bb\n" dirty))
+            printed (:out (bb-meme "format" f "--stdout"))]
+        (bb-meme "format" f)
+        (is (= printed (txt f))
+            "one render, two consumers — the bytes cannot diverge")))))
 
-(deftest a-form-less-file-gains-a-newline-on-every-format
-  ;; CHARACTERIZATION — no finding id ("F18b"). Distinct from F18 and not
-  ;; covered by its description: a file with no forms and NO preamble still
-  ;; grows by one trailing newline per run. `process-files` appends "\n" to
-  ;; the transform result, and for a form-less file the transform returns
-  ;; the whole source including its own trailing newline. Files WITH a form
-  ;; are idempotent, so the defect lives entirely in the empty-children
-  ;; branch that RC3a's step (B) also touches.
+(deftest a-form-less-file-gains-nothing-on-format
+  ;; "F18b" — no finding id, FIXED by RC3b (C1.3). Distinct from F18 and
+  ;; not covered by its description: a file with no forms and NO preamble
+  ;; also grew, by one trailing newline per run, because `process-files`
+  ;; appended "\n" to a transform result that for a form-less file was the
+  ;; whole source including its own trailing newline. `render-output` now
+  ;; appends the newline only when the render does not already end in one.
+  ;; Files WITH a form were always idempotent, so the defect lived entirely
+  ;; in the empty-children branch that RC3a's step (B) also touches.
   (doseq [[label content] [["empty"          ""]
                            ["whitespace"     "\n   \n\t\n"]
                            ["comments only"  "; one\n; two\n"]
@@ -517,21 +605,27 @@
       (with-dir [d]
         (let [f (put! d "a.m1clj" content)]
           (bb-meme "format" f)
-          (is (= (str content "\n") (txt f)) "one pass adds a newline")
+          (is (= content (txt f)) "one pass is a no-op")
           (bb-meme "format" f)
-          (is (= (str content "\n\n") (txt f)) "and another"))))))
+          (is (= content (txt f)) "and so is the next")
+          (is (= 0 (:exit (bb-meme "format" f "--check")))
+              "--check agrees the file is already canonical"))))))
 
-(deftest check-never-converges-on-a-form-less-file
-  ;; CHARACTERIZATION — F18 / F18b together. `--check` reports the file
-  ;; needs reformatting, running `format` makes it worse, and `--check`
-  ;; reports it again. A CI gate on a repo containing a shebang-only script
-  ;; fails permanently and cannot be satisfied by running the formatter.
+(deftest check-converges-on-a-form-less-file
+  ;; F18 / F18b together — FIXED by RC3b. `--check` used to report the file
+  ;; as needing reformatting, running `format` made it worse, and `--check`
+  ;; reported it again: a CI gate on a repo containing a shebang-only script
+  ;; failed permanently and could not be satisfied by running the formatter.
   (with-dir [d]
-    (let [f (put! d "a.m1clj" "#!/usr/bin/env bb\n")]
-      (is (= 1 (:exit (bb-meme "format" f "--check"))))
+    (let [f (put! d "a.m1clj" "#!/usr/bin/env bb\n")
+          before (raw f)]
+      (is (= 0 (:exit (bb-meme "format" f "--check")))
+          "already canonical — the check passes without anything being run")
+      (is (= before (raw f)))
       (bb-meme "format" f)
-      (is (= 1 (:exit (bb-meme "format" f "--check")))
-          "still dirty after formatting"))))
+      (is (= before (raw f)) "and formatting did not change it")
+      (is (= 0 (:exit (bb-meme "format" f "--check")))
+          "still clean afterwards"))))
 
 (deftest crlf-is-normalized-to-lf
   ;; Characterization, not a finding: LF output is a defensible choice for a

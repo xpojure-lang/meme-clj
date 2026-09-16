@@ -887,3 +887,62 @@
 ;; (quote x) to 'x — pins the behavior the corrected docstring now describes.
 (deftest forms->clj-quote-not-collapsed
   (is (= "(quote x)" (lang/forms->clj [(list 'quote 'x)]))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F18): a formatter must be idempotent on a file it
+;; cannot format.
+;;
+;; `format-m1clj`'s empty-children branch returned its `source` argument
+;; verbatim, preamble and all, while every other branch returned text parsed
+;; from the preamble-STRIPPED source. A caller that strips the preamble,
+;; transforms, and prepends it again — which is exactly what `meme format`
+;; does — therefore doubled the preamble on a form-less file, and doubled it
+;; again on the next run, until the file no longer parsed. The same branch
+;; also meant the CLI's unconditional `(str result "\n")` grew any form-less
+;; file by one byte per run.
+;;
+;; This file's scope is the m1clj printer/formatter; the sovereign twins of
+;; this row live in `m2clj-lang.api-test` and `clj-lang.api-test`, and the
+;; CLI-level bytes are pinned in `e2e.write-path-test`. The invariant asserted
+;; here is the one that makes all three true: format is a fixed point on
+;; anything it has no forms for.
+;; ---------------------------------------------------------------------------
+
+(deftest format-is-idempotent-on-form-less-source
+  (testing "no-forms source is a fixed point of format-m1clj"
+    (doseq [src ["" "\n" "   \n\t\n" "; just a comment\n" ";; two\n;; lines\n" "#_a\n"]]
+      (is (= src (lang/format-m1clj src nil))
+          (str "format changed form-less source " (pr-str src)))))
+  (testing "a preamble is never re-emitted, so a caller can prepend it once"
+    ;; This is the property the CLI relies on. If the no-forms branch echoed
+    ;; `source` back, `(str preamble (format-m1clj body))` would contain the
+    ;; preamble twice.
+    (doseq [[preamble body] [["#!/usr/bin/env bb\n" ""]
+                             ["#!/usr/bin/env bb\n" "; note\n"]
+                             ["#!/usr/bin/env bb\n" "println(1)\n"]
+                             ["﻿" ""]
+                             ["﻿#!/usr/bin/env bb\n" ""]]]
+      (let [src (str preamble body)
+            out (lang/format-m1clj src nil)]
+        (is (not (str/starts-with? out "#!"))
+            (str "shebang re-emitted by format-m1clj for " (pr-str src)))
+        (is (not (str/starts-with? out "﻿"))
+            (str "BOM re-emitted by format-m1clj for " (pr-str src))))))
+  (testing "and the whole loop converges: strip, format, prepend, repeat"
+    ;; A direct model of what `meme format` writes back, run twice. Before
+    ;; the fix the shebang-only case produced a longer string every pass.
+    (let [round (fn [src]
+                  (let [[preamble body] (stages/split-source-preamble src)
+                        out (lang/format-m1clj body nil)]
+                    (str preamble (if (or (= "" out) (str/ends-with? out "\n"))
+                                    out
+                                    (str out "\n")))))]
+      (doseq [src ["#!/usr/bin/env bb\n"
+                   "﻿"
+                   "#!/usr/bin/env bb\n; note\n"
+                   "#!/usr/bin/env bb\nprintln(1)\n"
+                   "; one\n"
+                   ""]]
+        (let [once (round src)]
+          (is (= once (round once))
+              (str "second pass changed the bytes for " (pr-str src))))))))

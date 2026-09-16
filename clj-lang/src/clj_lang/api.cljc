@@ -7,6 +7,7 @@
    registry, and formatters. The parser and AST tier are shared
    toolkit-level infrastructure (`meme.tools.clj.*`)."
   (:require [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.stages :as stages]
             [meme.tools.clj.ast.nodes :as nodes
              #?@(:cljs [:refer [CljDiscard]])]
             [clj-lang.formatter.flat :as fmt-flat]
@@ -46,7 +47,12 @@
   (let [ast (clj-parser/clj->ast source opts)
         children (ast-root->children-with-trailing ast)]
     (if (empty? children)
-      source
+      ;; The preamble-stripped body, not `source`. Every other branch parses
+      ;; the stripped source and so returns text with no BOM/shebang; handing
+      ;; `source` back here was the one branch that re-emitted the preamble,
+      ;; and a caller that re-attaches it (`meme format`) doubled it on every
+      ;; run until the file no longer parsed.
+      (stages/strip-source-preamble source)
       (case (:style opts)
         "flat" (fmt-flat/format-forms children)
         (fmt-canon/format-forms children (or opts {}))))))

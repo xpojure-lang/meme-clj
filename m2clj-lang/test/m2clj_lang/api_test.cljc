@@ -72,3 +72,41 @@
        (is (some? (:run api/lang-map)))
        (is (some? (:repl api/lang-map)))
        (is (some? (:form-shape api/lang-map))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F18): `format-m2clj`'s no-forms branch returns the
+;; preamble-STRIPPED body, not the raw argument.
+;;
+;; Every other branch parses `(strip-source-preamble source)` and so returns
+;; text with no BOM/shebang. The no-forms branch handed `source` straight
+;; back, which made the function's contract depend on whether the file
+;; happened to contain a form. `meme format` re-attaches the preamble, so on
+;; a shebang-only file it wrote shebang+shebang — and again on the next run,
+;; until the file no longer parsed.
+;;
+;; Sovereign: this is m2clj's own copy of the fix, deliberately not shared
+;; with m1clj or clj-lang. m2clj's parse of the body differs (bare parens are
+;; list literals here), so the two langs can diverge on what "no forms" means
+;; without either having to move.
+;; ---------------------------------------------------------------------------
+
+(deftest format-m2clj-no-forms-branch-drops-the-preamble
+  (testing "a shebang-only file formats to the empty body"
+    (is (= "" (api/format-m2clj "#!/usr/bin/env bb\n" nil))))
+  (testing "a BOM-only file too — this was never shebang-specific"
+    (is (= "" (api/format-m2clj "﻿" nil))))
+  (testing "a preamble followed by form-less trivia keeps the trivia only"
+    (is (= "; note\n" (api/format-m2clj "#!/usr/bin/env bb\n; note\n" nil))))
+  (testing "the no-forms contract matches the branch that DOES have forms"
+    (is (= "println(1)" (api/format-m2clj "#!/usr/bin/env bb\nprintln(1)\n" nil))))
+  (testing "a bare paren IS a form in m2clj, so it takes the other branch"
+    ;; The sovereign discrimination: this input has no forms in m1clj (it is
+    ;; a parse error there) and one form here.
+    (is (= "(1 2 3)" (api/format-m2clj "#!/usr/bin/env bb\n(1 2 3)\n" nil))))
+  (testing "a form-less file with no preamble is returned unchanged"
+    (doseq [src ["" "\n   \n" "; one\n; two\n" "#_a\n"]]
+      (is (= src (api/format-m2clj src nil)) (pr-str src))))
+  (testing "idempotent — feeding the output back in is a no-op"
+    (doseq [src ["#!/usr/bin/env bb\n" "; one\n" "#_a\n" ""]]
+      (let [once (api/format-m2clj src nil)]
+        (is (= once (api/format-m2clj once nil)) (pr-str src))))))

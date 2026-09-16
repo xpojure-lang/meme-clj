@@ -109,3 +109,36 @@
              input (str (apply str (repeat depth "(")) "x" (apply str (repeat depth ")")))]
          (is (thrown-with-msg? Exception #"nesting depth"
                                (lang/clj->forms input)))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F18): `format-m1clj`'s no-forms branch returns the
+;; preamble-STRIPPED body, not the raw argument.
+;;
+;; Every other branch parses `(strip-source-preamble source)` and so returns
+;; text with no BOM/shebang. The no-forms branch handed `source` straight
+;; back, which made the function's contract depend on whether the file
+;; happened to contain a form. `meme format` re-attaches the preamble, so on
+;; a shebang-only file it wrote shebang+shebang — and again on the next run,
+;; until the file no longer parsed.
+;;
+;; Sovereign: m2clj and clj-lang carry the same row in their own api tests.
+;; ---------------------------------------------------------------------------
+
+(deftest format-m1clj-no-forms-branch-drops-the-preamble
+  (testing "a shebang-only file formats to the empty body"
+    (is (= "" (lang/format-m1clj "#!/usr/bin/env bb\n" nil))))
+  (testing "a BOM-only file too — this was never shebang-specific"
+    (is (= "" (lang/format-m1clj "﻿" nil))))
+  (testing "a preamble followed by form-less trivia keeps the trivia only"
+    (is (= "; note\n" (lang/format-m1clj "#!/usr/bin/env bb\n; note\n" nil))))
+  (testing "the no-forms contract matches the branch that DOES have forms"
+    ;; The point of the fix: neither branch re-emits the preamble, so a
+    ;; caller can prepend it once without knowing which branch ran.
+    (is (= "println(1)" (lang/format-m1clj "#!/usr/bin/env bb\nprintln(1)\n" nil))))
+  (testing "a form-less file with no preamble is returned unchanged"
+    (doseq [src ["" "\n   \n" "; one\n; two\n" "#_a\n"]]
+      (is (= src (lang/format-m1clj src nil)) (pr-str src))))
+  (testing "idempotent — feeding the output back in is a no-op"
+    (doseq [src ["#!/usr/bin/env bb\n" "; one\n" "#_a\n" ""]]
+      (let [once (lang/format-m1clj src nil)]
+        (is (= once (lang/format-m1clj once nil)) (pr-str src))))))

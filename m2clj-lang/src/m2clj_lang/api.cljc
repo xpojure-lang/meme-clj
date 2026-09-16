@@ -203,7 +203,12 @@
   (let [ast (m2clj->ast source opts)
         children (ast-root->children-with-trailing ast)]
     (if (empty? children)
-      source
+      ;; The preamble-stripped body, not `source`. Every other branch parses
+      ;; the stripped source and so returns text with no BOM/shebang; handing
+      ;; `source` back here was the one branch that re-emitted the preamble,
+      ;; and a caller that re-attaches it (`meme format`) doubled it on every
+      ;; run until the file no longer parsed.
+      (stages/strip-source-preamble source)
       (case (:style opts)
         "flat" (fmt-flat/format-forms children)
         "clj"  (fmt-flat/format-clj children)

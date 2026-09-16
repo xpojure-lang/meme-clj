@@ -531,3 +531,197 @@
       (is (str/includes? (str err-buf) "Cannot read file"))
       (is (not (str/includes? (str err-buf) "FileNotFoundException"))
           "raw Java exception must not surface to user"))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F2): flags must be position-independent.
+;;
+;; babashka.cli stops parsing options once :args->opts is exhausted and a
+;; further positional appears. Every file command bound a fixed `[:file]`, so
+;; a second filename terminated option parsing and silently swallowed
+;; `--check` / `--stdout` / `--out`: the command then WROTE when it had been
+;; told not to, and exited 0. `meme format a b --check` used as a CI gate
+;; rewrote the working tree and reported success.
+;;
+;; The fix is `(repeat :file)` — an infinite :args->opts never exhausts — plus
+;; `:coerce []` so each positional is collected instead of overwriting the
+;; last. `collect-file-args` then has to accept a vector.
+;; ---------------------------------------------------------------------------
+
+(deftest positional-spec-never-terminates-option-parsing
+  (let [spec @#'cli/file-spec]
+    (testing "the shared converter spec binds every positional to :file"
+      (is (= :file (first (:args->opts spec))))
+      (is (= :file (nth (:args->opts spec) 25))
+          "the seq must be unbounded, not a fixed-length vector"))
+    (testing ":coerce [] collects positionals instead of overwriting"
+      (is (= [] (get-in spec [:spec :file :coerce]))))))
+
+(deftest collect-file-args-accepts-a-vector-of-positionals
+  (let [collect #'cli/collect-file-args]
+    (testing "one positional yields both :file and :files"
+      (is (= {:file "a.m1clj" :files ["a.m1clj"]}
+             (collect {:opts {:file ["a.m1clj"]} :args []}))))
+    (testing "several positionals are all kept as inputs"
+      (is (= {:file "a.m1clj" :files ["a.m1clj" "b.m1clj" "c.m1clj"]}
+             (collect {:opts {:file ["a.m1clj" "b.m1clj" "c.m1clj"]} :args []}))))
+    (testing "flags parsed alongside the positionals survive"
+      (is (= {:check true :file "a.m1clj" :files ["a.m1clj" "b.m1clj"]}
+             (collect {:opts {:file ["a.m1clj" "b.m1clj"] :check true} :args []}))))
+    (testing "a bare scalar :file still works — nothing is left behind"
+      (is (= {:file "a.m1clj" :files ["a.m1clj"]}
+             (collect {:opts {:file "a.m1clj"} :args []}))))
+    (testing "leftover :args are appended as further inputs"
+      (is (= {:file "a.m1clj" :files ["a.m1clj" "b.m1clj"]}
+             (collect {:opts {:file ["a.m1clj"]} :args ["b.m1clj"]}))))
+    (testing "no positional at all yields neither key, so usage is printed"
+      (is (= {} (collect {:opts {} :args []})))
+      (is (= {:stdout true} (collect {:opts {:stdout true} :args []}))))
+    (testing ":file is retained for 2+ inputs — it is what get-lang resolves from"
+      ;; Dropping it made `meme format a.clj b.clj` fall through to the
+      ;; default guest and report "No matching files found." while
+      ;; `meme format a.clj` worked.
+      (is (= "a.clj" (:file (collect {:opts {:file ["a.clj" "b.clj"]} :args []})))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F18, F18b): render-output is the one place that decides
+;; the bytes, and it is pure — so --check and --stdout reach no writer.
+;;
+;; F18: `process-files` did `(str preamble (transform src))` while the guest's
+;; no-forms branch returned `src` — preamble included. A shebang-only file
+;; grew a copy of its shebang per run until it no longer parsed.
+;; F18b: the same branch also appended "\n" to a result that already ended in
+;; one, so any form-less file grew a byte per run and --check never converged.
+;; ---------------------------------------------------------------------------
+
+(deftest render-output-emits-the-preamble-exactly-once
+  (let [render #'cli/render-output]
+    (testing "in-place (out-path = path): the preamble is re-emitted once"
+      (is (= "#!/usr/bin/env bb\n"
+             (render identity "#!/usr/bin/env bb\n" "a.m1clj" "a.m1clj"))))
+    (testing "a converter (out-path not= path) drops the preamble"
+      (is (= "" (render identity "#!/usr/bin/env bb\n" "a.m1clj" "a.clj"))))
+    (testing "the transform never sees the preamble, so it cannot re-emit it"
+      (let [seen (atom nil)]
+        (render (fn [s] (reset! seen s) s) "#!/usr/bin/env bb\nbody\n" "a" "a")
+        (is (= "body\n" @seen))))
+    (testing "a BOM is a preamble too — F18 was never shebang-specific"
+      (is (= "﻿" (render identity "﻿" "a.m1clj" "a.m1clj"))))
+    (testing "even a transform that wrongly re-emits the preamble cannot double it"
+      ;; The structural guarantee: the body is what goes in, so there is
+      ;; nothing for a misbehaving guest to echo back.
+      (is (= "#!/usr/bin/env bb\nbody\n"
+             (render identity "#!/usr/bin/env bb\nbody\n" "a" "a"))))
+    (testing "idempotent: feeding the render back in produces the same bytes"
+      (let [once (render identity "#!/usr/bin/env bb\n" "a" "a")]
+        (is (= once (render identity once "a" "a")))))))
+
+(deftest render-output-appends-at-most-one-trailing-newline
+  (let [render #'cli/render-output]
+    (testing "a result with no trailing newline gets exactly one"
+      (is (= "(f x)\n" (render (constantly "(f x)") "src" "a" "b"))))
+    (testing "a result that already ends in a newline is left alone"
+      (is (= "(f x)\n" (render (constantly "(f x)\n") "src" "a" "b"))))
+    (testing "an empty render stays empty — an empty file is not made non-empty"
+      (is (= "" (render (constantly "") "" "a" "a"))))
+    (testing "form-less sources are byte-stable across repeated renders"
+      (doseq [content ["" "\n   \n\t\n" "; one\n; two\n" "#_a\n"]]
+        (let [once (render identity content "a" "a")]
+          (is (= content once) (str "first pass changed " (pr-str content)))
+          (is (= once (render identity once "a" "a"))
+              (str "second pass changed " (pr-str content))))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F15): output-path collisions fail the batch before any
+;; write. Two inputs differing only by extension mapped to one output path;
+;; each was reported converted, each overwrote the last, and the command
+;; exited 0 having destroyed all but one.
+;; ---------------------------------------------------------------------------
+
+(deftest colliding-output-paths-exit-before-writing
+  (let [check! #'cli/check-output-collisions!]
+    (testing "two inputs on one output path is an error naming both"
+      (let [exit (atom nil)
+            err  (java.io.StringWriter.)]
+        (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
+          (binding [*err* err]
+            (check! ["foo.clj" "foo.cljc"] #(str/replace % #"\.cljc?$" ".m1clj"))))
+        (is (= 1 @exit))
+        (is (str/includes? (str err) "same output path"))
+        (is (str/includes? (str err) "foo.clj"))
+        (is (str/includes? (str err) "foo.cljc"))))
+    (testing "distinct output paths are not a collision"
+      (let [exit (atom nil)]
+        (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
+          (check! ["a.clj" "b.clj"] #(str/replace % #"\.clj$" ".m1clj")))
+        (is (nil? @exit))))
+    (testing "an in-place command maps each file to itself and never collides"
+      (let [exit (atom nil)]
+        (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
+          (check! ["a.m1clj" "b.m1clj" "c.m1clj"] identity))
+        (is (nil? @exit))))))
+
+(deftest overlapping-inputs-are-deduplicated-not-reported-as-collisions
+  (let [dedupe #'cli/distinct-by-canonical-path
+        d (doto (File/createTempFile "meme-dedupe" "") (.delete) (.mkdirs))
+        a (File. d "a.m1clj")]
+    (.deleteOnExit d)
+    (spit a "println(1)\n")
+    (testing "the same file under two spellings collapses to one input"
+      (is (= 1 (count (dedupe [(.getPath a) (.getAbsolutePath a)])))))
+    (testing "the first spelling is the one kept"
+      (is (= [(.getPath a)] (dedupe [(.getPath a) (.getAbsolutePath a)]))))
+    (testing "genuinely distinct paths all survive, in order"
+      (is (= ["x.m1clj" "y.m1clj" "z.m1clj"]
+             (dedupe ["x.m1clj" "y.m1clj" "z.m1clj"]))))
+    (testing "an unresolvable path still de-duplicates against itself"
+      (is (= ["/no/such/meme/file.m1clj"]
+             (dedupe ["/no/such/meme/file.m1clj" "/no/such/meme/file.m1clj"]))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC3b / F14): `format --style clj` without --stdout wrote
+;; Clojure S-expressions into a .m1clj file in place, exited 0, and left a
+;; file the m1clj reader rejects — the tool could no longer read what it had
+;; just written. The refusal is lang-aware: clj-lang's canonical output IS
+;; Clojure, so it stays legal there.
+;; ---------------------------------------------------------------------------
+
+(deftest format-refuses-style-clj-without-stdout
+  (testing "an m1clj target is refused before the file is opened"
+    (let [f    (write-temp-meme! "defn(foo [x] +(x 1))\n")
+          orig (slurp f)
+          exit (atom nil)
+          err  (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [c] (reset! exit c)
+                                    (throw (ex-info "stop" {::stop true})))]
+        (binding [*err* err]
+          (try (cli/format-files {:file (.getAbsolutePath f) :style "clj"})
+               (catch clojure.lang.ExceptionInfo e
+                 (when-not (::stop (ex-data e)) (throw e))))))
+      (is (= 1 @exit))
+      (is (str/includes? (str err) "--style clj"))
+      (is (= orig (slurp f)) "the file is byte-identical")))
+  (testing "--check does not license it either"
+    (let [f    (write-temp-meme! "defn(foo [x] +(x 1))\n")
+          exit (atom nil)]
+      (with-redefs [cli/cli-exit! (fn [c] (reset! exit c)
+                                    (throw (ex-info "stop" {::stop true})))]
+        (binding [*err* (java.io.StringWriter.)]
+          (try (cli/format-files {:file (.getAbsolutePath f) :style "clj" :check true})
+               (catch clojure.lang.ExceptionInfo e
+                 (when-not (::stop (ex-data e)) (throw e))))))
+      (is (= 1 @exit))))
+  (testing "--stdout makes it legal again"
+    (let [f   (write-temp-meme! "defn(foo [x] +(x 1))\n")
+          out (java.io.StringWriter.)]
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* out]
+          (cli/format-files {:file (.getAbsolutePath f) :style "clj" :stdout true})))
+      (is (= "(defn foo [x] (+ x 1))\n" (str out)))))
+  (testing "clj-lang is allowed to write its own surface in place"
+    (let [f (File/createTempFile "meme-style-clj" ".clj")]
+      (.deleteOnExit f)
+      (spit f "(defn   foo   [x]   (+ x 1))\n")
+      (with-redefs [cli/cli-exit! (fn [_] nil)]
+        (binding [*out* (java.io.StringWriter.)]
+          (cli/format-files {:file (.getAbsolutePath f) :style "clj"})))
+      (is (= "(defn foo [x] (+ x 1))\n" (slurp f))))))
