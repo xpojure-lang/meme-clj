@@ -9,6 +9,39 @@
 (def ^:private vendor-dir "test/vendor")
 
 ;; ---------------------------------------------------------------------------
+;; Refusal baselines — the third bucket
+;;
+;; RC4 makes the printer throw `:m1clj/unrepresentable-head` instead of
+;; emitting text whose documented reading is a different form. A call head
+;; written `^meta f`, `` `f `` or `#tag f` has no sound spelling in an
+;; M-expression surface: a prefix binds to the next complete form INCLUDING
+;; its call suffix, so `^String f(x)` re-reads with the tag on the enclosing
+;; list rather than on `f`.
+;;
+;; A refusal is NOT a roundtrip failure, so it does not fail this gate. It is
+;; also not free, so it does not go unmeasured: each project pins the number
+;; of top-level forms it refuses, and the gate is a ratchet in the same idiom
+;; as `vendor_cross_check_test`'s parity baselines. Exceeding a baseline is a
+;; regression — RC4 widened onto a shape it should have kept. Coming in under
+;; one means a later batch found a sound spelling; lower the constant.
+;;
+;; Every refused form here is a hinted head — `(^String [x] x)` arity bodies,
+;; `^{:once true} fn*`, `(^long f x)`. None of them round-tripped before RC4
+;; either: the tag silently relocated to the enclosing list, where `=` and
+;; `pr-str` both reported success. The refusal makes a pre-existing defect
+;; loud; it does not remove working behaviour.
+;; ---------------------------------------------------------------------------
+
+(def ^:private refusal-baselines
+  {"core.async" 2
+   "specter"    0
+   "malli"      3
+   "ring"       5
+   "clj-http"   0
+   "medley"     0
+   "hiccup"     3})
+
+;; ---------------------------------------------------------------------------
 ;; Per-project roundtrip test
 ;; ---------------------------------------------------------------------------
 
@@ -22,11 +55,13 @@
         total-forms (reduce + (map :total results))
         total-succeeded (reduce + (map #(count (:succeeded %)) results))
         total-failed (reduce + (map #(count (:failed %)) results))
+        total-refused (reduce + (map #(count (:refused %)) results))
         total-read-errors (reduce + (map #(count (:read-errors %)) results))
         passed-files (count (filter #(and (zero? (count (:failed %)))
                                           (zero? (count (:read-errors %))))
                                     results))
         problem-files (filter #(or (pos? (count (:failed %)))
+                                   (pos? (count (:refused %)))
                                    (pos? (count (:read-errors %))))
                               results)]
     {:project project-name
@@ -35,6 +70,7 @@
      :total-forms total-forms
      :succeeded-forms total-succeeded
      :failed-forms total-failed
+     :refused-forms total-refused
      :read-errors total-read-errors
      :file-details results
      :problem-file-details problem-files}))
@@ -42,18 +78,25 @@
 (defn- report-project
   "Print a human-readable report for a project result."
   [{:keys [project total-files passed-files total-forms succeeded-forms
-           read-errors problem-file-details]}]
-  (println (format "\n=== %s === files: %d/%d  forms: %d/%d%s"
+           refused-forms read-errors problem-file-details]}]
+  (println (format "\n=== %s === files: %d/%d  forms: %d/%d%s%s"
                    project passed-files total-files
                    succeeded-forms total-forms
+                   (if (pos? refused-forms)
+                     (format "  (refused: %d)" refused-forms)
+                     "")
                    (if (pos? read-errors)
                      (format "  (read-errors: %d)" read-errors)
                      "")))
-  (doseq [{:keys [path failed read-errors]} problem-file-details]
+  (doseq [{:keys [path failed refused read-errors]} problem-file-details]
     (when (seq failed)
       (println (format "  ROUNDTRIP-FAIL %s (%d forms)" path (count failed)))
       (doseq [{:keys [name error]} failed]
         (println (format "    - %s: %s" name error))))
+    (when (seq refused)
+      (println (format "  REFUSED %s (%d forms)" path (count refused)))
+      (doseq [{:keys [name refused]} refused]
+        (println (format "    - %s: %s" name refused))))
     (when (seq read-errors)
       (println (format "  READ-ERROR %s (%d forms)" path (count read-errors)))
       (doseq [{:keys [read-error]} read-errors]
@@ -88,7 +131,18 @@
              ;; Roundtrip failures ARE meme's fault — these must be zero
              (is (zero? (:failed-forms result#))
                  (str ~project-name " — "
-                      (:failed-forms result#) " forms failed roundtrip"))))))))
+                      (:failed-forms result#) " forms failed roundtrip"))
+             ;; Refusals are deliberate, but ratcheted — see refusal-baselines.
+             (let [baseline# (get refusal-baselines ~project-name 0)]
+               (is (<= (:refused-forms result#) baseline#)
+                   (str ~project-name " — " (:refused-forms result#)
+                        " forms refused as unrepresentable call heads;"
+                        " baseline is " baseline#
+                        ". A REGRESSION raised the count: RC4's refusal"
+                        " widened onto a head it should have kept."))
+               (when (< (:refused-forms result#) baseline#)
+                 (println (format "  NOTE: %s refuses %d forms, baseline %d — lower it."
+                                  ~project-name (:refused-forms result#) baseline#))))))))))
 
 (defvendortest "core.async")
 (defvendortest "specter")

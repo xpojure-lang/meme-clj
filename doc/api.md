@@ -61,6 +61,28 @@ Print a sequence of Clojure forms as m1clj text. All platforms.
 
 **Note:** Reference types (atoms, refs, agents) print as `#object[...]` which cannot be round-tripped. This matches Clojure's own behavior.
 
+**Throws `:m1clj/unrepresentable-head`** when a call head is written with a
+notation that has no sound M-expression spelling — a syntax-quote, a tagged
+literal, or a metadata-carrying head. In m1clj a prefix notation binds to the
+next complete form *including* its call suffix, so `^String f(x)` would read
+with the tag on the enclosing list rather than on `f`. Heads that do have an
+exact spelling are re-spelled instead: `'f` → `quote(f)`, `@f` →
+`clojure.core/deref(f)`, `#'f` → `var(f)`, `~f` → `clojure.core/unquote(f)`,
+`~@f` → `clojure.core/unquote-splicing(f)`. Self-delimiting heads (`#()`,
+`#{}`, `#:ns{}`, `#?()`, `#""`, `[]`, `{}`, nested calls, atoms) are
+untouched, and so is every self-delimiting dispatch whose rendering starts
+with `#` (`#{}`, `#""`, `#()`, `#:ns{}`, `#?()`) — a tag is a symbol, and the
+character after the `#` is what tells them apart.
+
+Metadata is checked before the re-spellings and for every head shape, because
+a re-spelling is built from the head's inner form and would drop it silently.
+
+Every offending site in one call is collected and reported together, with
+duplicates removed: `:line`/`:col` name the first, `:sites` lists them all,
+and `:secondary` carries the rest in the shape
+`meme.tools.clj.errors/format-error` renders. See
+`doc/design-decisions.md` → *Syntactic transparency*.
+
 ```clojure
 (forms->m1clj ['(+ 1 2 3)])
 ;=> "+(1 2 3)"
@@ -154,6 +176,11 @@ Options: same as `m1clj->forms` (`:resolve-keyword`, `:resolve-symbol`).
 ```
 
 Convert a Clojure source string to m1clj source string. All platforms — routes through the AST tier (`clj->ast` then printer in `:m1clj` mode), so reader sugar, namespaced-map prefixes, and set source order are preserved.
+
+**Throws `:m1clj/unrepresentable-head`** on a call head with no sound m1clj
+spelling — see `forms->m1clj` above for the full rule. `m1clj->clj` and
+`forms->clj` are unaffected: an S-expression delimits its own head, so every
+notation is sound in `:clj` mode.
 
 ```clojure
 (clj->m1clj "(defn f [x] (+ x 1))")

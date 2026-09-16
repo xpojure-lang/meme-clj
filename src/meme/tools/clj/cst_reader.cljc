@@ -262,8 +262,15 @@
     (list 'clojure.core/deref (read-node (:form node) opts))
 
     :syntax-quote
+    ;; Carries its token location, like its two siblings below. The expander
+    ;; uses it as the fallback `loc` for anything inside the syntax-quote
+    ;; that has no position of its own — Clojure's list spelling
+    ;; `(clojure.core/unquote-splicing f)` is a plain list and carries none,
+    ;; so without this its "splice not in list" error prints with no line,
+    ;; no column and no caret.
     (let [form (read-node (:form node) opts)]
-      (forms/->CljSyntaxQuote form))
+      (with-meta (forms/->CljSyntaxQuote form)
+        (tok-loc (:token node))))
 
     :unquote
     (let [form (read-node (:form node) opts)]

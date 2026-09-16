@@ -139,7 +139,7 @@ The generic parser engine, scanlet builders, and render engine live in `meme.too
 
 The printer/formatter split follows a three-layer model. Each layer owns one concern; they compose via plain data:
 
-1. **Notation** (`m1clj-lang.printer`) — how a call renders (parens, delimiter placement, `:m1clj` vs `:clj` output mode). Knows nothing about form names or slot semantics beyond the fallback recursion.
+1. **Notation** (`m1clj-lang.printer`) — how a call renders (parens, delimiter placement, `:m1clj` vs `:clj` output mode). Knows nothing about form names or slot semantics beyond the fallback recursion. Bounded by soundness at one seam: `call-head-doc` may preserve a head's notation only when re-reading the emitted text yields the same form, so a prefix head is re-spelled as an explicit call (`@f` → `clojure.core/deref(f)`) or refused with `:m1clj/unrepresentable-head`. Sovereign copy per M-expression guest; clj-lang needs none, since an S-expression delimits its own head.
 2. **Form-shape** (`m1clj-lang.form-shape`) — what the parts of a special form *mean*. A registry maps head symbols to decomposers; each decomposer produces `[[slot-name value] ...]`. Lang-owned: each lang carries its own registry. See `m1clj-lang/CLAUDE.md` for the slot vocabulary.
 3. **Style** (`m1clj-lang.formatter.canon/style` and alternatives) — opinions *per slot name*, not per form. `:head-line-slots` keeps named slots with the call head on break; `:force-open-space-for` controls the `head( ` convention; `:slot-renderers` overrides the printer defaults for `:bindings`/`:clause`/custom slots.
 

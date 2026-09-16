@@ -263,3 +263,51 @@
   (testing "F21: metadata deeper inside a body survives too"
     (let [out (forms/normalize-bare-percent (list '.length (with-meta '% {:tag 'String})))]
       (is (= {:tag 'String} (meta (second out)))))))
+
+;; ============================================================
+;; The two spellings of an unquote (sq-unquote? / sq-unquote-splicing? /
+;; sq-unquote-target)
+;;
+;; Clojure's reader lowers `~x` to the LIST `(clojure.core/unquote x)` and
+;; `LispReader/isUnquote` tests exactly that shape. meme's reader lowers it
+;; to a `CljUnquote` record so the printer can put the `~` back. Both are the
+;; same form, so syntax-quote expansion must accept either — and the printer
+;; must NOT, which is why `unquote?` above stays the record test.
+;; ============================================================
+
+(deftest sq-unquote-accepts-both-spellings
+  (testing "the record spelling"
+    (is (forms/sq-unquote? (forms/->CljUnquote 'f)))
+    (is (forms/sq-unquote-splicing? (forms/->CljUnquoteSplicing 'f)))
+    (is (= 'f (forms/sq-unquote-target (forms/->CljUnquote 'f)))))
+  (testing "Clojure's own list spelling"
+    (is (forms/sq-unquote? '(clojure.core/unquote f)))
+    (is (forms/sq-unquote-splicing? '(clojure.core/unquote-splicing f)))
+    (is (= 'f (forms/sq-unquote-target '(clojure.core/unquote f))))
+    (is (= 'f (forms/sq-unquote-target '(clojure.core/unquote-splicing f)))))
+  (testing "length is NOT checked, matching LispReader/isUnquote"
+    ;; Measured against the oracle: `(clojure.core/unquote f g) reads as f.
+    (is (forms/sq-unquote? '(clojure.core/unquote f g)))
+    (is (= 'f (forms/sq-unquote-target '(clojure.core/unquote f g)))))
+  (testing "an unqualified `unquote` head is not an unquote"
+    ;; Measured: `(unquote f) is an ordinary list in Clojure.
+    (is (not (forms/sq-unquote? '(unquote f))))
+    (is (not (forms/sq-unquote-splicing? '(unquote-splicing f)))))
+  (testing "ordinary values are not unquotes"
+    (doseq [x ['f :k 1 "s" nil true [] {} #{} '() '(f x)]]
+      (is (not (forms/sq-unquote? x)) (pr-str x))
+      (is (not (forms/sq-unquote-splicing? x)) (pr-str x))))
+  (testing "the two spellings do not cross"
+    (is (not (forms/sq-unquote? '(clojure.core/unquote-splicing f))))
+    (is (not (forms/sq-unquote-splicing? '(clojure.core/unquote f))))
+    (is (not (forms/sq-unquote? (forms/->CljUnquoteSplicing 'f))))))
+
+(deftest unquote-stays-the-record-test-for-printers
+  ;; The printers decide whether to emit `~` from `unquote?`. Broadening it
+  ;; would make a literal `(clojure.core/unquote f)` print as `~f`, which
+  ;; Clojure's own printer does not do — and in call-head position that is
+  ;; the F3 corruption all over again.
+  (is (forms/unquote? (forms/->CljUnquote 'f)))
+  (is (not (forms/unquote? '(clojure.core/unquote f))))
+  (is (forms/unquote-splicing? (forms/->CljUnquoteSplicing 'f)))
+  (is (not (forms/unquote-splicing? '(clojure.core/unquote-splicing f)))))

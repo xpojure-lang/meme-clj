@@ -355,3 +355,55 @@
   (testing "F4: shapes without a reader conditional are unchanged"
     (is (= "(fn [] 42)" (m2/m2clj->clj "#(42)" nil)))
     (is (= "(fn [%1] %1)" (m2/m2clj->clj "#(%)" nil)))))
+
+;; ---------------------------------------------------------------------------
+;; Call heads — the soundness rule (F20, F3)
+;;
+;; m2clj's bare-paren canonicalisation is right everywhere EXCEPT head
+;; position. `((quote f) x)` rendered as `'f(x)`, where the tick swallows the
+;; whole call and the form comes back as `(quote (f x))` — a case m1clj
+;; passed and m2clj failed. That asymmetry is F20, and it is the sovereignty
+;; tax made concrete: the same defect family, present in one guest's printer
+;; and not the other's, so the fix is a second sovereign copy rather than a
+;; lifted module.
+;; ---------------------------------------------------------------------------
+
+(deftest quote-head-is-spelled-out-not-re-sugared
+  (testing "F20: an explicit (quote f) head keeps its form"
+    (is (= "quote(f)(x)" (m2/clj->m2clj "((quote f) x)")))
+    (is (= ['((quote f) x)] (m2/m2clj->forms "quote(f)(x)"))))
+  (testing "the plain-form path agrees with the AST path"
+    (is (= "quote(f)(x)" (flat/format-forms [(list (list 'quote 'f) 'x)]))))
+  (testing "a quoted non-empty list head keeps the bare paren — it delimits itself"
+    (is (= "(a b)(x)" (m2/clj->m2clj "((quote (a b)) x)")))
+    (is (= ['((quote (a b)) x)] (m2/m2clj->forms "(a b)(x)"))))
+  (testing "and outside head position nothing changes"
+    (is (= "f('g)" (m2/clj->m2clj "(f (quote g))")))
+    (is (= "f((a b))" (m2/clj->m2clj "(f (quote (a b)))")))))
+
+(deftest prefix-call-heads-are-rewritten-or-refused
+  (testing "rewritten to an exact explicit spelling"
+    (is (= "clojure.core/deref(f)(x)" (m2/clj->m2clj "(@f x)")))
+    (is (= "quote(f)(x)"              (m2/clj->m2clj "('f x)")))
+    (is (= "var(f)(x)"                (m2/clj->m2clj "(#'f x)")))
+    (doseq [[src expected] [["(@f x)"  '((clojure.core/deref f) x)]
+                            ["('f x)"  '((quote f) x)]
+                            ["(#'f x)" '((var f) x)]]]
+      (is (= [expected] (m2/m2clj->forms (m2/clj->m2clj src))) src)))
+  (testing "rewritten to the list spelling Clojure's own reader produces"
+    (is (= "`clojure.core/unquote(f)(x)"           (m2/clj->m2clj "`(~f x)")))
+    (is (= "`clojure.core/unquote-splicing(f)(x)"  (m2/clj->m2clj "`(~@f x)"))))
+  (testing "refused — no sound spelling exists"
+    (doseq [[src notation] [[(str "(" \` "f x)")       "`"]
+                            ["(#inst \"2020-01-01\" x)" "#inst"]
+                            ["(^{:tag String} f x)"     "^meta"]]]
+      (let [e (try (m2/clj->m2clj src) nil
+                   (catch #?(:clj Throwable :cljs :default) ex ex))]
+        (is (some? e) src)
+        (when e
+          (is (= :m1clj/unrepresentable-head (:type (ex-data e))) src)
+          (is (= notation (:notation (ex-data e))) src)))))
+  (testing "self-delimiting heads are untouched"
+    (doseq [src ["((var f) x)" "((f g) x)" "(#(inc %) x)" "(#{1} x)"
+                 "([] x)" "({} x)" "(\"str\" x)" "(:kw x)" "(1 x)" "(nil x)"]]
+      (is (string? (m2/clj->m2clj src)) src))))

@@ -396,6 +396,24 @@ All of these work exactly as in Clojure:
   `'nil(1 2)` produces `(quote (nil 1 2))`. Bare parentheses without a head
   remain an error: `'(1 2)` fails — write `'list(1 2)` or `list(1 2)` instead.
 
+- **A prefix notation cannot name a call head.** The rule above is the
+  reader's, and it is unchanged: `@f(x)` *is* `@(f x)`. What follows from it
+  is a rule for the printer. To write a call whose head is `@f`, the head
+  must be spelled as a call of its own — `clojure.core/deref(f)(x)` — and
+  that is what `bb meme to-m1clj` emits. The same holds for `'f` →
+  `quote(f)`, `#'f` → `var(f)`, `~f` → `clojure.core/unquote(f)` and `~@f` →
+  `clojure.core/unquote-splicing(f)`.
+
+  Three notations have no such spelling — a syntax-quoted head (`` `f ``), a
+  tagged-literal head (`#inst "2020" f`), and a metadata-carrying head
+  (`^String f`). Converting Clojure that contains one reports the file and
+  line and refuses, rather than emitting text that means something else. The
+  fix is in the source: move the notation off the head. No converter flag
+  changes it — `--style clj` is an option of `meme format`, which emits
+  Clojure and so never hits the rule. Heads that delimit themselves —
+  `#()`, `#{}`, `#:ns{}`, `#?()`, `#""`, `[]`, `{}`, a nested call, or any
+  atom — are written exactly as they are.
+
 - **Backtick uses m1clj syntax inside.** Syntax-quote (`` ` ``) is parsed natively.
   `~` (unquote) and `~@` (unquote-splicing) work as prefix operators.
   Example: `` `if(~test do(~@body)) ``

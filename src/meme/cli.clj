@@ -217,6 +217,7 @@
           ;; on those paths and is not an error there.
           _ (when-not (or stdout check)
               (check-output-collisions! expanded out-path-fn))
+          banner-stdout? (and stdout (> (count expanded) 1))
           process-one
           (fn [path]
             (let [src (try (slurp path) (catch Exception _ nil))]
@@ -227,7 +228,16 @@
                       ;; a writer because there is no writer on its branch.
                       render (fn [] (render-output transform src path out))]
                   (cond
-                    stdout (do (print (render)) (flush) :ok)
+                    ;; Several inputs concatenated onto one stream need to
+                    ;; say where each part came from, or the result is a
+                    ;; blob that names none of its sources. A banner is
+                    ;; ordinary comment trivia, so the output stays
+                    ;; parseable; `render-output` guarantees the trailing
+                    ;; newline that keeps the next banner on its own line.
+                    ;; Single-file --stdout is unchanged.
+                    stdout (do (when banner-stdout?
+                                 (println (str ";; ==> " path)))
+                               (print (render)) (flush) :ok)
                     ;; :dirty, not :fail — "needs reformatting" and "could
                     ;; not be processed" are different outcomes and the
                     ;; summary reports them separately. Both still exit 1.

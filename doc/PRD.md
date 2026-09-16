@@ -132,6 +132,7 @@ differ between guests.
 | R30 | Syntax-quote parsed natively — m1clj syntax inside `` ` `` | Done |
 | R31 | Zero `read-string` delegation — all values resolved natively | Done |
 | R32 | `::kw` and `#::alias{}` resolved at read time against the live namespace on every eval path; unregistered aliases throw as `clojure.core` does | Done |
+| R33 | A call head's notation is preserved only when re-reading the emitted text yields the same form: `'f`/`@f`/`#'f` and `~f`/`~@f` in head position are re-spelled as explicit calls; `` `f ``/`#tag f`/`^meta f` throw `:m1clj/unrepresentable-head` | Done |
 
 ### Printer
 
@@ -269,6 +270,32 @@ m1clj rules inside. No opaque regions.
   can materialize for a non-current platform. `:default` is respected as
   a fallback. `#?@` inside map literals is not supported at read time
   (same limitation as Clojure's `:read-cond :preserve`).
+
+- **Call heads: three notations cannot be converted.** A prefix notation in
+  call-head position binds to the next complete form *including* its call
+  suffix, so `@f(x)` reads as `@(f x)`. Where an exact explicit-call
+  spelling exists the printer emits it — `'f` → `quote(f)`, `@f` →
+  `clojure.core/deref(f)`, `#'f` → `var(f)`, and `~f` / `~@f` → the list
+  form Clojure's own reader produces. Where none exists — a syntax-quote,
+  a tagged literal, or a metadata-carrying head — `clj->m1clj`,
+  `forms->m1clj` and `format-m1clj-forms` throw
+  `:m1clj/unrepresentable-head` rather than emit text whose documented
+  reading is a different form. `bb meme to-m1clj` reports the file and
+  every offending line, converts the rest of the batch, and exits 1. The
+  remedy is to move the notation off the head in the source — bind it to a
+  name, or write the head as a call of its own. There is no converter flag
+  that changes this: `--style clj` belongs to `meme format`, which the
+  refusal never reaches, because an S-expression delimits its own head and
+  `:clj` output mode passes every notation through.
+
+  The metadata case reaches ordinary code: `(defn f (^String [x] x) …)`,
+  `(reify P (^String m [this] …))` and `^{:once true} fn*` all have a
+  metadata-carrying head. **None of these round-tripped before**, either —
+  the tag relocated silently from the head onto the enclosing list, where
+  `=` and `pr-str` both reported success. The refusal makes a pre-existing
+  defect visible; it does not withdraw working behaviour. Measured over the
+  252 distinct vendored files: 13 top-level forms refuse, against 44 deref
+  and var heads the same rule repairs.
 
 - **Nesting depth limit.** The parser enforces a maximum nesting depth of
   512 levels. Exceeding this produces a clear error. This prevents stack

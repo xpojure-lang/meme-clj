@@ -122,7 +122,12 @@
     (list 'var inner)))
 
 (defn- lower-syntax-quote [n opts]
-  (forms/->CljSyntaxQuote (ast->form (:form n) opts)))
+  ;; Carries its position, like the two unquote lowerings below, so the AST
+  ;; path and the form path agree (meme.tools.clj.ast.equivalence-test) and
+  ;; the expander has a fallback `loc` for anything inside the syntax-quote
+  ;; that has no position of its own.
+  (with-meta (forms/->CljSyntaxQuote (ast->form (:form n) opts))
+    (or (:pos n) {})))
 
 (defn- lower-unquote [n opts]
   (with-meta (forms/->CljUnquote (ast->form (:form n) opts))

@@ -89,10 +89,19 @@
     ;; Nested `~~x` (two unquotes that would overshoot the enclosing ``` ` ```
     ;; levels) is validated at the outer pipeline stage by checking for
     ;; leftover CljUnquote / CljUnquoteSplicing records in the final forms.
-    (forms/unquote? form)
-    (expand-syntax-quotes (:form form) (assoc opts :inside-sq true))
+    (forms/sq-unquote? form)
+    (expand-syntax-quotes (forms/sq-unquote-target form) (assoc opts :inside-sq true))
 
-    ;; NOTE: ~@ rejection moved to bottom of cond — maps handle ~@ values via splice.
+    ;; UnquoteSplicing standing alone — error. Clojure's SyntaxQuoteReader
+    ;; tests isUnquote then isUnquoteSplicing before it looks at collections,
+    ;; and this branch must keep that order: the list spelling
+    ;; `(clojure.core/unquote-splicing f)` IS a seq, so below the seq? branch
+    ;; it would expand as an ordinary list instead of raising "splice not in
+    ;; list". It also has to precede map?, since defrecords satisfy map?.
+    (forms/sq-unquote-splicing? form)
+    (errors/meme-error "Unquote-splicing (~@) must be inside a collection in syntax-quote"
+                       (let [form-loc (select-keys (meta form) [:line :col])]
+                         (if (seq form-loc) form-loc loc)))
 
     ;; Symbol — gensym first, then resolve, then quote (matches Clojure order).
     ;; Gensym: foo# → foo__NNN__auto__ (only unqualified).
@@ -116,11 +125,11 @@
       (list 'clojure.core/list)
       (let [items (mapv (fn [item]
                           (cond
-                            (forms/unquote-splicing? item)
-                            (expand-unquoted-form (:form item) opts)
-                            (forms/unquote? item)
+                            (forms/sq-unquote-splicing? item)
+                            (expand-unquoted-form (forms/sq-unquote-target item) opts)
+                            (forms/sq-unquote? item)
                             (list 'clojure.core/list
-                                  (expand-unquoted-form (:form item) opts))
+                                  (expand-unquoted-form (forms/sq-unquote-target item) opts))
                             :else
                             (list 'clojure.core/list (expand-sq item opts loc))))
                         form)
@@ -132,11 +141,11 @@
     (vector? form)
     (let [items (mapv (fn [item]
                         (cond
-                          (forms/unquote-splicing? item)
-                          (expand-unquoted-form (:form item) opts)
-                          (forms/unquote? item)
+                          (forms/sq-unquote-splicing? item)
+                          (expand-unquoted-form (forms/sq-unquote-target item) opts)
+                          (forms/sq-unquote? item)
                           (list 'clojure.core/list
-                                (expand-unquoted-form (:form item) opts))
+                                (expand-unquoted-form (forms/sq-unquote-target item) opts))
                           :else
                           (list 'clojure.core/list (expand-sq item opts loc))))
                       form)
@@ -171,13 +180,6 @@
     (forms/clj-reader-conditional? form)
     (list 'quote form)
 
-    ;; UnquoteSplicing outside a collection — error.
-    ;; Must be before map? since defrecords (like CljUnquoteSplicing) satisfy map?.
-    (forms/unquote-splicing? form)
-    (errors/meme-error "Unquote-splicing (~@) must be inside a collection in syntax-quote"
-                       (let [form-loc (select-keys (meta form) [:line :col])]
-                         (if (seq form-loc) form-loc loc)))
-
     ;; Map — expand to (apply hash-map (concat ...))
     ;; RT3-F3: wrap in with-meta when user metadata is present
     ;; Handles ~@ in value position: `{:a ~@xs} → (apply hash-map (concat (list :a) xs))
@@ -185,15 +187,15 @@
     (let [items (into [] (mapcat (fn [[k v]]
                                    (cond
                                      ;; Both key and value are ~@ spliced
-                                     (and (forms/unquote-splicing? k)
-                                          (forms/unquote-splicing? v))
-                                     [(expand-unquoted-form (:form k) opts)
-                                      (expand-unquoted-form (:form v) opts)]
-                                     (forms/unquote-splicing? v)
+                                     (and (forms/sq-unquote-splicing? k)
+                                          (forms/sq-unquote-splicing? v))
+                                     [(expand-unquoted-form (forms/sq-unquote-target k) opts)
+                                      (expand-unquoted-form (forms/sq-unquote-target v) opts)]
+                                     (forms/sq-unquote-splicing? v)
                                      [(list 'clojure.core/list (expand-sq k opts loc))
-                                      (expand-unquoted-form (:form v) opts)]
-                                     (forms/unquote-splicing? k)
-                                     [(expand-unquoted-form (:form k) opts)
+                                      (expand-unquoted-form (forms/sq-unquote-target v) opts)]
+                                     (forms/sq-unquote-splicing? k)
+                                     [(expand-unquoted-form (forms/sq-unquote-target k) opts)
                                       (list 'clojure.core/list (expand-sq v opts loc))]
                                      :else
                                      [(list 'clojure.core/list (expand-sq k opts loc))
@@ -209,8 +211,8 @@
     (set? form)
     (let [items (mapv (fn [item]
                         (cond
-                          (forms/unquote-splicing? item)
-                          (expand-unquoted-form (:form item) opts)
+                          (forms/sq-unquote-splicing? item)
+                          (expand-unquoted-form (forms/sq-unquote-target item) opts)
                           :else
                           (list 'clojure.core/list (expand-sq item opts loc))))
                       form)

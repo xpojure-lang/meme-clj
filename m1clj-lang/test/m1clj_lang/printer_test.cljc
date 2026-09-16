@@ -4,6 +4,7 @@
    formatter/canon_test; these tests target specific printer contracts."
   (:require [clojure.test :refer [deftest is testing]]
             [m1clj-lang.printer :as printer]
+            [m1clj-lang.api :as api]
             [m1clj-lang.form-shape :as form-shape]
             [meme.tools.clj.ast.nodes :as nodes]
             [meme.tools.render :as render]))
@@ -176,3 +177,46 @@
   (testing "unknown tagged literal renders via the plain-form branch (JVM + CLJS)"
     (is (= "#foo/bar [1 2]" (render-at (tagged-literal 'foo/bar [1 2]) ##Inf)))
     (is (= "#inst \"2024-01-01\"" (render-at (tagged-literal 'inst "2024-01-01") ##Inf)))))
+
+;; ---------------------------------------------------------------------------
+;; Call heads — the soundness rule (F3)
+;;
+;; A prefix notation binds to the next complete form INCLUDING its call
+;; suffix, so `@f(x)` reads as `@(f x)`. Preserving the user's prefix on a
+;; call head therefore emits text whose documented reading is a different
+;; form. The printer re-spells where an exact spelling exists and refuses
+;; where none does.
+;; ---------------------------------------------------------------------------
+
+(deftest prefix-call-heads-are-rewritten-or-refused
+  (testing "rewritten to an exact explicit spelling"
+    (is (= "clojure.core/deref(f)(x)" (api/clj->m1clj "(@f x)")))
+    (is (= "quote(f)(x)"              (api/clj->m1clj "('f x)")))
+    (is (= "var(f)(x)"                (api/clj->m1clj "(#'f x)")))
+    (testing "and the rewrite nests"
+      (is (= "clojure.core/deref(atom(inc))(1)" (api/clj->m1clj "(@(atom inc) 1)")))))
+  (testing "rewritten to the list spelling Clojure's own reader produces"
+    (is (= "`clojure.core/unquote(f)(x)"          (api/clj->m1clj "`(~f x)")))
+    (is (= "`clojure.core/unquote-splicing(f)(x)" (api/clj->m1clj "`(~@f x)"))))
+  (testing "refused — no sound spelling exists"
+    (doseq [[src notation] [[(str "(" \` "f x)")       "`"]
+                            ["(#inst \"2020-01-01\" x)" "#inst"]
+                            ["(^{:tag String} f x)"     "^meta"]]]
+      (let [e (try (api/clj->m1clj src) nil
+                   (catch #?(:clj Throwable :cljs :default) ex ex))]
+        (is (some? e) src)
+        (when e
+          (is (= :m1clj/unrepresentable-head (:type (ex-data e))) src)
+          (is (= notation (:notation (ex-data e))) src)
+          (is (contains? (ex-data e) :line) src)))))
+  (testing ":clj mode passes every notation through — parens delimit the head"
+    ;; The seam is mode-gated. An S-expression delimits its own head, so
+    ;; there is nothing to rewrite and nothing to refuse, and `m1clj->clj`
+    ;; must keep working on sources the m1clj surface refuses.
+    (is (= "(^String f x)"
+           (render-clj (list (with-meta 'f {:tag 'String}) 'x) ##Inf)))
+    (is (= "((clojure.core/deref f) x)"
+           (render-clj (list (list 'clojure.core/deref 'f) 'x) ##Inf)))
+    (is (= "^{:tag String} (f x)"
+           (api/m1clj->clj "^{:tag String} f(x)"))
+        "m1clj source whose metadata is on the CALL still converts")))

@@ -508,3 +508,56 @@
       (is (= 'quote (first r)))
       #?(:clj  (is (instance? java.util.regex.Pattern (second r)))
          :cljs (is (instance? js/RegExp (second r)))))))
+
+;; ---------------------------------------------------------------------------
+;; Both spellings of an unquote expand alike (RC4 / F3)
+;;
+;; The printer re-spells an unquote in call-head position as
+;; `clojure.core/unquote(f)`, because a `~` there would bind to the whole
+;; call. That rewrite is only sound if the expander treats the list spelling
+;; the way Clojure's SyntaxQuoteReader does. Each test below fails on a
+;; one-line revert of the corresponding expander change.
+;; ---------------------------------------------------------------------------
+
+(defn- sq
+  "Expand a syntax-quoted form built around `inner`."
+  [inner]
+  (first (expander/expand-forms [(forms/->CljSyntaxQuote inner)])))
+
+(deftest list-spelled-unquote-expands-like-the-record
+  (testing "in head position — the shape RC4 emits"
+    (is (= (sq (list (forms/->CljUnquote 'f) 'x))
+           (sq (list '(clojure.core/unquote f) 'x)))))
+  (testing "in argument position"
+    (is (= (sq (list 'f (forms/->CljUnquote 'a)))
+           (sq (list 'f '(clojure.core/unquote a))))))
+  (testing "standing alone — `(clojure.core/unquote f) is f"
+    (is (= (sq (forms/->CljUnquote 'f))
+           (sq '(clojure.core/unquote f))))
+    (is (= 'f (sq '(clojure.core/unquote f)))))
+  (testing "inside a vector, a map value and a set"
+    (is (= (sq [(forms/->CljUnquote 'a)]) (sq ['(clojure.core/unquote a)])))
+    (is (= (sq {:k (forms/->CljUnquote 'a)}) (sq {:k '(clojure.core/unquote a)})))
+    (is (= (sq #{(forms/->CljUnquote 'a)}) (sq #{'(clojure.core/unquote a)}))))
+  (testing "an unqualified (unquote f) stays an ordinary list"
+    ;; Matches the oracle: `(unquote f) quotes the symbol.
+    (is (not= 'f (sq '(unquote f))))))
+
+(deftest list-spelled-unquote-splicing-expands-like-the-record
+  (testing "splices inside a list"
+    (is (= (sq (list 'f (forms/->CljUnquoteSplicing 'xs)))
+           (sq (list 'f '(clojure.core/unquote-splicing xs))))))
+  (testing "splices inside a vector and a set"
+    (is (= (sq ['a (forms/->CljUnquoteSplicing 'xs)])
+           (sq ['a '(clojure.core/unquote-splicing xs)])))
+    (is (= (sq #{(forms/->CljUnquoteSplicing 'xs)})
+           (sq #{'(clojure.core/unquote-splicing xs)}))))
+  (testing "standing alone it RAISES, and the branch order is what makes it"
+    ;; The list spelling IS a seq. Below the seq? branch it would expand as
+    ;; an ordinary two-element list and this test is the only thing that
+    ;; catches the reorder. Clojure raises "unquote-splice not in list" for
+    ;; the same input — measured.
+    (doseq [form [(forms/->CljUnquoteSplicing 'xs)
+                  '(clojure.core/unquote-splicing xs)]]
+      (is (thrown? #?(:clj Exception :cljs js/Error) (sq form))
+          (pr-str form)))))

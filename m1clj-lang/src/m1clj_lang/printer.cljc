@@ -19,6 +19,7 @@
             [meme.tools.render :as render]
             [meme.tools.clj.values :as values]
             [meme.tools.clj.forms :as forms]
+            [meme.tools.clj.errors :as errors]
             [meme.tools.clj.ast.nodes :as nodes
              #?@(:cljs [:refer [CljSymbol CljKeyword CljNumber CljString
                                 CljChar CljRegex CljNil CljBool
@@ -55,13 +56,21 @@
     (let [lines (str/split ws #"\r?\n|\r")]
       (not-empty (mapv str/triml (filterv #(re-find #"^\s*;" %) lines))))))
 
+;; Forward reference: the call-head refusal scope is defined with the rest of
+;; the seam, next to `call-doc`, but `join-with-trailing-comments` opens it.
+(declare collect-head-refusals)
+
 (defn join-with-trailing-comments
   "Join formatted form strings with blank lines. Appends trailing comments
    from :trailing-ws metadata on the forms sequence."
   [format-fn forms]
   (let [trailing-ws (:trailing-ws (meta forms))
         trailing-comments (when trailing-ws (comment-lines-from-ws trailing-ws))
-        body (str/join "\n\n" (map format-fn forms))]
+        ;; One refusal scope per call, so a file with three unrepresentable
+        ;; call heads reports three lines instead of failing on the first.
+        ;; str/join realises the map inside the scope.
+        body (collect-head-refusals
+              (fn [] (str/join "\n\n" (map format-fn forms))))]
     (if trailing-comments
       (let [comment-str (str/join "\n" trailing-comments)]
         (if (str/blank? body)
@@ -192,7 +201,7 @@
 
 ;; Internal recursive entry point: (to-doc-inner form ctx).
 ;; Public entry point: (to-doc form mode style) builds ctx and delegates.
-(declare to-doc-inner to-doc-form)
+(declare to-doc-inner to-doc-form call-doc)
 
 (defn- last-line-width
   "Width of the last line of a Doc's ##Inf (flat) layout. Used for columnar key
@@ -398,6 +407,228 @@
                   close-cmt))
     doc-close-paren)))
 
+;; ---------------------------------------------------------------------------
+;; Call heads — soundness over syntactic transparency (F3, F20)
+;;
+;; In m1clj a call is written HEAD(args), and a prefix notation binds to the
+;; next complete form *including* its call suffix — a documented reader rule
+;; (doc/design-decisions.md). Honouring syntactic transparency for a
+;; prefix-notation node in head position therefore emits text whose documented
+;; reading is a DIFFERENT form: `@f(x)` re-reads as `@(f x)`, and a conversion
+;; the project advertises as lossless silently changes what the program does.
+;;
+;; The rule this seam enforces: a notation may be preserved only when
+;; re-reading the emitted text yields the same form. Transparency is a
+;; convenience for whoever reads the output; soundness is a correctness
+;; property of the conversion. Where they conflict, soundness wins.
+;;
+;; Self-delimiting notations are untouched — #(), #{}, #:ns{}, #::{}, #?(),
+;; #?@(), #"", [], {} and nested calls all end themselves, so no call suffix
+;; can be swallowed. Only the prefix notations are unsound in head position.
+;; ---------------------------------------------------------------------------
+
+(def ^:private ^:dynamic *head-refusals*
+  "Atom collecting refused call-head sites, or nil when no collection scope
+   is open. See `collect-head-refusals`."
+  nil)
+
+(defn- head-loc
+  "Source position of a call head as {:line :col}, or nil. AST nodes carry
+   :pos as a field; plain forms carry position in metadata."
+  [head]
+  (let [p (if (record? head)
+            (:pos head)
+            (when #?(:clj (instance? clojure.lang.IObj head)
+                     :cljs (satisfies? IWithMeta head))
+              (meta head)))]
+    (when (:line p)
+      {:line (:line p) :col (or (:col p) (:column p))})))
+
+(defn- refuse-head!
+  "Record a call head that has no sound m1clj spelling. Sites are collected
+   during the walk rather than thrown on the spot, so one error can name
+   every offending site in the input; `collect-head-refusals` raises them.
+
+   Returns nil so the caller falls through to the ordinary — unsound —
+   rendering. That text is never emitted, because the scope throws before
+   returning it, but building it keeps the walk going so the remaining sites
+   are found."
+  [notation head]
+  (when-let [acc *head-refusals*]
+    (swap! acc conj (merge {:notation notation} (head-loc head))))
+  nil)
+
+(defn- throw-head-refusals!
+  "Raise one :m1clj/unrepresentable-head error naming every refused site.
+   The first site supplies :line/:col; the rest ride as :secondary, which
+   `meme.tools.clj.errors/format-error` already renders."
+  [sites]
+  ;; `distinct`, because a head in map-key or binding-key position is BUILT
+  ;; twice — once for emission and once by `columnar-pairs-doc` to measure
+  ;; the column width — and one offending head must not be reported as two
+  ;; sites with the same caret printed twice.
+  (let [sites (vec (distinct sites))]
+   (when (seq sites)
+    (let [[{:keys [line col notation]} & more] sites]
+      (errors/meme-error
+       (str "Cannot write " notation " as a call head in m1clj — the notation "
+            "binds to the whole call and changes the form"
+            (when (seq more) (str " (" (inc (count more)) " sites)")))
+       (cond-> {:type :m1clj/unrepresentable-head
+                :notation notation
+                :sites (vec sites)
+                :hint (str "Move the notation off the call's head — bind it to a name "
+                           "first, or write the head as a call of its own. No "
+                           "converter flag changes this; `--style clj` belongs to "
+                           "`meme format`, not to the converters that raise it.")}
+         line       (assoc :line line)
+         col        (assoc :col col)
+         (seq more) (assoc :secondary
+                           (vec (for [{s-line :line s-col :col s-not :notation} more
+                                      :when s-line]
+                                  {:line s-line :col s-col :label s-not})))))))))
+
+(defn collect-head-refusals
+  "Run `f` inside one call-head refusal scope, raising at the end if any head
+   was refused. Nested scopes defer to the outermost, so `format-forms`
+   reports every site in a file at once while a bare `to-doc` reports per
+   form."
+  [f]
+  (if *head-refusals*
+    (f)
+    (let [acc (atom [])]
+      (binding [*head-refusals* acc]
+        (let [result (f)]
+          (throw-head-refusals! @acc)
+          result)))))
+
+(defn- explicit-head-doc
+  "Doc for `sym(inner)` — the explicit call spelling of a prefix notation."
+  [sym-name sym-ns inner ctx]
+  (call-doc (nodes/->CljSymbol sym-name sym-ns nil []) [inner] ctx))
+
+(defn- tagged-head-notation
+  "If this head renders with a `#tag` prefix, the notation to report; nil if
+   it does not.
+
+   A tag is a PREFIX like any other. Measured: `#foo/bar {:a 1}(x)` re-reads
+   as `#foo/bar ({:a 1} x)` — the tag swallows the call whatever delimiters
+   its data happens to have, so a self-delimiting argument does not make a
+   tagged head safe.
+
+   `tagged-literal?` is the explicit case. The rest carry no marker saying
+   they came from a tag: a value a data reader already produced — `#inst`
+   into a Date, `#uuid` into a UUID — or anything with a custom print
+   method reaches the printer's `pr-str` fallback and renders `#tag …`
+   there. So the rendering is what has to be asked, not the type."
+  [head]
+  (cond
+    (tagged-literal? head) (str "#" (:tag head))
+
+    ;; Shapes the printer renders through a branch of its own: every
+    ;; collection (including #{}, #:ns{}, #?() and the toolkit's own
+    ;; sentinel records), every atom, nil and booleans. None can reach the
+    ;; `pr-str` fallback.
+    ;;
+    ;; A RECORD is a collection, and today it renders as a plain map — so it
+    ;; belongs on this side. F12 (RC5-leaves) gives records a `#ns.Rec{…}`
+    ;; branch in all three printers, and when it lands a record head becomes
+    ;; tag-prefixed and must move to the refused side, with its own row in
+    ;; `meme.guest-conformance-test`.
+    (or (nil? head) (boolean? head) (symbol? head) (keyword? head)
+        (string? head) (number? head) (coll? head)
+        (instance? #?(:clj java.util.regex.Pattern :cljs js/RegExp) head)
+        #?(:clj (char? head) :cljs false))
+    nil
+
+    :else
+    (let [s (pr-str head)]
+      ;; `#` alone is not a tag. The self-delimiting dispatches all put a
+      ;; non-symbol character straight after it — `#{`, `#"`, `#(`, `#:`,
+      ;; `#::`, `#?`, `#?@`, `#'`, `#_` — and a tag is a symbol, so the
+      ;; second character is what tells them apart. Getting this wrong in
+      ;; the permissive direction would refuse `#"re"(x)`, which is sound.
+      (when (and (> (count s) 1)
+                 (= \# (nth s 0))
+                 (not (contains? #{\{ \" \( \: \? \' \_ \#} (nth s 1))))
+        (re-find #"^#[^\s\[\{\(\"]+" s)))))
+
+(defn- call-head-doc
+  "Doc for a call's head, with the soundness rule applied (F3, F20).
+
+   `:clj` mode passes straight through: an S-expression delimits its own
+   head, so every notation is already sound there.
+
+   In m1clj mode:
+     (a) three prefixes have an exact explicit-call spelling and are
+         rewritten — 'f → quote(f), @f → clojure.core/deref(f),
+         #'f → var(f);
+     (b) two more are rewritten to the spelling Clojure's OWN reader
+         produces for them — ~f → clojure.core/unquote(f), and
+         ~@f → clojure.core/unquote-splicing(f). `LispReader` lowers `~f`
+         to the list (clojure.core/unquote f) and `SyntaxQuoteReader`
+         recognises exactly that shape, so this is Clojure's canonical
+         spelling rather than an invention;
+         `meme.tools.clj.forms/sq-unquote?` teaches the expander the same
+         equivalence, so the rewritten text expands identically;
+     (c) the rest — `f, #tag f and ^meta f — have no sound spelling in an
+         M-expression surface and are refused.
+
+   `^meta` is the case that most needs refusing: the metadata silently
+   relocates from the head to the enclosing list, `pr-str` hides it, and
+   `=` returns true — so it survives every assertion built on printed
+   output."
+  [head ctx]
+  (if (= :clj (:mode ctx))
+    (to-doc-form head ctx)
+    (or
+     ;; --- (c) metadata, checked FIRST -------------------------------------
+     ;; Any head at all may carry metadata, including one this seam would
+     ;; otherwise re-spell — and re-spelling drops it, because the rewrite is
+     ;; built from the head's inner form. There is no spelling that binds
+     ;; `^{…}` to a head alone, so the answer is the same whatever the head
+     ;; is: refuse. On the plain-form path metadata rides in the form's own
+     ;; metadata map; on the AST path it is a `CljMeta` wrapper, below.
+     (when (and (some? head)
+                #?(:clj (instance? clojure.lang.IObj head)
+                   :cljs (satisfies? IWithMeta head))
+                (seq (forms/strip-internal-meta (meta head))))
+       (refuse-head! "^meta" head))
+
+     ;; --- (a) prefixes with an exact explicit spelling --------------------
+     (when (instance? CljQuote head)
+       (explicit-head-doc "quote" nil (:form head) ctx))
+     (when (instance? CljDeref head)
+       (explicit-head-doc "deref" "clojure.core" (:form head) ctx))
+     (when (instance? CljVar head)
+       (explicit-head-doc "var" nil (:form head) ctx))
+
+     ;; --- (b) Clojure's own list spelling for the unquotes -----------------
+     (when (instance? CljUnquote head)
+       (explicit-head-doc "unquote" "clojure.core" (:form head) ctx))
+     (when (instance? CljUnquoteSplicing head)
+       (explicit-head-doc "unquote-splicing" "clojure.core" (:form head) ctx))
+     ;; The forms tier keeps its own unquote records
+     ;; (meme.tools.clj.forms), which reach this seam via the plain-form path.
+     (when (forms/unquote? head)
+       (explicit-head-doc "unquote" "clojure.core" (:form head) ctx))
+     (when (forms/unquote-splicing? head)
+       (explicit-head-doc "unquote-splicing" "clojure.core" (:form head) ctx))
+
+     ;; --- (c) no sound spelling exists ------------------------------------
+     (when (or (instance? CljSyntaxQuote head) (forms/syntax-quote? head))
+       (refuse-head! "`" head))
+     (when (instance? CljTagged head)
+       (refuse-head! (str "#" (:tag head)) head))
+     (when (instance? CljMeta head)
+       (refuse-head! "^meta" head))
+     ;; Plain-form path: a tag leaves no AST node behind, so the rendering is
+     ;; what says whether the head is tag-prefixed. See `tagged-head-notation`.
+     (when-let [tag (tagged-head-notation head)]
+       (refuse-head! tag head))
+     ;; --- self-delimiting: keep the notation ------------------------------
+     (to-doc-form head ctx))))
+
 (defn- call-doc
   "Build Doc for a call form.
 
@@ -423,7 +654,7 @@
   ([head args ctx close-cmt]
    (let [mode      (:mode ctx)
          head-cmts (ast-comments head)
-         head-doc  (to-doc-form head ctx)
+         head-doc  (call-head-doc head ctx)
          clj?      (= mode :clj)
          body-doc
          (if-let [slots (form-shape/decompose (:form-shape ctx) head args)]
@@ -859,7 +1090,11 @@
   ([form mode] (to-doc form mode nil))
   ([form mode style] (to-doc form mode style nil))
   ([form mode style form-shape]
-   (to-doc-inner form {:mode mode, :style style, :form-shape form-shape})))
+   ;; Opens a call-head refusal scope when none is already open, so a bare
+   ;; `to-doc` still raises for an unrepresentable head. Inside
+   ;; `join-with-trailing-comments` the outer per-file scope wins.
+   (collect-head-refusals
+    (fn [] (to-doc-inner form {:mode mode, :style style, :form-shape form-shape})))))
 
 (defn validate-format-input
   "Guard format-forms input: reject nil, strings, maps, and sets."

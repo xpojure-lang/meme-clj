@@ -48,7 +48,9 @@
             [m1clj-lang.api :as m1]
             [m2clj-lang.api :as m2]
             [clj-lang.api :as cl]
-            [meme.tools.clj.parser.api :as clj-parser]))
+            [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.forms :as forms]
+            [meme.tools.clj.expander :as expander]))
 
 ;; ---------------------------------------------------------------------------
 ;; The guests
@@ -127,15 +129,68 @@
     {:text  text
      :forms (if (threw? text) text (attempt #((:read guest) text)))}))
 
+(defn- keep-user-meta
+  "Copy `from`'s user-visible metadata onto `to`, dropping reader position
+   keys. Returns `to` unchanged when there is none."
+  [from to]
+  (if-let [m (not-empty (forms/strip-internal-meta (meta from)))]
+    (with-meta to m)
+    to))
+
+(defn- canonical-unquotes
+  "Rewrite meme's `CljUnquote` / `CljUnquoteSplicing` records into the list
+   spelling Clojure's own reader produces: `(clojure.core/unquote x)`.
+
+   The two spellings are ONE form. `LispReader` lowers `~x` to that list and
+   `SyntaxQuoteReader` decides what is an unquote by testing exactly that
+   shape; meme lowers `~x` to a record instead so the printer can put the
+   `~` back. RC4 makes the printer emit the list spelling for an unquote in
+   *call-head* position, where a `~` would bind to the whole call — so a
+   sound round trip legitimately changes spelling without changing the form,
+   and a comparison that cannot see through that would report the repair as
+   a corruption.
+
+   This is a NORMALISATION, not a weakening: `=` still has to hold after it,
+   metadata included. The toolkit asserts the same equivalence in
+   `meme.tools.clj.forms/sq-unquote?`, and
+   `unquote-head-respelling-expands-identically` proves it holds where it
+   matters — the expansion actually evaluated."
+  [form]
+  (let [walk (fn walk [x]
+               (cond
+                 ;; User metadata is carried across, or this normalisation
+                 ;; would delete it from BOTH sides and go blind to exactly
+                 ;; the corruption `same-form?` exists to catch. Position
+                 ;; keys are dropped on purpose: the reader hangs :line/:col
+                 ;; on the record, the re-read list spelling has none, and
+                 ;; comparing two different texts' columns is meaningless.
+                 (forms/unquote? x)
+                 (keep-user-meta x (list 'clojure.core/unquote (walk (:form x))))
+
+                 (forms/unquote-splicing? x)
+                 (keep-user-meta x (list 'clojure.core/unquote-splicing (walk (:form x))))
+
+                 ;; Records before map?, and rebuilt with assoc so the record
+                 ;; type survives (into/empty would flatten it to a map).
+                 (record? x)
+                 (reduce (fn [r [k v]] (assoc r k (walk v))) x x)
+
+                 (map? x)    (into (empty x) (map (fn [[k v]] [(walk k) (walk v)])) x)
+                 (set? x)    (into (empty x) (map walk) x)
+                 (vector? x) (with-meta (mapv walk x) (meta x))
+                 (seq? x)    (with-meta (apply list (map walk x)) (meta x))
+                 :else       x))]
+    (walk form)))
+
 (defn- sound?
   "True when re-reading the guest's rendered text yields the oracle form,
-   metadata included."
+   metadata included, modulo the two spellings of an unquote."
   [guest clj-src]
   (let [{:keys [forms]} (round-trip guest clj-src)
         orc (oracle clj-src)]
     (and (not (threw? forms))
          (not (threw? orc))
-         (same-form? forms orc))))
+         (same-form? (canonical-unquotes forms) (canonical-unquotes orc)))))
 
 (defn- render
   "The guest's surface text for `clj-src`."
@@ -289,22 +344,29 @@
 
 (def ^:private sugar-head-table
   "A Clojure list whose HEAD is written in prefix notation. The M-expression
-   guests render the head outside the parens, so `(@f x)` becomes `@f(x)` —
-   and re-reading that applies the prefix to the whole call instead of to
-   the head. Eight notations are unsound in m1clj; m2clj adds a ninth,
-   because it re-sugars an explicit `(quote f)` head into `'f`.
+   guests render the head outside the parens, so `(@f x)` became `@f(x)` —
+   and re-reading that applied the prefix to the whole call instead of to
+   the head. Eight notations were unsound in m1clj; m2clj had a ninth,
+   because it re-sugared an explicit `(quote f)` head into `'f`.
+
+   After RC4 five of them are REPAIRED and three are REFUSED. A refusal is
+   still not `sound?` — a render that throws cannot be trusted either — so
+   those three rows stay `false`, for the opposite reason. The deftest below
+   says which is which, and `unrepresentable-head-is-a-refusal-not-a-lie`
+   pins the difference so a regression cannot quietly turn a refusal back
+   into a corruption.
 
    clj-lang is sound on every row. It has real parens."
   ;;  clj source                    m1clj  m2clj  clj    finding
-  [["(@f x)"                        false  false  true   "F3"]
-   ["('f x)"                        false  false  true   "F3"]
-   ["(#'f x)"                       false  false  true   "F3"]
+  [["(@f x)"                        true   true   true   "F3"]
+   ["('f x)"                        true   true   true   "F3"]
+   ["(#'f x)"                       true   true   true   "F3"]
    [syntax-quote-head-src           false  false  true   "F3"]
-   ["(~f x)"                        false  false  true   "F3"]
-   ["(~@f x)"                       false  false  true   "F3"]
+   ["(~f x)"                        true   true   true   "F3"]
+   ["(~@f x)"                       true   true   true   "F3"]
    ["(#inst \"2020-01-01\" x)"      false  false  true   "F3"]
    ["(^{:tag String} f x)"          false  false  true   "F3"]
-   ["((quote f) x)"                 true   false  true   "F20"]
+   ["((quote f) x)"                 true   true   true   "F20"]
    ;; Controls — heads that are already delimited, or are plain values,
    ;; round-trip fine. RC4 must not widen its refusal onto any of these.
    ["((var f) x)"                   true   true   true   "none"]
@@ -320,27 +382,37 @@
    ["(#?(:clj 1) x)"                true   true   true   "none"]])
 
 (deftest sugar-call-head-soundness
-  ;; CHARACTERIZATION — F3, F20. Every `false` cell is a finding, but RC4
-  ;; (commit C3.1) does NOT flip them all to `true`, and expecting that
-  ;; would make the batch look half-finished when it is correct.
+  ;; LIVE INVARIANT as of RC4 — was CHARACTERIZATION for F3, F20.
   ;;
-  ;; RC4's rule is "print a head in prefix notation only when re-reading the
-  ;; emitted text yields the same form", and it has two outcomes:
+  ;; RC4's rule is "preserve a notation only when re-reading the emitted
+  ;; text yields the same form", and it has two outcomes:
   ;;
-  ;;   re-spelled  `@f`, `'f` and `#'f` have a call spelling — `deref(f)`,
-  ;;               `quote(f)`, `var(f)` — so those rows, plus m2clj's
-  ;;               `((quote f) x)`, become `true`.
-  ;;   refused     syntax-quote, unquote, unquote-splicing, the tagged
-  ;;               literal and `^meta` have no call spelling. RC4 throws
+  ;;   re-spelled  `@f`, `'f` and `#'f` have an exact call spelling —
+  ;;               `clojure.core/deref(f)`, `quote(f)`, `var(f)` — so those
+  ;;               rows flip to `true`, and so does m2clj's `((quote f) x)`,
+  ;;               which is F20.
+  ;;
+  ;;               `~f` and `~@f` flip too, but for a different reason worth
+  ;;               keeping straight: they are re-spelled to
+  ;;               `clojure.core/unquote(f)` and
+  ;;               `clojure.core/unquote-splicing(f)`, which is the list
+  ;;               form CLOJURE'S OWN READER produces for them. meme's
+  ;;               reader lowers `~f` to a record instead, so the re-read
+  ;;               form differs in SPELLING from the oracle's; `sound?`
+  ;;               normalises the two spellings, and
+  ;;               `unquote-head-respelling-expands-identically` proves
+  ;;               they expand to the same code.
+  ;;
+  ;;   refused     syntax-quote, a tagged literal and `^meta` have no call
+  ;;               spelling at all. RC4 throws
   ;;               `:m1clj/unrepresentable-head` instead of emitting text
   ;;               that lies. A render that throws is also not sound, so
   ;;               those cells STAY `false` — for the opposite reason.
   ;;
   ;; `sound?` is deliberately two-valued. It answers "can this text be
   ;; trusted", which is the question the tier exists to ask, and a refusal
-  ;; and a corruption are both "no". Distinguishing them is RC4's own job:
-  ;; the plan gives `:m1clj/unrepresentable-head` a third bucket in the
-  ;; vendor gate, and that is where the refusal must be asserted.
+  ;; and a corruption are both "no". The next deftest is what tells them
+  ;; apart.
   (testing "re-reading a rendered prefix-notation call head"
     (doseq [[src sound-m1 sound-m2 sound-clj finding] sugar-head-table
             [guest expected] (map vector guests [sound-m1 sound-m2 sound-clj])]
@@ -348,47 +420,157 @@
           (str (name (:id guest)) " " (pr-str src) " (" finding ") — rendered "
                (pr-str (render guest src)))))))
 
-(deftest m2clj-has-one-more-unsound-head-than-m1clj
-  ;; CHARACTERIZATION — F20. The two M-expression guests do NOT share an
-  ;; unsound set, and nothing recorded that before. m2clj re-spells an
-  ;; explicit `(quote f)` head as `'f`, so a form that is sound in m1clj
-  ;; is corrupt in m2clj.
+(deftest the-two-m-expression-guests-now-share-one-unsound-set
+  ;; F20 CLOSED. Before RC4 the two M-expression guests did NOT share an
+  ;; unsound set, and nothing recorded that: m2clj re-spelled an explicit
+  ;; `(quote f)` head as `'f`, so a form that was sound in m1clj was corrupt
+  ;; in m2clj. Both now emit the explicit call spelling in head position.
   (testing "an explicit (quote f) head"
     (is (= "quote(f)(x)" (render (guest-by :m1clj) "((quote f) x)")))
-    (is (= "'f(x)"       (render (guest-by :m2clj) "((quote f) x)")))
-    (is (= [(list (list 'quote 'f) 'x)]
-           (m1/m1clj->forms "quote(f)(x)")))
-    (is (= [(list 'quote (list 'f 'x))]
-           (m2/m2clj->forms "'f(x)"))
-        "m2clj re-reads its own output as a quote of the whole call"))
+    (is (= "quote(f)(x)" (render (guest-by :m2clj) "((quote f) x)"))
+        "F20: m2clj no longer re-sugars a quote in head position")
+    (is (= [(list (list 'quote 'f) 'x)] (m1/m1clj->forms "quote(f)(x)")))
+    (is (= [(list (list 'quote 'f) 'x)] (m2/m2clj->forms "quote(f)(x)"))))
+  (testing "m2clj keeps its bare-paren spelling where that IS sound"
+    ;; A quoted non-empty list renders as m2clj's bare paren, which is
+    ;; self-delimiting — so it stays, and RC4 must not over-rewrite it.
+    (is (= "(a b)(x)" (render (guest-by :m2clj) "((quote (a b)) x)")))
+    (is (= [(list (list 'quote (list 'a 'b)) 'x)]
+           (m2/m2clj->forms "(a b)(x)"))))
   (testing "the unsound counts"
     ;; A guard on the table's shape, not on guest behavior — the row-by-row
     ;; assertions above are what exercise the guests. It exists so that
     ;; deleting a row to make a batch look finished shows up as a failure.
     (let [unsound (fn [idx] (count (remove #(nth % idx) sugar-head-table)))]
-      (is (= 8 (unsound 1)) "m1clj")
-      (is (= 9 (unsound 2)) "m2clj")
+      (is (= 3 (unsound 1)) "m1clj — syntax-quote, #tag, ^meta")
+      (is (= 3 (unsound 2)) "m2clj — the same three, F20 closed")
       (is (= 0 (unsound 3)) "clj-lang"))))
 
-(deftest metadata-on-a-call-head-silently-relocates
-  ;; CHARACTERIZATION — F3, and the reason `same-form?` exists.
-  ;; `^{:tag String}` belongs to the head symbol `f`. After a round trip it
-  ;; is attached to the enclosing list instead. `=` and `pr-str` both say
-  ;; the round trip was clean; only `meta` shows the corruption. The
-  ;; review's original refutation of this claim failed exactly here.
+(deftest unrepresentable-head-is-a-refusal-not-a-lie
+  ;; The distinction `sound?` cannot draw. Both a refusal and a corruption
+  ;; are "not sound", so without this the three remaining `false` rows are
+  ;; indistinguishable from the eight the batch started with.
+  (doseq [[guest-id src notation]
+          [[:m1clj syntax-quote-head-src            "`"]
+           [:m2clj syntax-quote-head-src            "`"]
+           [:m1clj "(#inst \"2020-01-01\" x)"       "#inst"]
+           [:m2clj "(#inst \"2020-01-01\" x)"       "#inst"]
+           [:m1clj "(^{:tag String} f x)"           "^meta"]
+           [:m2clj "(^{:tag String} f x)"           "^meta"]]]
+    (let [e (try ((:render (guest-by guest-id)) src)
+                 nil
+                 (catch #?(:clj Throwable :cljs :default) ex ex))]
+      (is (some? e)
+          (str (name guest-id) " " (pr-str src) " must refuse, not emit"))
+      (when e
+        (is (= :m1clj/unrepresentable-head (:type (ex-data e))))
+        (is (= notation (:notation (ex-data e))))
+        (is (contains? (ex-data e) :line)
+            "the refusal carries a source position")))))
+
+(deftest every-unrepresentable-head-in-one-input-is-reported-at-once
+  ;; Q3's decision: collect every site during the walk the printer already
+  ;; does, then throw once. Reporting only the first would make a file with
+  ;; twelve of them take twelve runs to clean up.
+  (let [src "(^String f x)\n\n(^long g y)\n"
+        e   (try (m1/clj->m1clj src) nil
+                 (catch #?(:clj Throwable :cljs :default) ex ex))]
+    (is (some? e))
+    (when e
+      (let [{:keys [sites secondary line]} (ex-data e)]
+        (is (= 2 (count sites)))
+        (is (= [1 3] (mapv :line sites)))
+        (is (= 1 line) "the first site is the primary location")
+        (is (= [{:line 3 :col 2 :label "^meta"}] secondary)
+            "the rest ride as :secondary, which format-error renders")))))
+
+(deftest the-unquote-normalisation-does-not-hide-metadata-loss
+  ;; `canonical-unquotes` is the one place `sound?` is allowed to see past a
+  ;; difference, so it needs its own guard: a normalisation that quietly
+  ;; dropped metadata would blind the whole soundness table to the corruption
+  ;; class `same-form?` was written to catch.
+  (let [with-m    (forms/->CljUnquote (with-meta 'f {:tag 'String}))
+        without-m (forms/->CljUnquote 'f)]
+    (testing "user metadata survives the rewrite on both sides"
+      (is (= '(clojure.core/unquote f) (canonical-unquotes with-m)))
+      (is (= {:tag 'String} (meta (second (canonical-unquotes with-m))))))
+    (testing "so a form that lost it still compares unequal"
+      (is (not (same-form? (canonical-unquotes with-m)
+                           (canonical-unquotes without-m))))))
+  (testing "reader position keys are dropped, since the two texts differ"
+    ;; The record carries :line/:col from the reader; the re-read list
+    ;; spelling carries none. Keeping them would fail every row for a
+    ;; difference that is not about the form.
+    (let [positioned (with-meta (forms/->CljUnquote 'f) {:line 1 :col 2})]
+      (is (nil? (meta (canonical-unquotes positioned)))))))
+
+(deftest unquote-head-respelling-expands-identically
+  ;; The load-bearing claim behind flipping the `(~f x)` and `(~@f x)` rows.
+  ;; `sound?` normalises meme's CljUnquote record against Clojure's list
+  ;; spelling; that normalisation is only legitimate if the two spellings
+  ;; produce the same CODE. They do, because the expander tests for both
+  ;; (`meme.tools.clj.forms/sq-unquote?`), exactly as Clojure's
+  ;; SyntaxQuoteReader tests `isUnquote` on the list it reads `~f` into.
+  (let [via-clj #(expander/expand-forms (clj-parser/clj->forms %))
+        via-m1  #(expander/expand-forms (m1/m1clj->forms (m1/clj->m1clj %)))]
+    (testing "an unquote in head position"
+      (is (= "`clojure.core/unquote(f)(x)" (m1/clj->m1clj "`(~f x)"))
+          "the head is re-spelled; a `~` there would bind to the whole call")
+      (is (= (via-clj "`(~f x)") (via-m1 "`(~f x)"))))
+    (testing "an unquote-splicing in head position"
+      (is (= "`clojure.core/unquote-splicing(f)(x)" (m1/clj->m1clj "`(~@f x)")))
+      (is (= (via-clj "`(~@f x)") (via-m1 "`(~@f x)"))))
+    (testing "argument position keeps its prefix — it is already delimited"
+      (is (= "`f(~a ~@b)" (m1/clj->m1clj "`(f ~a ~@b)")))
+      (is (= (via-clj "`(f ~a ~@b)") (via-m1 "`(f ~a ~@b)"))))
+    (testing "the round trip a macro body actually takes"
+      ;; `(~f ~@args) — the largest class that would have been refused had
+      ;; the plan's clause (c) been taken: 29 sites across 12 vendored files.
+      (let [src "(defmacro m [f & args] `(~f ~@args))"]
+        (is (= "defmacro(m [f & args] `clojure.core/unquote(f)(~@args))"
+               (m1/clj->m1clj src)))
+        (is (= (via-clj src) (via-m1 src)))))))
+
+(deftest metadata-on-a-call-head-is-refused-not-relocated
+  ;; F3's most dangerous shape, and the reason `same-form?` exists.
+  ;; `^{:tag String}` belongs to the head symbol `f`. Before RC4 a round
+  ;; trip moved it onto the enclosing list, and BOTH of the comparisons a
+  ;; test would normally reach for said the trip was clean — `=` ignores
+  ;; metadata and `pr-str` hides it. The review's original refutation of
+  ;; this claim failed exactly here.
   (let [src "(^{:tag String} f x)"
-        orc (first (clj-parser/clj->forms src))
-        rt  (first (m1/m1clj->forms (m1/clj->m1clj src)))]
-    (testing "the trap: both of the usual comparisons pass"
-      (is (= orc rt))
-      (is (= (pr-str orc) (pr-str rt))))
-    (testing "the metadata has moved off the head and onto the list"
-      (is (= {:tag 'String} (meta (first orc))) "oracle: tag is on the head symbol")
-      (is (nil? (meta orc))                     "oracle: nothing on the list")
-      (is (nil? (meta (first rt)))              "round trip: head symbol lost its tag")
-      (is (= {:tag 'String} (meta rt))          "round trip: tag landed on the list"))
-    (testing "which is what same-form? is for"
-      (is (not (same-form? orc rt))))))
+        orc (first (clj-parser/clj->forms src))]
+    (testing "where the tag belongs"
+      (is (= {:tag 'String} (meta (first orc))) "oracle: on the head symbol")
+      (is (nil? (meta orc))                     "oracle: not on the list"))
+    (testing "the conversion now refuses instead of relocating it"
+      (let [e (try (m1/clj->m1clj src) nil
+                   (catch #?(:clj Throwable :cljs :default) ex ex))]
+        (is (some? e))
+        (is (= :m1clj/unrepresentable-head (:type (ex-data e))))))
+    (testing "the shape that made it invisible, pinned on the AST"
+      ;; Kept as a live demonstration that `=` and `pr-str` cannot see this,
+      ;; so nobody re-derives the wrong refutation. Built by hand rather than
+      ;; by round-tripping, since the round trip no longer produces it.
+      (let [relocated (with-meta (list 'f 'x) {:tag 'String})]
+        (is (= orc relocated))
+        (is (= (pr-str orc) (pr-str relocated)))
+        (is (not (same-form? orc relocated))
+            "only same-form? sees the difference")))))
+
+(deftest hinted-arity-vectors-are-the-common-shape-that-now-refuses
+  ;; The admitted coverage loss, stated as a test rather than only in prose.
+  ;; `(defn f (^String [x] x) ...)` is ordinary hinted multi-arity Clojure:
+  ;; the arity list's head is a hinted VECTOR, so it hits the same refusal.
+  ;; This did not round-trip before either — the tag relocated from `[x]` to
+  ;; the enclosing arity list, silently. RC4 makes that loud.
+  (let [src "(defn f (^String [x] x) ([x y] x))"
+        e   (try (m1/clj->m1clj src) nil
+                 (catch #?(:clj Throwable :cljs :default) ex ex))]
+    (is (some? e))
+    (is (= :m1clj/unrepresentable-head (:type (ex-data e)))))
+  (testing "the unhinted control still converts"
+    (is (= "defn(f [x](x) [x y](x))" (m1/clj->m1clj "(defn f ([x] x) ([x y] x))")))))
 
 ;; ---------------------------------------------------------------------------
 ;; 3. The same-surface format path

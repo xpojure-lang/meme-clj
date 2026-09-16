@@ -57,20 +57,32 @@
 ;; ---------------------------------------------------------------------------
 
 (defn try-roundtrip-form
-  "Try to roundtrip a single form. Returns {:ok form} or {:error msg}.
-   m1clj->forms preserves ReaderConditional records by default."
+  "Try to roundtrip a single form. Returns {:ok form}, {:refused msg} or
+   {:error msg}. m1clj->forms preserves ReaderConditional records by default.
+
+   `:refused` is a third bucket, and the distinction is the point. RC4 makes
+   the printer throw `:m1clj/unrepresentable-head` rather than emit text
+   whose documented reading is a different form: a call head written
+   `^meta f`, `` `f `` or `#tag f` has no sound spelling in an M-expression
+   surface, where a prefix binds to the next complete form INCLUDING its
+   call suffix. Folding that into `:error` would leave the gate unable to
+   tell \"we corrupted this form\" from \"we declined to corrupt it\", and the
+   corruption is the thing the gate exists to catch."
   [form]
   (try
     (let [meme-text (fmt-flat/format-form form)
           forms2 (lang/m1clj->forms meme-text)]
       {:ok (if (= 1 (count forms2)) (first forms2) forms2)})
     (catch Exception e
-      {:error (.getMessage e)})))
+      (if (= :m1clj/unrepresentable-head (:type (ex-data e)))
+        {:refused (.getMessage e)}
+        {:error (.getMessage e)}))))
 
 (defn roundtrip-file-forms
   "Roundtrip every form in a file individually.
-   Returns {:path p :total n :succeeded [...] :failed [...] :read-errors [...]}.
-   The :path key is the stringified path (nil if not provided)."
+   Returns {:path p :total n :succeeded [...] :failed [...] :refused [...]
+   :read-errors [...]}. The :path key is the stringified path (nil if not
+   provided). See `try-roundtrip-form` for why `:refused` is its own bucket."
   ([path] (roundtrip-file-forms path nil))
   ([path opts]
    (let [read-results (read-clj-forms path)
@@ -83,6 +95,7 @@
      (cond-> {:total (+ (count results) (count read-errors))
               :succeeded (filterv :ok results)
               :failed (filterv :error results)
+              :refused (filterv :refused results)
               :read-errors read-errors}
        (:include-path opts) (assoc :path (str path))))))
 

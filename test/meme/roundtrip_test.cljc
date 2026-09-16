@@ -866,3 +866,110 @@
   (testing "multi-arity fn roundtrips correctly"
     (let [[f1 f2 _] (roundtrip-forms "fn([x](inc(x)) [x y](+(x y)))")]
       (is (= f1 f2) "multi-arity fn roundtrips"))))
+
+;; ---------------------------------------------------------------------------
+;; Call heads — metadata-aware identity (F3, F20)
+;;
+;; `=` ignores metadata and `pr-str` hides it, so a round trip that moves
+;; `^String` off a call's head and onto the enclosing list passes every
+;; assertion in this file above. That is precisely how F3's largest and most
+;; dangerous shape survived: the review's own first refutation of the claim
+;; was built on printed output and was wrong.
+;;
+;; `meta-tree` below compares metadata at every node, and the m1clj source
+;; here is the round trip a `.m1clj` FILE takes — read, print, re-read —
+;; rather than the clj → m1clj conversion the conformance tier covers.
+;; ---------------------------------------------------------------------------
+
+(defn- has-meta? [x]
+  #?(:clj (instance? clojure.lang.IObj x) :cljs (satisfies? IWithMeta x)))
+
+(defn- meta-tree
+  "Metadata attached at every node of `form`, as a comparable tree.
+   Ordered collections keep child order; maps and sets collect into a set,
+   with each map entry's key and value paired so metadata cannot silently
+   migrate between entries."
+  [form]
+  (let [m (when (has-meta? form) (not-empty (forms/strip-internal-meta (meta form))))
+        sub (cond
+              (map? form)  (set (map (fn [[k v]] [(meta-tree k) (meta-tree v)]) (seq form)))
+              (set? form)  (set (map meta-tree (seq form)))
+              (coll? form) (vec (map meta-tree (seq form)))
+              :else        [])]
+    [m sub]))
+
+(defn- roundtrips-with-metadata?
+  "Read → print → re-read, comparing metadata at every node."
+  [meme-src]
+  (let [[f1 f2 _] (roundtrip-forms meme-src)]
+    (and (= f1 f2) (= (meta-tree f1) (meta-tree f2)))))
+
+(deftest roundtrip-hinted-head-is-refused-not-silently-relocated
+  ;; The defect is a PRINTER defect, so it needs a form built by hand. Read
+  ;; back from m1clj source, `^long [x](x)` puts its metadata on the CALL —
+  ;; that is the documented reading of a prefix before a call — so the
+  ;; m1clj → m1clj round trip never produces a hinted head and never
+  ;; reproduces the relocation. Only a form that already has metadata on its
+  ;; head reaches the seam, which is what `forms->m1clj` is handed by
+  ;; `clj->m1clj` and by `meme.test-util/try-roundtrip-form`.
+  (testing "a form whose head carries metadata is refused"
+    (doseq [[label form]
+            [["^String f"  (list (with-meta 'f {:tag 'String}) 'x)]
+             ["^:kw foo"   (list (with-meta 'foo {:kw true}) 'x)]
+             ["^long f"    (list (with-meta 'f {:tag 'long}))]
+             ["^long [x]"  (list (with-meta ['x] {:tag 'long}) 'x)]]]
+      (let [e (try (fmt-flat/format-forms [form]) nil
+                   (catch #?(:clj Throwable :cljs :default) ex ex))]
+        (is (some? e) (str label " must refuse rather than relocate its metadata"))
+        (when e
+          (is (= :m1clj/unrepresentable-head (:type (ex-data e))) label)))))
+  (testing "the control: the same head without metadata still prints"
+    (is (= "[x](x)" (fmt-flat/format-forms [(list ['x] 'x)])))
+    (is (= "f(x)"   (fmt-flat/format-forms [(list 'f 'x)]))))
+  (testing "metadata NOT in head position is untouched"
+    (is (= "f(^String y)"
+           (fmt-flat/format-forms [(list 'f (with-meta 'y {:tag 'String}))])))
+    (is (= "defn(g ^long [x] x)"
+           (fmt-flat/format-forms
+            [(list 'defn 'g (with-meta ['x] {:tag 'long}) 'x)]))))
+  (testing "and m1clj source that looks like a hinted head round-trips fine"
+    ;; `^long [x](x)` reads as metadata on the CALL, not on the head, so
+    ;; there is nothing here to refuse. Pinned so the refusal cannot leak
+    ;; onto the reader's documented behaviour.
+    (doseq [src ["^long [x](x)" "^String f(x)" "^:kw foo(x)" "^long f()"]]
+      (is (roundtrips-with-metadata? src) src))))
+
+(deftest roundtrip-prefix-head-keeps-its-form
+  ;; The explicit spellings RC4 emits. Each must re-read to the form it
+  ;; started from — the whole point of the rewrite.
+  (doseq [[src expected] [["clojure.core/deref(f)(x)" '((clojure.core/deref f) x)]
+                          ["quote(f)(x)"              '((quote f) x)]
+                          ["var(f)(x)"                '((var f) x)]]]
+    (is (roundtrips-with-metadata? src) src)
+    (is (= [expected] (lang/m1clj->forms src)) src))
+  (testing "a deref head written in sugar still means the documented thing"
+    ;; NOT a round trip — a reminder that `@f(x)` is `@(f x)` by design.
+    ;; RC4 changes what the PRINTER emits, never what the reader accepts.
+    (is (= ['(clojure.core/deref (f x))] (lang/m1clj->forms "@f(x)"))))
+  (testing "and printing that form back produces the sound spelling"
+    (is (= "clojure.core/deref(f)(x)"
+           (fmt-flat/format-forms [(list (list 'clojure.core/deref 'f) 'x)])))))
+
+(deftest roundtrip-self-delimiting-heads-keep-their-notation
+  ;; RC4 must not widen. Every head here ends itself, so no call suffix can
+  ;; be swallowed and the notation survives verbatim.
+  (doseq [src ["#{1}(x)" "[1](x)" "{:a 1}(x)" "f(g)(x)"
+               "\"str\"(x)" ":kw(x)" "1(x)" "nil(x)" "true(x)"]]
+    (is (roundtrips-with-metadata? src) src)
+    (is (= src (fmt-flat/format-forms (lang/m1clj->forms src)))
+        (str src " — notation preserved verbatim")))
+  (testing "heads the FORM path cannot spell back, but still re-reads sound"
+    ;; `#()` lowers to `(fn [%1] …)` and a regex compares by identity, so
+    ;; neither survives a verbatim text comparison on the form path. Both are
+    ;; self-delimiting heads all the same, and RC4 must leave them alone.
+    (is (= "fn([%1] inc(%1))(x)"
+           (fmt-flat/format-forms (lang/m1clj->forms "#(inc(%))(x)"))))
+    (is (= "#\"re\"(x)"
+           (fmt-flat/format-forms (lang/m1clj->forms "#\"re\"(x)"))))
+    (is (= "#?(:clj f :cljs g)(x)"
+           (fmt-flat/format-forms (lang/m1clj->forms "#?(:clj f :cljs g)(x)"))))))

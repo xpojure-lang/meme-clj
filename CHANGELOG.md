@@ -109,6 +109,61 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Fixed
 
+- **A call head keeps its notation only when the text re-reads to the same
+  form** (F3, F20). In m1clj and m2clj a prefix notation binds to the next
+  complete form *including* its call suffix, so `(@f x)` printed as `@f(x)`,
+  which re-reads as `(clojure.core/deref (f x))` — a conversion advertised
+  as lossless was changing what the program does. The printer now emits the
+  explicit-call spelling for `'f` → `quote(f)`, `@f` →
+  `clojure.core/deref(f)`, `#'f` → `var(f)`, and for `~f` / `~@f` the list
+  form Clojure's own reader produces, `clojure.core/unquote(f)` /
+  `clojure.core/unquote-splicing(f)`. m2clj additionally stops re-sugaring
+  an explicit `(quote f)` head back to `'f`, a case m1clj already passed
+  (F20). Self-delimiting heads — `#()`, `#{}`, `#:ns{}`, `#?()`, `#""`,
+  `[]`, `{}`, nested calls, atoms, and m2clj's bare parens — are untouched.
+
+- **A syntax-quoted, tagged, or metadata-carrying call head is now refused
+  rather than mis-converted** (F3). These have no spelling in an
+  M-expression surface that names the head alone, so `clj->m1clj`,
+  `forms->m1clj` and `format-m1clj-forms` throw
+  `:m1clj/unrepresentable-head`. **This surfaces a pre-existing defect; it
+  does not withdraw working behaviour.** `(defn f (^String [x] x) …)`,
+  `(reify P (^String m [this] …))` and `^{:once true} fn*` never
+  round-tripped: the tag relocated silently from the head onto the
+  enclosing list, and both `=` and `pr-str` reported success, which is why
+  it went unnoticed. Measured over the 252 distinct vendored files, 13
+  top-level forms refuse against 44 deref and var heads the same rule
+  repairs. `bb meme to-m1clj` reports the file and every offending line at
+  once, converts the rest of the batch, and exits 1. The remedy is to move
+  the notation off the head in the source; no converter flag changes it.
+
+  Worked example — before, this converted silently and wrongly:
+
+  ```
+  (defn f (^String [x] x) ([x y] x))
+    → defn(f ^String [x](x) [x y](x))
+    → (defn f ([x] x) ([x y] x))   ;; ^String moved from [x] to the arity list
+  ```
+
+- **`(clojure.core/unquote x)` written out by hand is an unquote inside a
+  syntax-quote**, matching `LispReader/isUnquote`. meme's reader lowers
+  `~x` to a `CljUnquote` record so the printer can restore the `~`;
+  Clojure's lowers it to that list. Both are the same form, and the
+  expander now tests for both (`meme.tools.clj.forms/sq-unquote?`,
+  `sq-unquote-splicing?`). The standalone-splice check moved above the
+  collection branches to keep Clojure's order, so
+  `` `(clojure.core/unquote-splicing f) `` raises "splice not in list" as
+  it does in Clojure instead of expanding as an ordinary list.
+
+- **`--stdout` over several inputs names each part.** The outputs were
+  concatenated with nothing between them, so the result was a blob that
+  identified none of its sources — and with one file refusing conversion,
+  no way to tell which of the remaining outputs was which. Each file's
+  output is now preceded by a `;; ==> <path>` banner. A banner is ordinary
+  comment trivia, so the stream stays parseable. Single-file `--stdout` is
+  unchanged, since one input is not a concatenation and the command is a
+  pipe target.
+
 - **`expand-sq` collection branches recurse into the unquoted form** —
   nested syntax-quotes inside `~`/`~@` items in lists/vectors/maps/sets
   no longer leak `CljSyntaxQuote` records past the expander. Cleared

@@ -438,6 +438,74 @@ Tooling that needs lossless round-trip consumes the AST.
 - Commas: treated as whitespace, not preserved.
 - `#_` discarded forms: gone by design.
 
+**Where transparency yields: call heads.** Transparency is bounded by
+soundness, and in exactly one place the two conflict. In m1clj and m2clj a
+call is written `HEAD(args)`, and a prefix notation binds to the next
+complete form *including* its call suffix — the documented rule below under
+"Head-outside-parens call detection". So preserving a prefix notation on a
+call head emits text whose documented reading is a **different form**:
+`@f(x)` re-reads as `@(f x)`, not as `(@f x)`.
+
+> **The rule.** A notation may be preserved only when re-reading the emitted
+> text yields the same form. Transparency is a convenience for whoever reads
+> the output; soundness is a correctness property of a conversion this
+> project advertises as lossless. Where they conflict, soundness wins.
+
+The printer applies it in `call-head-doc` — a sovereign copy in each
+M-expression guest; `clj-lang` needs none, because an S-expression delimits
+its own head. Three outcomes:
+
+| head notation | in head position | why |
+|---|---|---|
+| `'f`, `@f`, `#'f` | rewritten to `quote(f)`, `clojure.core/deref(f)`, `var(f)` | each has an exact explicit-call spelling that re-reads to the same form |
+| `~f`, `~@f` | rewritten to `clojure.core/unquote(f)`, `clojure.core/unquote-splicing(f)` | that list **is** what Clojure's own `LispReader` produces for `~f`, and `SyntaxQuoteReader` recognises exactly that shape |
+| `` `f ``, `#tag f`, `^meta f` | refused — `:m1clj/unrepresentable-head` | no spelling in an M-expression surface names the head alone |
+| `#()`, `#{}`, `#:ns{}`, `#?()`, `#""`, `[]`, `{}`, nested calls, atoms | untouched | self-delimiting: the notation ends itself, so no call suffix can be swallowed |
+
+The unquote rewrite is the one that needs a second sentence, because it is
+not merely *a* spelling but Clojure's *canonical* one. meme's reader lowers
+`~f` to a `CljUnquote` record so the printer can put the `~` back; Clojure's
+lowers it to the list `(clojure.core/unquote f)`. Both are the same form, so
+the expander must treat them alike — `meme.tools.clj.forms/sq-unquote?` and
+`sq-unquote-splicing?` test for both, mirroring `LispReader/isUnquote`. That
+also closes an independent parity gap: before, hand-written
+`(clojure.core/unquote x)` inside a syntax-quote expanded as an ordinary
+list here and as an unquote in Clojure.
+
+**`^meta` is the dangerous one.** The metadata silently relocates from the
+head to the enclosing list, and both comparisons a test would reach for miss
+it — `=` ignores metadata and `pr-str` hides it. That is how the shape
+survived review. It is also the largest refused class in real code:
+`(defn f (^String [x] x) …)`, `(reify P (^String m [this] …))` and
+`^{:once true} fn*` all have a metadata-carrying head. **None of them
+round-tripped before the refusal either** — the tag relocated silently. The
+refusal makes a pre-existing defect loud; it does not remove behaviour that
+worked.
+
+Refusals are collected during the walk the printer already does and raised
+once, so a file with several reports them together: the first site supplies
+`:line`/`:col`, the rest ride as `:secondary`. Sites are de-duplicated,
+because `columnar-pairs-doc` builds every map and binding key twice — once to
+emit, once to measure the column width — and one offending head must not be
+reported as two. The CLI turns the error into one stderr block per failing
+file and keeps converting the others.
+
+The seam checks metadata **first**, before the re-spelling branches, and for
+every head shape. Re-spelling builds the new head out of the inner form, so a
+metadata-carrying head that took a re-spelling branch would have its metadata
+dropped silently — and there is no spelling that binds `^{…}` to a head alone,
+so the answer is a refusal whatever the head is.
+
+Tags are the case with no AST node to test on the plain-form path: a
+`TaggedLiteral` is not a record and not `IObj`, and a value a data reader has
+already produced — a Date from `#inst`, a UUID from `#uuid` — carries nothing
+that says where it came from. So the seam asks the *rendering* instead. A tag
+is a symbol, and every self-delimiting dispatch puts a non-symbol character
+straight after the `#` (`#{`, `#"`, `#(`, `#:`, `#?`, `#'`), which is what
+tells them apart. Measured: `#foo/bar {:a 1}(x)` re-reads as
+`#foo/bar ({:a 1} x)`, so a self-delimiting *argument* does not make a tagged
+head safe.
+
 
 ## Three layers of formatting: notation, form-shape, style
 

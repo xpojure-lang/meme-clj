@@ -1504,3 +1504,38 @@
        :cljs
        (is (= {:tag "A"} (meta (first (cst-read "^\\u0041 x"))))
            "a char is a string on this platform, so it is accepted as a tag"))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: `(clojure.core/unquote x)` is an unquote inside a syntax-quote.
+;;
+;; Clojure's reader lowers `~x` to that LIST and `SyntaxQuoteReader` tests
+;; exactly that shape; meme's reader lowers it to a `CljUnquote` record so the
+;; printer can put the `~` back. The expander only knew the record, so source
+;; that spelled the list out expanded as an ordinary list here and as an
+;; unquote in Clojure — and RC4 made that reachable by design, because a `~`
+;; cannot name a call head.
+;; ---------------------------------------------------------------------------
+
+(deftest list-spelled-unquote-is-an-unquote-in-syntax-quote
+  (let [expand (fn [src] (expander/expand-forms (lang/m1clj->forms src)))]
+    (testing "the two spellings produce identical code"
+      (is (= (expand "`f(~a)") (expand "`f(clojure.core/unquote(a))")))
+      (is (= (expand "`f(~@a)") (expand "`f(clojure.core/unquote-splicing(a))"))))
+    (testing "an unqualified (unquote a) is NOT an unquote"
+      ;; Measured against clojure.core: `(unquote a) quotes both symbols.
+      (is (not= (expand "`f(~a)") (expand "`f(unquote(a))"))))
+    (testing "a standalone list-spelled splice raises, as in Clojure"
+      ;; It IS a seq, so below the collection branch it would expand as an
+      ;; ordinary two-element list instead. Clojure raises "unquote-splice
+      ;; not in list" on the same input.
+      (is (thrown? #?(:clj Exception :cljs js/Error)
+                   (expand "`clojure.core/unquote-splicing(a)")))
+      (is (thrown? #?(:clj Exception :cljs js/Error) (expand "`~@a"))))
+    (testing "and the error carries a position for both spellings"
+      ;; The syntax-quote node now carries its token location, so the list
+      ;; spelling — a plain list, with no position of its own — still gets a
+      ;; line and a caret instead of empty ex-data.
+      (doseq [src ["\n\n`~@a" "\n\n`clojure.core/unquote-splicing(a)"]]
+        (let [data (try (expand src) nil
+                        (catch #?(:clj Throwable :cljs :default) e (ex-data e)))]
+          (is (= 3 (:line data)) (pr-str src)))))))

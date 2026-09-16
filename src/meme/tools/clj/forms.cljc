@@ -156,6 +156,50 @@
   [x]
   (instance? CljUnquoteSplicing x))
 
+;; --- The two spellings of an unquote ---------------------------------------
+;;
+;; Clojure's reader lowers `~x` to the LIST `(clojure.core/unquote x)`, and
+;; `SyntaxQuoteReader` decides what is an unquote with `isUnquote` — a seq
+;; whose first element is that interned symbol. meme's reader lowers `~x` to
+;; a `CljUnquote` record instead, so the notation survives for the printer.
+;;
+;; Both spellings must expand identically, for two reasons. Source that
+;; writes the list out by hand is an unquote in Clojure and has to be one
+;; here. And an unquote in call-head position cannot keep its prefix in an
+;; M-expression surface — `~f(x)` re-reads as `~(f x)` — so the printer
+;; emits `clojure.core/unquote(f)(x)` instead (RC4/F3), which re-reads as
+;; the list spelling.
+;;
+;; `sq-*` names mark the syntax-quote-expansion sense. `unquote?` above
+;; stays the record test: the printers use it to decide whether to emit `~`
+;; notation, and a plain list must keep printing as a plain list, exactly
+;; as `pr-str` does in Clojure.
+
+(def ^:private unquote-sym 'clojure.core/unquote)
+(def ^:private unquote-splicing-sym 'clojure.core/unquote-splicing)
+
+(defn sq-unquote?
+  "Does x count as an unquote during syntax-quote expansion?
+   Matches Clojure's `LispReader/isUnquote`: the record spelling, or a seq
+   headed by `clojure.core/unquote`. Like Clojure, the seq's length is not
+   checked — `(clojure.core/unquote f g)` unquotes `f`."
+  [x]
+  (or (instance? CljUnquote x)
+      (and (seq? x) (= unquote-sym (first x)))))
+
+(defn sq-unquote-splicing?
+  "Does x count as an unquote-splicing during syntax-quote expansion?
+   Matches Clojure's `LispReader/isUnquoteSplicing`."
+  [x]
+  (or (instance? CljUnquoteSplicing x)
+      (and (seq? x) (= unquote-splicing-sym (first x)))))
+
+(defn sq-unquote-target
+  "The form an unquote / unquote-splicing wraps, for either spelling.
+   Clojure reads the list spelling's target with `RT/second`."
+  [x]
+  (if (seq? x) (second x) (:form x)))
+
 ;; ---------------------------------------------------------------------------
 ;; Shared metadata keys — internal keys used by the meme pipeline
 ;;

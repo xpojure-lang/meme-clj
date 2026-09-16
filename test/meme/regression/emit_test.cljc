@@ -992,3 +992,80 @@
   (testing "F1 proper: a discard among real arguments survives formatting"
     (is (str/includes? (lang/format-m1clj "defn(f [x]\n  #_dead-code\n  inc(x))" nil)
                        "#_dead-code"))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: a call head's notation is preserved only when the emitted text
+;; re-reads to the same form (F3, F20).
+;;
+;; `@f(x)` re-reads as `@(f x)` — the documented reader rule — so preserving
+;; a prefix on a call head emitted text whose meaning differed from the form
+;; it was handed, through a conversion advertised as lossless. The three
+;; shapes below are the ones that hid longest: a tagged literal that reaches
+;; the plain-form path carrying no AST node to test, a metadata-carrying head
+;; whose corruption both `=` and `pr-str` report as success, and m2clj's
+;; `(quote nil)` head, where a falsy argument looked like "not a quote head".
+;; ---------------------------------------------------------------------------
+
+(defn- head-refusal
+  "The ex-data of the refusal `f` raises, or nil if it does not raise."
+  [f]
+  (try (f) nil
+       (catch #?(:clj Throwable :cljs :default) e
+         (when (= :m1clj/unrepresentable-head (:type (ex-data e))) (ex-data e)))))
+
+(deftest tagged-head-is-refused-on-the-plain-form-path-too
+  ;; The AST path tests `CljTagged`; the plain-form path has no such node —
+  ;; a `TaggedLiteral` is not a record and not `IObj`, and a value a data
+  ;; reader already produced (a Date from `#inst`) is just a Date. Both
+  ;; render `#tag …`, and a tag swallows the call: measured,
+  ;; `#foo/bar {:a 1}(x)` re-reads as `#foo/bar ({:a 1} x)`.
+  (testing "an unregistered tag"
+    (is (= "#foo/bar" (:notation (head-refusal
+                                  #(fmt-flat/format-forms
+                                    [(list (tagged-literal 'foo/bar "s") 'x)]))))))
+  #?(:clj
+     (testing "a value a data reader already produced"
+       (is (some? (head-refusal
+                   #(fmt-flat/format-forms [(list (java.util.Date. 0) 'x)]))))))
+  (testing "self-delimiting dispatches are NOT refused"
+    ;; `#{}` and `#\"\"` also render with a leading `#`. The refusal keys on
+    ;; the character after it, because a tag is a symbol and these are not.
+    (is (= "#{1}(x)"     (fmt-flat/format-forms [(list #{1} 'x)])))
+    (is (= "#\"re\"(x)"  (fmt-flat/format-forms [(list #"re" 'x)])))
+    (is (= "[1](x)"      (fmt-flat/format-forms [(list [1] 'x)])))
+    (is (= "{:a 1}(x)"   (fmt-flat/format-forms [(list {:a 1} 'x)])))))
+
+(deftest metadata-carrying-head-is-refused-whatever-the-head-is
+  ;; Checked before the re-spelling branches, because re-spelling builds the
+  ;; new head from the inner form and would drop the metadata silently. The
+  ;; earlier guard excluded records, so a metadata-carrying sentinel slipped
+  ;; through and lost its metadata with no error at all.
+  (testing "a plain symbol head"
+    (is (= "^meta" (:notation (head-refusal
+                               #(fmt-flat/format-forms
+                                 [(list (with-meta 'f {:tag 'String}) 'x)]))))))
+  (testing "a record head — a shape the re-spelling branches would have taken"
+    (is (= "^meta" (:notation (head-refusal
+                               #(fmt-flat/format-forms
+                                 [(list (with-meta (forms/->CljUnquote 'f) {:z 1}) 'x)]))))))
+  (testing "metadata outside head position is untouched"
+    (is (= "g(^{:z 1} ~f)"
+           (fmt-flat/format-forms
+            [(list 'g (with-meta (forms/->CljUnquote 'f) {:z 1}))])))
+    (is (= "f(^String y)"
+           (fmt-flat/format-forms [(list 'f (with-meta 'y {:tag 'String}))])))))
+
+(deftest one-refused-head-is-reported-once-even-in-key-position
+  ;; `columnar-pairs-doc` builds every map/binding KEY twice — once to emit
+  ;; and once to measure the column width — so a head in key position was
+  ;; collected twice and printed with the same caret repeated.
+  (let [data (head-refusal #(lang/clj->m1clj "{(^String f x) 1}"))]
+    (is (= 1 (count (:sites data))))
+    (is (nil? (:secondary data)))
+    (is (not (str/includes? (ex-message (ex-info "" {})) "sites"))))
+  (let [data (head-refusal #(lang/clj->m1clj "(let [(^String f x) 1])"))]
+    (is (= 1 (count (:sites data)))))
+  (testing "two genuinely distinct sites are still reported as two"
+    (let [data (head-refusal #(lang/clj->m1clj "(^String f x)\n\n(^long g y)"))]
+      (is (= 2 (count (:sites data))))
+      (is (= [1 3] (mapv :line (:sites data)))))))

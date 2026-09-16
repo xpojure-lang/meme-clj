@@ -238,8 +238,14 @@
             b (put! d "b.m1clj" dirty)
             {:keys [out exit]} (bb-meme "to-clj" a b "--stdout")]
         (is (= 0 exit))
-        (is (= "(defn foo [x] (+ x 1))\n(defn foo [x] (+ x 1))\n" out)
-            "both conversions printed, exactly the bytes a write would have produced")
+        (is (= (str ";; ==> " a "\n(defn foo [x] (+ x 1))\n"
+                    ";; ==> " b "\n(defn foo [x] (+ x 1))\n")
+               out)
+            (str "both conversions printed, each preceded by a banner naming "
+                 "its source — Q3: several inputs concatenated onto one "
+                 "stream must say where each part came from. The banner is "
+                 "ordinary comment trivia, so the output stays parseable, "
+                 "and the bodies are exactly the bytes a write would produce."))
         (is (not (str/includes? out "file(s)"))
             "--stdout prints no summary line")
         (is (= #{"a.m1clj" "b.m1clj"} (names d))
@@ -278,9 +284,57 @@
             b (put! d "b.m1clj" dirty)
             {:keys [out exit]} (bb-meme "format" a b "--stdout")]
         (is (= 0 exit))
-        (is (= (str clean clean) out))
+        (is (= (str ";; ==> " a "\n" clean ";; ==> " b "\n" clean) out))
         (is (= dirty (txt a)))
         (is (= dirty (txt b)))))))
+
+(deftest single-file-stdout-has-no-banner
+  ;; The banner exists to disambiguate a concatenation. One input is not a
+  ;; concatenation, and `--stdout` on one file is a pipe target — `bb meme
+  ;; to-clj f.m1clj --stdout | clojure -` must keep working.
+  (with-dir [d]
+    (let [a (put! d "a.m1clj" dirty)
+          {:keys [out exit]} (bb-meme "to-clj" a "--stdout")]
+      (is (= 0 exit))
+      (is (= "(defn foo [x] (+ x 1))\n" out))
+      (is (not (str/includes? out ";; ==>"))))))
+
+(deftest a-refused-call-head-fails-one-file-and-converts-the-rest
+  ;; RC4 / Q3's CLI contract. A head with no sound m1clj spelling raises
+  ;; `:m1clj/unrepresentable-head`, and the CLI must turn that into a report
+  ;; rather than an abort: every other file still converts, the refusing
+  ;; input is left byte-identical, the diagnostic names the file and the
+  ;; line, and the run exits 1.
+  (with-dir [d]
+    (let [good   "(defn ok [x] (inc x))\n"
+          hinted "(defn bad []\n  (^String f x))\n"
+          a (put! d "a.clj" good)
+          b (put! d "b.clj" hinted)
+          c (put! d "c.clj" good)
+          {:keys [out err exit]} (bb-meme "to-m1clj" a b c)]
+      (is (= 1 exit) "a refusal fails the run")
+      (is (= #{"a.clj" "b.clj" "c.clj" "a.m1clj" "c.m1clj"} (names d))
+          "the two convertible files are written; the refusing one is not")
+      (is (= hinted (txt b)) "the refusing input is left byte-identical")
+      (is (str/includes? out "3 file(s), 2 converted, 1 failed")
+          "the summary counts the refusal without hiding the successes")
+      (is (str/includes? err (str "Error in " b ":"))
+          "the diagnostic names the file")
+      (is (str/includes? err "^meta")
+          "and names the notation it cannot write")
+      (is (str/includes? err "2 |")
+          "and points at the offending line"))))
+
+(deftest every-refused-head-in-one-file-is-reported-at-once
+  ;; Q3: collect during the walk the printer already does, then throw once.
+  ;; Reporting only the first would make a file with N of them take N runs.
+  (with-dir [d]
+    (let [b (put! d "b.clj" "(^String f x)\n\n(^long g y)\n\n(defn ok [] 1)\n")
+          {:keys [err exit]} (bb-meme "to-m1clj" b)]
+      (is (= 1 exit))
+      (is (str/includes? err "(2 sites)"))
+      (is (str/includes? err "1 |") "the first site is the primary caret")
+      (is (str/includes? err "3 |") "the second rides as a secondary location"))))
 
 (deftest out-after-the-second-positional-is-honored-on-transpile-and-compile
   ;; F2, the other half of the class — FIXED by RC3b (C1.1). `transpile`,
