@@ -149,10 +149,24 @@
       (errors/meme-error "Reader conditional must contain an even number of forms"
                          (select-keys (meta rc) [:line :col])))
     (let [pairs (partition 2 branches)
-          matched (or (some (fn [[k v]] (when (= k platform) v)) pairs)
-                      (some (fn [[k v]] (when (= k :default) v)) pairs))
-          has-match? (or (some (fn [[k _]] (= k platform)) pairs)
-                         (some (fn [[k _]] (= k :default)) pairs))]
+          ;; Select by key PRESENCE, never by the branch value's truthiness.
+          ;; `(some (fn [[k v]] (when (= k platform) v)) pairs)` returns nil
+          ;; for a branch whose value IS nil or false, so `#?(:clj nil
+          ;; :default 99)` fell through to :default and yielded 99, and
+          ;; `#?(:clj false :cljs true)` yielded nil. Clojure yields nil and
+          ;; false. `has-match?` below already keyed on presence — the two
+          ;; lines disagreed, and the one that decided the VALUE was the
+          ;; wrong one. `find-branch` returns the [k v] pair or nil, so a
+          ;; falsy value is carried without being mistaken for "no branch".
+          ;; Clojure scans the pairs IN ORDER and takes the first whose key
+          ;; is an active feature, with :default counting as one — so
+          ;; `#?(:default 1 :clj 2)` reads as 1, not 2. Preferring the
+          ;; platform key regardless of position is the plausible-but-wrong
+          ;; model; `read-string` is the oracle and it is positional.
+          branch (first (filter (fn [[k _]] (or (= k platform) (= k :default)))
+                                pairs))
+          has-match? (some? branch)
+          matched (second branch)]
       (cond
         (not has-match?) []
         splicing?

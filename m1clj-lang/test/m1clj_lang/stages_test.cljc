@@ -341,3 +341,38 @@
     (is (= "x" (stages/strip-bom "x")))
     (is (= "x" (stages/strip-shebang "#!foo\nx")))
     (is (= "x" (stages/strip-shebang "x")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (F9, RC5-rc): branch selection is by key PRESENCE and by
+;; POSITION, never by the branch value's truthiness.
+;;
+;; `eval-rc` derived the matched value with
+;;   (or (some (fn [[k v]] (when (= k platform) v)) pairs)
+;;       (some (fn [[k v]] (when (= k :default) v)) pairs))
+;; which returns nil for a branch whose value IS nil or false — so the
+;; :default branch ran instead, silently. `has-match?` right below it already
+;; keyed on presence; the two lines disagreed and the one deciding the VALUE
+;; was the wrong one. `clojure.core/read-string` with :read-cond :allow is the
+;; oracle for every row here.
+;; ---------------------------------------------------------------------------
+
+(deftest eval-rc-selects-by-presence-and-position-not-truthiness
+  (testing "a nil branch value is selected, not skipped"
+    (is (= [nil] (eval-rc "#?(:clj nil :default 99)" {:platform :clj})))
+    (is (= [nil] (eval-rc "#?(:clj nil)" {:platform :clj}))))
+  (testing "a false branch value is selected, not skipped"
+    (is (= [false] (eval-rc "#?(:clj false :cljs true)" {:platform :clj})))
+    (is (= [false] (eval-rc "#?(:clj false :default 99)" {:platform :clj}))))
+  (testing "truthy branches are unaffected — the control"
+    (is (= [1] (eval-rc "#?(:clj 1 :default 99)" {:platform :clj})))
+    (is (= [99] (eval-rc "#?(:cljs 1 :default 99)" {:platform :clj}))))
+  (testing "selection is POSITIONAL: :default before the platform key wins"
+    ;; Clojure scans pairs in order and takes the first whose key is an
+    ;; active feature, with :default counting as one. Preferring the platform
+    ;; key regardless of position is the plausible-but-wrong model.
+    (is (= [1] (eval-rc "#?(:default 1 :clj 2)" {:platform :clj})))
+    (is (= [2] (eval-rc "#?(:clj 2 :default 1)" {:platform :clj}))))
+  (testing "no matching branch and no :default still yields nothing"
+    (is (= [] (eval-rc "#?(:cljs 1)" {:platform :clj}))))
+  (testing "splicing carries falsy items through"
+    (is (= [[nil false]] (eval-rc "[#?@(:clj [nil false] :default [3])]" {:platform :clj})))))
