@@ -256,6 +256,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/tools/clj/forms_test` | Form predicates and contracts: AST nodes, metadata, reader conditionals |
 | `meme/tools/clj/errors_test` | Error infrastructure: `source-context`, `meme-error`, `format-error` |
 | `meme/roundtrip_test` | Read → print → re-read identity. Structural invariant tests. |
+| `meme/guest_conformance_test` | Cross-guest conformance table: one shared input table, a per-guest expected column, asserted against m1clj, m2clj and clj. No guest code is merged — it is a test that reads three guests. Characterization tier. |
 | `meme/regression/scan_test` | Scar tissue: scanner bugs (bracket depth, char/string in syntax-quote, symbol parsing, EOF handling, keyword validation, unterminated literals) |
 | `meme/regression/reader_test` | Scar tissue: parser bugs (discard sentinel, depth limits, head types, spacing, duplicates, metadata) |
 | `meme/regression/emit_test` | Scar tissue: printer and formatter bugs (regex escaping, reader-sugar formatting, deferred auto-keywords, metadata, comments, width) |
