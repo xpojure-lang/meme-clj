@@ -3,6 +3,9 @@
    override.  Output-level behavior lives in formatter/flat_test and
    formatter/canon_test; these tests target specific printer contracts."
   (:require [clojure.test :refer [deftest is testing]]
+            #?@(:clj [[clojure.string :as str]
+                      [clj-lang.formatter.flat :as fmt]
+                      [meme.tools.clj.forms :as forms]])
             [clj-lang.printer :as printer]
             [clj-lang.form-shape :as form-shape]
             [clj-lang.api :as clj]
@@ -229,3 +232,37 @@
       (is (= (clj-parser/clj->forms src)
              (clj-parser/clj->forms (clj/format-clj src {:style "flat"})))
           src))))
+
+;; ---------------------------------------------------------------------------
+;; Records render as their tagged literal (F12)
+;;
+;; A record satisfies `map?`, so without a branch of its own it renders as a
+;; plain `{:a 1}` and the tag is gone — silent, permanent loss of the record
+;; type on a documented round trip. That is the same class of defect as F1,
+;; and it would have been INTRODUCED by the fix for F12, which is what makes
+;; `#ns.Rec{…}` read back as a record in the first place.
+;;
+;; The tag is read off `pr-str`, not the class name: under Babashka every
+;; record is a `sci.impl.records.SciRecord`, so `(.getName (class r))` names
+;; the wrong thing entirely.
+;; ---------------------------------------------------------------------------
+
+#?(:clj (defrecord PrinterTestRec [a b]))
+#?(:clj (defrecord Printer-Dashed [a]))
+
+#?(:clj
+   (deftest record-renders-as-its-tagged-literal
+     (testing "the tag survives"
+       (is (str/starts-with? (fmt/format-forms [(->PrinterTestRec 1 2)]) "#"))
+       (is (str/includes? (fmt/format-forms [(->PrinterTestRec 1 2)]) "PrinterTestRec"))
+       (is (str/includes? (fmt/format-forms [(->PrinterTestRec 1 2)]) "{:a 1 :b 2}")))
+     (testing "a dashed record name is not munged"
+       (is (str/includes? (fmt/format-forms [(->Printer-Dashed 1)]) "Printer-Dashed")))
+     (testing "nested inside a collection"
+       (is (str/includes? (fmt/format-forms [{:k (->PrinterTestRec 1 2)}]) "PrinterTestRec")))
+     (testing "a plain map is untouched"
+       (is (= "{:a 1}" (fmt/format-forms [{:a 1}]))))
+     (testing "the toolkit's own sentinel records are NOT tagged literals"
+       ;; CljAutoKeyword, CljRaw and friends are records too; rendering one as
+       ;; `#meme.tools.clj.forms.CljRaw{…}` would be nonsense.
+       (is (= "::foo" (fmt/format-forms [(forms/deferred-auto-keyword "::foo")]))))))

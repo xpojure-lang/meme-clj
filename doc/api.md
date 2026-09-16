@@ -607,7 +607,11 @@ A `resolve-fn` that throws an `ex-info` whose `ex-data` carries `:type :m1clj/re
 (meme.tools.clj.resolve/resolve-tagged-literal tag data loc)
 ```
 
-Resolve a tagged literal, mirroring `clojure.core/read-string`. On JVM/Babashka, if the tag has a registered data-reader (via `*data-readers*` or `default-data-readers` — which covers `#inst` → `java.util.Date` and `#uuid` → `java.util.UUID`), it is applied and the resolved value returned; otherwise a `TaggedLiteral` is produced via `clojure.core/tagged-literal`. On ClojureScript, `#inst` resolves to `js/Date` and `#uuid` to `cljs.core/UUID`; `cljs.core` carries no `*data-readers*` analogue, so user-registered CLJS tags are not consulted, and unknown tags fall back to a `TaggedLiteral`. A malformed value (e.g. an invalid `#inst` string) or a data-reader that throws raises an error.
+Resolve a tagged literal, mirroring `clojure.core/read-string`.
+
+A tag whose **name contains a dot** and has no namespace is a record literal, and never reaches the data readers — the same routing Clojure's `TaggedReader` uses, so `#foo.bar/baz 1` (name `baz`, no dot) goes to the data readers while `#my.ns.Rec{…}` constructs. A map calls the record's map factory `my.ns/map->Rec`, a vector the positional `my.ns/->Rec`, and a missing key is `nil` as in Clojure. **Where Clojure raises `ClassNotFoundException` for an unknown record class, this falls back to a `TaggedLiteral`** — a deliberate divergence, recorded in `doc/design-decisions.md`. Record literals are JVM/Babashka only: ClojureScript has no runtime var resolution, so they stay a `TaggedLiteral` there.
+
+For every other tag: on JVM/Babashka, if the tag has a registered data-reader (via `*data-readers*` or `default-data-readers` — which covers `#inst` → `java.util.Date` and `#uuid` → `java.util.UUID`), it is applied and the resolved value returned; otherwise a `TaggedLiteral` is produced via `clojure.core/tagged-literal`. On ClojureScript, `#inst` resolves to `js/Date` and `#uuid` to `cljs.core/UUID`; `cljs.core` carries no `*data-readers*` analogue, so user-registered CLJS tags are not consulted, and unknown tags fall back to a `TaggedLiteral`. A malformed value (e.g. an invalid `#inst` string) or a data-reader that throws raises an error.
 
 
 ## Error Handling

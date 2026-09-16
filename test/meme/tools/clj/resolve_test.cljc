@@ -217,3 +217,49 @@
     (is (some? (resolve/resolve-char "\\u0041" {:line 1 :col 1}))))
   (testing "\\uE000 (just above surrogate range) still works"
     (is (some? (resolve/resolve-char "\\uE000" {:line 1 :col 1})))))
+
+;; ---------------------------------------------------------------------------
+;; Record literals (F12)
+;;
+;; Clojure's `TaggedReader` routes on the tag symbol's NAME containing a dot —
+;; measured, `#foo.bar/baz 1` goes to the data readers and errors, while
+;; `#my.ns.Rec{…}` constructs. A map calls the map factory, a vector the
+;; positional one.
+;; ---------------------------------------------------------------------------
+
+#?(:clj (defrecord ResolveTestRec [a b]))
+
+#?(:clj
+   (deftest resolve-tagged-literal-builds-records
+     (let [loc {:line 1 :col 1}
+           tag 'meme.tools.clj.resolve-test.ResolveTestRec]
+       (testing "a map calls the map factory"
+         (let [r (resolve/resolve-tagged-literal tag {:a 1 :b 2} loc)]
+           (is (record? r))
+           (is (= 1 (:a r)))
+           (is (= 2 (:b r)))))
+       (testing "a vector calls the positional factory"
+         (let [r (resolve/resolve-tagged-literal tag [1 2] loc)]
+           (is (record? r))
+           (is (= 1 (:a r)))
+           (is (= 2 (:b r)))))
+       (testing "a missing key is nil, as in Clojure"
+         (is (nil? (:b (resolve/resolve-tagged-literal tag {:a 1} loc)))))
+       (testing "an unknown record FALLS BACK, it does not throw"
+         ;; Deliberate divergence: Clojure raises ClassNotFoundException.
+         ;; test/vendor/malli/test/malli/parser_test.cljc carries a dozen
+         ;; `#malli.core.Tag{…}` literals, and the parity gate skips that file
+         ;; today only because read-string errors on it first — so a throwing
+         ;; resolver here would be an unexploded charge.
+         (let [r (resolve/resolve-tagged-literal 'no.Such {:a 1} loc)]
+           (is (tagged-literal? r))
+           (is (= 'no.Such (:tag r)))))
+       (testing "data that is neither a map nor a vector falls back too"
+         (is (tagged-literal? (resolve/resolve-tagged-literal tag "x" loc))))
+       (testing "a NAMESPACED tag is not a record tag, however many dots"
+         ;; `#foo.bar/baz` has name `baz` — no dot — so Clojure sends it to
+         ;; the data readers. So do we.
+         (is (tagged-literal? (resolve/resolve-tagged-literal 'foo.bar/baz 1 loc))))
+       (testing "an undotted tag still reaches the data readers"
+         (is (inst? (resolve/resolve-tagged-literal 'inst "2020-01-01" loc)))
+         (is (tagged-literal? (resolve/resolve-tagged-literal 'unknown 1 loc)))))))

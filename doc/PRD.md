@@ -133,6 +133,9 @@ differ between guests.
 | R31 | Zero `read-string` delegation — all values resolved natively | Done |
 | R32 | `::kw` and `#::alias{}` resolved at read time against the live namespace on every eval path; unregistered aliases throw as `clojure.core` does | Done |
 | R33 | A call head's notation is preserved only when re-reading the emitted text yields the same form: `'f`/`@f`/`#'f` and `~f`/`~@f` in head position are re-spelled as explicit calls; `` `f ``/`#tag f`/`^meta f` throw `:m1clj/unrepresentable-head` | Done |
+| R34 | `#my.ns.Rec{…}` / `#my.ns.Rec[…]` read back as record instances via the record's factories; unknown record classes fall back to a tagged literal. JVM/Babashka only | Done |
+| R35 | Records print as their tagged literal in all three guests, so a record survives read→print→read | Done |
+| R36 | A vector in metadata position is Clojure 1.12 `:param-tags` | Done |
 
 ### Printer
 
@@ -251,8 +254,11 @@ m1clj rules inside. No opaque regions.
   to a `TaggedLiteral` (cljs.core does not carry a `*data-readers*`
   analogue, so user-registered tags are not consulted on CLJS).
   Reader conditionals (`#?`/`#?@`) and namespaced maps (`#:ns{}`) parse
-  successfully on ClojureScript. The core call rule and all standard
-  forms work on ClojureScript.
+  successfully on ClojureScript. **Record literals** (`#my.ns.Rec{…}`) stay
+  a `TaggedLiteral` on ClojureScript: resolving one means looking up the
+  record's factory var at read time, and ClojureScript has no runtime var
+  resolution. The core call rule and all standard forms work on
+  ClojureScript.
 
 - **ClojureScript: `-0.0` does not roundtrip.** On CLJS, `(js/parseFloat
   "-0.0")` returns `-0` and `(pr-str -0)` returns `"0"`, so negative zero

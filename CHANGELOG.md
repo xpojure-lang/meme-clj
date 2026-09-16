@@ -155,6 +155,47 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   `` `(clojure.core/unquote-splicing f) `` raises "splice not in list" as
   it does in Clojure instead of expanding as an ordinary list.
 
+- **Record literals read back as records** (F12). `#my.ns.Rec{:a 1}` and
+  `#my.ns.Rec[1 2]` produced a `TaggedLiteral`; they now call the record's
+  map and positional factories, as `clojure.core/read-string` does. A tag
+  counts as a record tag when its name contains a dot and it has no
+  namespace — Clojure's own routing, so `#foo.bar/baz` remains an ordinary
+  tag and never reaches the record path. An unknown record class falls back
+  to a `TaggedLiteral` instead of throwing, a deliberate divergence recorded
+  in `doc/design-decisions.md`. JVM/Babashka only.
+
+- **Records print as their tagged literal in all three guests.** A record
+  satisfies `map?`, so it was rendering as a plain `{:a 1}` — and with F12
+  making record literals read back as records, `m1clj->forms` →
+  `forms->m1clj` would have gone from emitting `#user.Rec {:a 1}` to
+  emitting `{:a 1}`: silent, permanent loss of the record tag on a
+  documented round trip, the same class as F1 and introduced by the fix for
+  F12. Three sovereign printer branches, since the guests do not share one.
+  The tag is read off `pr-str` rather than the class name, because under
+  Babashka every record is a `sci.impl.records.SciRecord`. A record in call
+  head position is refused, like any other tagged head.
+
+- **A vector in metadata position is Clojure 1.12 `:param-tags`** (F13).
+  `^[long] f` was rejected with "Metadata must be a keyword, symbol, string,
+  or map", on both the form path and the AST path, so modern Clojure using
+  the new interop feature could not be read at all. This relaxes a
+  validation to match the reader: Clojure checks neither the target's type
+  nor the vector's contents.
+
+- **The form-path `:list` branch reads its children and checks for closure**
+  (F11). It was literally `:list (list)` — the one delimited branch that did
+  neither. Under m1clj the node is produced only for an empty `()`, which is
+  why it survived; under the native Clojure grammar `:list` is every list, so
+  `(+ 1 2)` read as `()`, and an unclosed `(` classified as complete. That
+  second half is why the m2clj REPL evaluated a lone `(` instead of waiting
+  for the rest of the literal.
+
+- **A large exact ratio is no longer serialized as `##Inf`** (F17).
+  `emit-number-str` tested `Double/isInfinite` on the double conversion
+  before handling ratios, so any ratio past `Double/MAX_VALUE` was written
+  out as infinity and the value was gone. `decimal?` and BigInt escaped only
+  because they are checked above it.
+
 - **`--stdout` over several inputs names each part.** The outputs were
   concatenated with nothing between them, so the result was a blob that
   identified none of its sources — and with one file refusing conversion,

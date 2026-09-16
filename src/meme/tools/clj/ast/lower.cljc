@@ -259,6 +259,11 @@
                               (keyword? m) {m true}
                               (symbol? m) {:tag m}
                               (string? m) {:tag m}
+                              ;; Clojure 1.12: `^[long] f` is
+                              ;; {:param-tags [long]}. Relaxes a validation to
+                              ;; match the reader; Clojure checks neither the
+                              ;; target's type nor the vector's contents.
+                              (vector? m) {:param-tags m}
                               ;; Record sentinels satisfy map?, so every
                               ;; sentinel clause MUST sit above the (map? m)
                               ;; clause — otherwise the record's own fields

@@ -215,7 +215,17 @@
       (apply list head args))
 
     :list
-    (list)
+    ;; Every sibling delimited branch reads its children and checks for a
+    ;; closing delimiter. This one did neither, and `(list)` looked right for
+    ;; as long as m1clj was the only consumer: `nud-empty-or-error` emits
+    ;; `:list` only once it has already found the `)`, so the node is always
+    ;; empty AND always closed there. Under the native Clojure grammar `:list`
+    ;; is EVERY list, so the children were dropped — `(+ 1 2)` read as `()` —
+    ;; and an unclosed `(` classified as complete instead of incomplete,
+    ;; which is what made the m2clj REPL evaluate a lone `(`.
+    (let [_ (check-closed! node "list")
+          items (read-children (:children node) opts)]
+      (apply list items))
 
     :vector
     (let [_ (check-closed! node "vector")
@@ -293,6 +303,12 @@
                   (keyword? m) {m true}
                   (symbol? m)  {:tag m}
                   (string? m)  {:tag m}
+                  ;; Clojure 1.12: `^[long] f` is {:param-tags [long]}. This
+                  ;; RELAXES a validation to match the reader exactly — the
+                  ;; target need not be a symbol and the vector's contents are
+                  ;; not checked, because Clojure checks neither. Resist adding
+                  ;; validation Clojure does not have.
+                  (vector? m)  {:param-tags m}
                   ;; Record sentinels satisfy map?, so every sentinel clause
                   ;; MUST sit above the (map? m) clause — otherwise the
                   ;; record's own fields are merged in as metadata. A

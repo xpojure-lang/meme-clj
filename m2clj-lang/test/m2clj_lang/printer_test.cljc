@@ -9,6 +9,7 @@
    In :clj mode, all CljQuote variants render as `'<inner>` (Clojure has
    no bare-paren-as-list notation)."
   (:require [clojure.test :refer [deftest is testing]]
+            #?@(:clj [[meme.tools.clj.forms :as forms]])
             [clojure.string :as str]
             [meme.tools.parser :as parser]
             [meme.tools.clj.ast.build :as ast-build]
@@ -407,3 +408,51 @@
     (doseq [src ["((var f) x)" "((f g) x)" "(#(inc %) x)" "(#{1} x)"
                  "([] x)" "({} x)" "(\"str\" x)" "(:kw x)" "(1 x)" "(nil x)"]]
       (is (string? (m2/clj->m2clj src)) src))))
+
+;; ---------------------------------------------------------------------------
+;; Records render as their tagged literal (F12)
+;;
+;; A record satisfies `map?`, so without a branch of its own it renders as a
+;; plain `{:a 1}` and the tag is gone — silent, permanent loss of the record
+;; type on a documented round trip. That is the same class of defect as F1,
+;; and it would have been INTRODUCED by the fix for F12, which is what makes
+;; `#ns.Rec{…}` read back as a record in the first place.
+;;
+;; The tag is read off `pr-str`, not the class name: under Babashka every
+;; record is a `sci.impl.records.SciRecord`, so `(.getName (class r))` names
+;; the wrong thing entirely.
+;; ---------------------------------------------------------------------------
+
+#?(:clj (defrecord PrinterTestRec [a b]))
+#?(:clj (defrecord Printer-Dashed [a]))
+
+#?(:clj
+   (deftest record-renders-as-its-tagged-literal
+     (testing "the tag survives"
+       (is (str/starts-with? (flat/format-forms [(->PrinterTestRec 1 2)]) "#"))
+       (is (str/includes? (flat/format-forms [(->PrinterTestRec 1 2)]) "PrinterTestRec"))
+       (is (str/includes? (flat/format-forms [(->PrinterTestRec 1 2)]) "{:a 1 :b 2}")))
+     (testing "a dashed record name is not munged"
+       (is (str/includes? (flat/format-forms [(->Printer-Dashed 1)]) "Printer-Dashed")))
+     (testing "nested inside a collection"
+       (is (str/includes? (flat/format-forms [{:k (->PrinterTestRec 1 2)}]) "PrinterTestRec")))
+     (testing "a plain map is untouched"
+       (is (= "{:a 1}" (flat/format-forms [{:a 1}]))))
+     (testing "the toolkit's own sentinel records are NOT tagged literals"
+       ;; CljAutoKeyword, CljRaw and friends are records too; rendering one as
+       ;; `#meme.tools.clj.forms.CljRaw{…}` would be nonsense.
+       (is (= "::foo" (flat/format-forms [(forms/deferred-auto-keyword "::foo")]))))))
+
+#?(:clj
+   (deftest record-call-head-is-refused
+     ;; F12 makes a record render `#ns.Rec{…}`, which is tag-prefixed — so a
+     ;; record head became unsound the moment records started printing
+     ;; correctly. Measured: `#user.Rec {:a 1}(x)` re-reads as
+     ;; `#user.Rec ({:a 1} x)`.
+     (let [e (try (flat/format-forms [(list (->PrinterTestRec 1 2) 'x)]) nil
+                  (catch Throwable ex ex))]
+       (is (some? e))
+       (is (= :m1clj/unrepresentable-head (:type (ex-data e))))
+       (is (str/includes? (:notation (ex-data e)) "PrinterTestRec")))
+     (testing "a record in argument position is fine"
+       (is (str/includes? (flat/format-forms [(list 'f (->PrinterTestRec 1 2))]) "PrinterTestRec")))))

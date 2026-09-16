@@ -29,7 +29,13 @@
   (cond
     #?@(:clj [(decimal? form) (str form "M")
               (instance? clojure.lang.BigInt form) (str form "N")
-              (instance? java.math.BigInteger form) (str form "N")])
+              (instance? java.math.BigInteger form) (str form "N")
+              ;; Before the infinity test below, which converts to double
+              ;; first: an exact ratio whose numerator overflows a double
+              ;; answers `true` to Double/isInfinite and was written out as
+              ;; `##Inf`, losing the value. `decimal?` and BigInt are safe
+              ;; only because they are checked above; Ratio was not.
+              (ratio? form) (str form)])
     (and (number? form)
          #?(:clj (Double/isNaN (double form))
             :cljs (js/isNaN form)))

@@ -10,6 +10,8 @@
             [meme.tools.clj.ast.build :as ast-build]
             [meme.tools.clj.ast.lower :as ast-lower]
             [meme.tools.clj.ast.nodes :as nodes]
+            #?@(:clj [[m2clj-lang.repl :as m2-repl]
+                      [m1clj-lang.repl :as m1-repl]])
             [m2clj-lang.grammar :as grammar]))
 
 ;; ---------------------------------------------------------------------------
@@ -184,3 +186,27 @@
 (deftest empty-list-in-arg-slot
   (testing "f(() 1) is a call where the first arg is the empty list"
     (is (= '(f () 1) (top-form "f(() 1)")))))
+
+;; ---------------------------------------------------------------------------
+;; An unclosed bare paren is incomplete, not complete (F11)
+;;
+;; The form-path `:list` branch read no children and never checked for a
+;; closing delimiter, so the m2clj REPL classified a lone `(` as :complete and
+;; evaluated an empty list rather than waiting for the rest of the literal.
+;; m1clj was unaffected: its bare parens are errors, so it reported :invalid.
+;; ---------------------------------------------------------------------------
+
+#?(:clj
+   (deftest unclosed-bare-paren-is-incomplete
+     (testing "the REPL waits for the rest of the literal"
+       (is (= :incomplete (m2-repl/input-state "(")))
+       (is (= :incomplete (m2-repl/input-state "(x y")))
+       (is (= :incomplete (m2-repl/input-state "(x (y"))))
+     (testing "a closed one is complete"
+       (is (= :complete (m2-repl/input-state "()")))
+       (is (= :complete (m2-repl/input-state "(x y)")))
+       (is (= :complete (m2-repl/input-state "f(x)"))))
+     (testing "m1clj still reports :invalid — bare parens are errors there"
+       (is (= :invalid (m1-repl/input-state "(")))
+       (is (= :invalid (m1-repl/input-state "(x y")))
+       (is (= :incomplete (m1-repl/input-state "f(x y"))))))

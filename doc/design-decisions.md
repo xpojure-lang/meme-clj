@@ -649,6 +649,26 @@ The pipeline combines a unified scanlet-parselet Pratt parser (`meme.tools.parse
 
 ## Known divergences from Clojure's reader
 
+**An unknown record class falls back instead of throwing.** Clojure raises
+`ClassNotFoundException` for `#no.Such{:a 1}`; `resolve-tagged-literal`
+returns a `TaggedLiteral`. Deliberate:
+`test/vendor/malli/test/malli/parser_test.cljc` carries a dozen
+`#malli.core.Tag{…}` literals, and the parity gate skips that file today only
+because `read-string` errors on it first — so a throwing resolver here would
+be an unexploded charge under any future tightening of that gate. The same
+fallback covers data that is neither a map nor a vector, where Clojure raises
+"Unreadable constructor form".
+
+**Record literals ignore `*read-eval*`.** Clojure gates record construction
+on it and raises "Record construction syntax can only be used when
+`*read-eval*` == true". meme's resolver calls a generated `defrecord` factory
+var, not `eval`, and the reader is otherwise a pure function with no dynamic
+state; installing a guest lang is already the trust decision. The divergence
+bites only under an explicit `(binding [*read-eval* false] …)`, which is what
+`meme.test-util/read-clj-forms` does for the vendor oracle — so the oracle
+errors there while meme reads the form.
+
+
 ### Leading-dot floats (`.5`, `.5M`, `.5e1`)
 
 Clojure reads `.5` as the float `0.5`. m1clj tokenizes `.5` as a symbol because `.` is the Java interop prefix (`.method`). The tokenizer enters number mode only when the current character is a digit. This is an intentional divergence — in m1clj, `.foo` is always an interop method call, and leading-dot floats must be written with an explicit zero: `0.5`.

@@ -379,7 +379,13 @@
    ["(:kw x)"                       true   true   true   "none"]
    ["(1 x)"                         true   true   true   "none"]
    ["(nil x)"                       true   true   true   "none"]
-   ["(#?(:clj 1) x)"                true   true   true   "none"]])
+   ["(#?(:clj 1) x)"                true   true   true   "none"]
+   ;; A record head. F12 makes a record render as `#ns.Rec{…}`, which is a
+   ;; tag prefix like any other — so a record head became unsound the moment
+   ;; records started printing correctly, and RC4's seam has to cover it.
+   ;; The literal reads as a record only where a factory var exists, so the
+   ;; row uses a tag that does not resolve; it still renders `#…{…}`.
+   ["(#no.Such{:a 1} x)"            false  false  true   "F3+F12"]])
 
 (deftest sugar-call-head-soundness
   ;; LIVE INVARIANT as of RC4 — was CHARACTERIZATION for F3, F20.
@@ -442,8 +448,8 @@
     ;; assertions above are what exercise the guests. It exists so that
     ;; deleting a row to make a batch look finished shows up as a failure.
     (let [unsound (fn [idx] (count (remove #(nth % idx) sugar-head-table)))]
-      (is (= 3 (unsound 1)) "m1clj — syntax-quote, #tag, ^meta")
-      (is (= 3 (unsound 2)) "m2clj — the same three, F20 closed")
+      (is (= 4 (unsound 1)) "m1clj — syntax-quote, #tag, ^meta, record head")
+      (is (= 4 (unsound 2)) "m2clj — the same four, F20 closed")
       (is (= 0 (unsound 3)) "clj-lang"))))
 
 (deftest unrepresentable-head-is-a-refusal-not-a-lie
@@ -456,7 +462,9 @@
            [:m1clj "(#inst \"2020-01-01\" x)"       "#inst"]
            [:m2clj "(#inst \"2020-01-01\" x)"       "#inst"]
            [:m1clj "(^{:tag String} f x)"           "^meta"]
-           [:m2clj "(^{:tag String} f x)"           "^meta"]]]
+           [:m2clj "(^{:tag String} f x)"           "^meta"]
+           [:m1clj "(#no.Such{:a 1} x)"             "#no.Such"]
+           [:m2clj "(#no.Such{:a 1} x)"             "#no.Such"]]]
     (let [e (try ((:render (guest-by guest-id)) src)
                  nil
                  (catch #?(:clj Throwable :cljs :default) ex ex))]

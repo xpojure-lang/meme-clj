@@ -11,6 +11,7 @@
             [meme.tools.clj.cst-reader :as cst-reader]
             [meme.tools.clj.forms :as forms]
             [m1clj-lang.grammar :as grammar]
+            [meme.tools.clj.parser.grammar :as clj-grammar]
             [meme.tools.parser :as pratt]))
 
 ;; ---------------------------------------------------------------------------
@@ -350,3 +351,47 @@
   (let [result (read-src "42\n\n")]
     (is (= [42] (vec result)))
     (is (string? (:trailing-ws (meta result))))))
+
+;; ---------------------------------------------------------------------------
+;; The `:list` branch (F11)
+;;
+;; It was literally `:list (list)` — the one delimited branch that read no
+;; children and called no `check-closed!`. Under m1clj's grammar the node is
+;; produced only by `nud-empty-or-error`, and only once it has already found
+;; the `)`, so it is always empty and always closed; that is why returning an
+;; empty list looked right. Under the NATIVE Clojure grammar `:list` is every
+;; list, so both halves of the omission bite at once.
+;; ---------------------------------------------------------------------------
+
+(defn- read-clj-src
+  "Read source through the native Clojure grammar — the path that reaches the
+   `:list` branch for a non-empty list."
+  [src]
+  (cst-reader/read-forms (pratt/parse src clj-grammar/grammar) nil))
+
+(deftest list-branch-reads-its-children
+  (testing "the children are no longer dropped"
+    (is (= ['(+ 1 2)] (read-clj-src "(+ 1 2)")))
+    (is (= ['(a)] (read-clj-src "(a)")))
+    (is (= ['(a (b c))] (read-clj-src "(a (b c))"))))
+  (testing "an empty list is still an empty list"
+    (is (= ['()] (read-clj-src "()")))
+    (is (= ['()] (read-src "()"))))
+  (testing "the m1clj path, which only ever sees `()`, is unchanged"
+    (is (= ['()] (read-src "()")))
+    (is (= ['(f x)] (read-src "f(x)")))))
+
+(deftest list-branch-checks-for-a-closing-delimiter
+  (testing "an unclosed list is :incomplete, not a silently empty one"
+    ;; Native grammar only. Under m1clj `(+ 1 2` is a bare-paren ERROR, which
+    ;; is why the missing check never showed there — and why the m2clj REPL,
+    ;; whose bare parens are valid, classified a lone `(` as :complete and
+    ;; evaluated an empty list.
+    (let [data (try (read-clj-src "(+ 1 2") nil
+                    (catch #?(:clj Throwable :cljs :default) e (ex-data e)))]
+      (is (true? (:incomplete data))
+          "the REPL reads :incomplete as 'keep reading', not as an error")
+      (is (integer? (:line data)))))
+  (testing "the sibling branches were already right"
+    (is (true? (:incomplete (ex-data-of "[1 2"))))
+    (is (true? (:incomplete (ex-data-of "{:a 1"))))))

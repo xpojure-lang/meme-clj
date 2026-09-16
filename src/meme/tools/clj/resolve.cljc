@@ -470,6 +470,49 @@
 ;; Tagged literals
 ;; ---------------------------------------------------------------------------
 
+#?(:clj
+   (defn- record-tag?
+     "Is this a record-literal tag? Clojure's `TaggedReader` routes on the
+      symbol's NAME containing a dot, not on its namespace — measured:
+      `#foo.bar/baz 1` goes to the data readers and errors with \"No reader
+      function for tag foo.bar/baz\", while `#my.ns.Rec{…}` constructs."
+     [tag]
+     (and (symbol? tag)
+          (nil? (namespace tag))
+          (str/includes? (name tag) "."))))
+
+#?(:clj
+   (defn- record-literal
+     "Resolve a dotted tag as a record, mirroring Clojure's
+      `LispReader.CtorReader`: `#my.ns.Rec{…}` calls the map factory
+      `my.ns/map->Rec` and `#my.ns.Rec[…]` the positional `my.ns/->Rec`.
+      Returns nil when the data is neither a map nor a vector, or the factory
+      var is absent, or the call fails — the caller then falls back to a
+      `TaggedLiteral`.
+
+      **Never throws, where Clojure does.** A deliberate divergence, recorded
+      in doc/design-decisions.md: Clojure raises `ClassNotFoundException` for
+      an unknown record class, and
+      `test/vendor/malli/test/malli/parser_test.cljc` carries a dozen
+      `#malli.core.Tag{…}` literals. The parity gate skips that file today
+      only because `read-string` errors on it first, so a throwing resolver
+      here would be an unexploded charge under any future tightening.
+
+      JVM/Babashka only. Both resolve a factory var the same way;
+      ClojureScript has no runtime var resolution, so a record literal stays
+      a `TaggedLiteral` there."
+     [tag data]
+     (let [s (name tag)
+           idx (str/last-index-of s ".")
+           ns-part (when (and idx (pos? idx)) (subs s 0 idx))
+           rec-name (when ns-part (subs s (inc idx)))
+           factory (cond (map? data) "map->" (vector? data) "->")]
+       (when (and ns-part (seq ns-part) (seq rec-name) factory)
+         (when-let [v (try (resolve (symbol ns-part (str factory rec-name)))
+                           (catch Exception _ nil))]
+           (try (if (map? data) (v data) (apply v data))
+                (catch Exception _ nil)))))))
+
 (defn resolve-tagged-literal
   "Resolve a tagged literal, mirroring `clojure.core/read-string`:
    if the tag has a registered data-reader (via `*data-readers*` or
@@ -485,7 +528,12 @@
    not consulted by this resolver; unknown tags fall back to a
    `TaggedLiteral`."
   [tag data loc]
-  #?(:clj (let [reader (or (get *data-readers* tag)
+  #?(:clj (if (record-tag? tag)
+            ;; A dotted tag never reaches the data readers in Clojure, so it
+            ;; does not here either. On failure it falls back to a
+            ;; TaggedLiteral rather than consulting them.
+            (or (record-literal tag data) (tagged-literal tag data))
+            (let [reader (or (get *data-readers* tag)
                            (get default-data-readers tag))]
             (if reader
               (try (reader data)
@@ -493,7 +541,7 @@
                      (errors/meme-error
                        (str "Tagged literal #" tag " reader threw: " (ex-message e))
                        (assoc loc :cause e))))
-              (tagged-literal tag data)))
+              (tagged-literal tag data))))
      :cljs (cond
              ;; #inst — ISO 8601 string → js/Date
              (= tag 'inst)

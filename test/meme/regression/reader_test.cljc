@@ -1539,3 +1539,37 @@
         (let [data (try (expand src) nil
                         (catch #?(:clj Throwable :cljs :default) e (ex-data e)))]
           (is (= 3 (:line data)) (pr-str src)))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: a vector in metadata position is Clojure 1.12 :param-tags.
+;;
+;; `^[long] f` is the 1.12 interop spelling. Both the form path and the AST
+;; path rejected it with "Metadata must be a keyword, symbol, string, or map",
+;; so modern Clojure using the new feature could not be read at all. This
+;; RELAXES a validation to match the reader exactly: Clojure checks neither
+;; the target's type nor the vector's contents, and neither do we.
+;; ---------------------------------------------------------------------------
+
+(deftest vector-metadata-is-param-tags
+  (testing "the form path"
+    (doseq [[src expected] [["^[long] f"          {:param-tags '[long]}]
+                            ["^[String long] g"   {:param-tags '[String long]}]
+                            ["^[] f"              {:param-tags []}]]]
+      (let [r (first (lang/m1clj->forms src))]
+        (is (= expected (meta r)) src))))
+  (testing "the AST path agrees — this was never a twin-path divergence"
+    (doseq [src ["^[long] f" "^[String long] g"]]
+      (is (= (meta (first (lang/m1clj->forms src)))
+             (meta (first (lang/clj->forms src))))
+          src)))
+  (testing "Clojure applies it to any metadatable target, so we do too"
+    ;; Measured: ^[long] (f x) and ^[long] [1] both carry :param-tags.
+    (is (= {:param-tags '[long]} (meta (first (lang/clj->forms "^[long] [1]")))))
+    (is (= {:param-tags '[long]} (meta (first (lang/m1clj->forms "^[long] f(x)"))))))
+  (testing "the other metadata shorthands are untouched"
+    (is (= {:tag 'String} (meta (first (lang/m1clj->forms "^String f")))))
+    (is (= {:kw true}     (meta (first (lang/m1clj->forms "^:kw f")))))
+    (is (= {:tag "S"}     (meta (first (lang/m1clj->forms "^\"S\" f")))))
+    (is (= {:a 1}         (meta (first (lang/m1clj->forms "^{:a 1} f"))))))
+  (testing "a number is still rejected"
+    (is (thrown? #?(:clj Exception :cljs js/Error) (lang/m1clj->forms "^42 f")))))

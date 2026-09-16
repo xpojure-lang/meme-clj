@@ -106,3 +106,28 @@
     (is (nil? (values/emit-value-str [1 2 3] str)))
     (is (nil? (values/emit-value-str {:a 1} str)))
     (is (nil? (values/emit-value-str '(+ 1 2) str)))))
+
+;; ============================================================
+;; Ratios (F17) — exact, and never rounded through a double
+;; ============================================================
+
+#?(:clj
+   (deftest emit-number-str-keeps-a-ratio-exact
+     (testing "small ratios were already fine"
+       (is (= "1/3" (values/emit-number-str 1/3)))
+       (is (= "-1/3" (values/emit-number-str -1/3))))
+     (testing "a ratio whose double conversion overflows"
+       ;; The infinity test converts to double first, so any ratio bigger
+       ;; than Double/MAX_VALUE answered `true` to Double/isInfinite and was
+       ;; written out as `##Inf` — the value gone, with no error. `decimal?`
+       ;; and BigInt escaped only because they are checked above it.
+       (let [huge (/ (bigint (apply str "1" (repeat 400 "0"))) 3)]
+         (is (= (str huge) (values/emit-number-str huge)))
+         (is (not= "##Inf" (values/emit-number-str huge)))))
+     (testing "a ratio that underflows to zero stays exact too"
+       (let [tiny (/ 1 (bigint (apply str "1" (repeat 400 "0"))))]
+         (is (= (str tiny) (values/emit-number-str tiny)))))
+     (testing "the symbolic values it sits in front of still work"
+       (is (= "##Inf" (values/emit-number-str (/ 1.0 0.0))))
+       (is (= "##-Inf" (values/emit-number-str (/ -1.0 0.0))))
+       (is (= "##NaN" (values/emit-number-str ##NaN))))))

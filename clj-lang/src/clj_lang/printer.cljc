@@ -611,6 +611,42 @@
 
     :else nil))
 
+(defn- user-record?
+  "A record the printer renders as a tagged literal — one the USER defined,
+   not one of the toolkit's own.
+
+   Every `Clj*` AST node and every forms-tier sentinel is a record too, and
+   each already has its own branch in the printer: an AST node never reaches
+   the form path at all, a `CljRaw` head renders its raw source text, a
+   `CljAutoKeyword` renders `::foo`, a deferred namespaced map renders
+   `#:ns{…}` and a reader conditional `#?(…)`. All of those are sound in head
+   position, and rendering any of them as `#ns.Rec{…}` would be nonsense."
+  [x]
+  (and (record? x)
+       (not #?(:clj (instance? meme.tools.clj.ast.nodes.AstNode x)
+               :cljs (satisfies? nodes/AstNode x)))
+       (not (forms/raw? x))
+       (not (forms/deferred-auto-keyword? x))
+       (not (forms/deferred-map? x))
+       (not (forms/clj-reader-conditional? x))
+       (not (forms/syntax-quote? x))
+       (not (forms/unquote? x))
+       (not (forms/unquote-splicing? x))))
+
+(defn- record-tag
+  "The tag Clojure's own printer uses for this record, read off `pr-str`.
+
+   Not derived from the class name: under Babashka every record is a
+   `sci.impl.records.SciRecord`, so `(.getName (class r))` returns that
+   instead of the record's own name — measured. `pr-str` is implemented the
+   same way on every platform this runs on, keeps the record's dashes, and
+   needs no demunging (`clojure.lang.Compiler/demunge` is JVM-only)."
+  [r]
+  (let [s (pr-str r)]
+    (when (str/starts-with? s "#")
+      (when-let [i (str/index-of s "{")]
+        (subs s 1 i)))))
+
 (defn- to-doc-form
   "Convert a Clojure form (or Clj* AST node) to a Doc tree. AST input is
    dispatched first; falls through to a structural form path otherwise.
@@ -677,6 +713,19 @@
         ;; Vector
         (vector? form)
         (collection-doc "[" "]" (vec form) ctx true)
+
+        ;; Record — render as its tagged literal, the way Clojure's own
+        ;; printer does. A record satisfies `map?`, so without this branch it
+        ;; renders as a plain `{:a 1}` and the tag is gone: silent, permanent
+        ;; loss on a documented round trip, the same class as F1 and
+        ;; introduced by the fix for F12, which is what makes record literals
+        ;; read back as records in the first place. Every toolkit sentinel
+        ;; record is matched by a branch above this one.
+        (user-record? form)
+        (if-let [tag (record-tag form)]
+          (render/doc-cat (render/text (str "#" tag " "))
+                          (to-doc-inner (into {} form) ctx))
+          (to-doc-inner (into {} form) ctx))
 
         ;; Map
         (map? form)
