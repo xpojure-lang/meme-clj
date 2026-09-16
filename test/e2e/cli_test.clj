@@ -526,3 +526,54 @@
     (is (str/includes? out "to-clj"))
     (is (not (str/includes? out "form-shape")))
     (is (not (str/includes? out "extensions")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (F8 / F7, RC1b + RC2b): a file's own `ns`, `require` and `alias`
+;; are in effect for the forms below them, and `::kw` resolves in the file's
+;; namespace.
+;;
+;; This tier runs the real `bb meme`, which is Babashka — a different runtime
+;; for the same `.clj` sources, with SCI in place of the JVM compiler. The
+;; incremental loop lives in `meme.tools.run`, which only this tier exercises
+;; under Babashka at all.
+;; ---------------------------------------------------------------------------
+
+(defn- bb-meme-in
+  "Run `bb meme <args>` with `input` written to stdin. Returns {:out :err :exit}."
+  [input & args]
+  (let [pb (ProcessBuilder. ^java.util.List (into ["bb" "meme"] args))
+        _  (.directory pb (io/file "."))
+        p  (.start pb)]
+    (with-open [w (io/writer (.getOutputStream p))]
+      (.write w ^String input))
+    (let [out (slurp (.getInputStream p))
+          err (slurp (.getErrorStream p))
+          exit (.waitFor p)]
+      {:out out :err err :exit exit})))
+
+(deftest run-file-with-ns-form-exits-zero
+  ;; The F10 half: `bb meme run` on a file containing an `ns` form used to exit 1.
+  (let [f (tmp-meme "ns(e2e.f8.demo)\ndefn(greet [] \"hi\")\nprintln(greet())\n")
+        {:keys [out err exit]} (bb-meme "run" (str f))]
+    (is (zero? exit) (str "stderr=" err))
+    (is (= "hi" (str/trim out)))))
+
+(deftest run-file-sees-its-own-ns-and-require-alias
+  ;; The F8 half, both halves of the review's repro in one file: a syntax-quoted
+  ;; symbol resolving against the file's own namespace, and against an alias the
+  ;; file itself established. Measured before: `user/my-var` and `s/join`.
+  (let [f (tmp-meme (str "ns(e2e.f8.aliased)\n"
+                         "require('[clojure.string :as s])\n"
+                         "println(`my-var)\n"
+                         "println(`s/join)\n"))
+        {:keys [out err exit]} (bb-meme "run" (str f))]
+    (is (zero? exit) (str "stderr=" err))
+    (is (= ["e2e.f8.aliased/my-var" "clojure.string/join"]
+           (str/split-lines (str/trim out))))))
+
+(deftest repl-with-ns-form-exits-zero
+  ;; The REPL was always F8's control — it reads and evaluates one input at a
+  ;; time. This pins that it still is, now that the file runner does the same.
+  (let [{:keys [out err exit]} (bb-meme-in "ns(e2e.repl.demo)\n`my-var\n" "repl")]
+    (is (zero? exit) (str "stderr=" err))
+    (is (str/includes? out "e2e.repl.demo/my-var") (str "stdout=" out))))

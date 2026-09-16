@@ -160,7 +160,7 @@ All four extension axes compose via `assoc`/`merge` on plain maps: swap a style,
 - `meme.tools.lexer` (.cljc) — Generic scanlet builders. Wraps language-specific consume functions into scanlets that the grammar spec can reference. Bridges "consume characters from source" to "produce a CST node". Portable.
 - `meme.tools.render` (.cljc) — Wadler-Lindig document algebra and layout engine: `DocText`, `DocLine`, `DocCat`, `DocNest`, `DocGroup`, `DocIfBreak`, `layout` (Doc tree → string at given width). Pure, no language-specific logic. Portable.
 - `meme.tools.repl` (.clj) — Shared interactive eval loop. Parameterizable via `:parser`, `:prelude`. Lang implementations wire into `start` via their lang map `:repl` entry. JVM/Babashka only.
-- `meme.tools.run` (.clj) — Shared eval pipeline: source → stages → eval. Parameterizable via `:parser`, `:prelude`. Lang implementations wire into `run-string` and `run-file` via their lang map `:run` entry. JVM/Babashka only.
+- `meme.tools.run` (.clj) — Shared eval pipeline: split source into top-level units, then per unit prepare-and-eval, so a source's own `ns`/`require`/`alias` reach the forms below them. Parameterizable via the `:split-units` + `:prepare-unit` pair (the legacy single `:run-fn` is the degenerate one-unit case), plus `:expand-forms`, `:eval`, `:prelude`. Lang implementations wire into `run-string` and `run-file` via their lang map `:run` entry. JVM/Babashka only.
 
 **Clojure-surface commons** (`meme.tools.clj.*`) — inside the toolkit tier, but with Clojure-specific decisions baked in. Intended for Clojure-flavored langs; langs with non-Clojure lexical conventions should bring their own lexlets.
 
@@ -178,7 +178,7 @@ All four extension axes compose via `assoc`/`merge` on plain maps: swap a style,
 - `meme.tools.clj.ast.nodes` (.cljc) — The lossless `Clj*` AST record types — position, leading/trailing trivia, and notation as record fields (so they survive walkers). Includes `CljRoot`, `CljList`, `CljVector`, `CljMap`, `CljSet`, `CljQuote`, `CljSyntaxQuote`, `CljMeta`, `CljAnonFn`, `CljNamespacedMap`, `CljReaderCond`, `CljTagged`, `CljDiscard`, etc. Portable.
 - `meme.tools.clj.ast.build` (.cljc) — CST → AST: lifts the lossless CST into `Clj*` records, attaching position and trivia as fields. Lang-agnostic — the `:bare-list` CST node lifts to `CljQuote{form: CljList, notation: :bare}` for any guest that produces it. Portable.
 - `meme.tools.clj.ast.lower` (.cljc) — AST → forms: lowers `Clj*` records to plain Clojure values for eval. The structural exit point of the pipeline; tooling consumers stop at the AST. Portable.
-- `meme.tools.clj.run` (.clj) — Clojure-surface eval pipeline: source → shebang/BOM strip → stages → eval. Grammar-agnostic (caller passes `:grammar`). `default-resolve-symbol` matches Clojure's `SyntaxQuoteReader`. Installs `meme.loader` unless `:install-loader? false`. JVM/Babashka only.
+- `meme.tools.clj.run` (.clj) — Clojure-surface eval pipeline: source → shebang/BOM strip → split into top-level units → per unit, stages → eval. Incremental, so a source's own `ns`/`require`/`alias` reach the forms below them. Grammar-agnostic (caller passes `:grammar`). `default-resolve-symbol` matches Clojure's `SyntaxQuoteReader`. Installs `meme.loader` unless `:install-loader? false`. JVM/Babashka only.
 - `meme.tools.clj.repl` (.clj) — Clojure-surface REPL harness: `input-state` (complete/incomplete/invalid detection), `start`. Default `::kw` resolver via `*ns*` aliases. Grammar-agnostic. JVM/Babashka only.
 
 **Per-guest documentation** — each lang owns its own contract, file map, and divergence notes:
@@ -281,7 +281,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/vendor_cross_check_test` | Vendor parity gate: clj-lang's parse output compared against `clojure.core/read-string` on the vendored libraries; baseline 0 divergences. JVM only. |
 | `meme/tools/parser_test` | Generic Pratt parser engine: grammar-driven scanning, precedence, depth guards. |
 | `meme/tools/lexer_test` | Scanlet builders (wrappers that turn consume-fns into scanlet nodes). |
-| `meme/tools/run_test` | Generic run pipeline (grammar-agnostic): source → stages → eval, error paths, custom eval-fn halt semantics. |
+| `meme/tools/run_test` | Generic run pipeline (grammar-agnostic): the split-units/prepare-unit loop, error paths, custom eval-fn halt semantics. |
 | `meme/tools/clj/cst_reader_test` | CST → Clojure forms: node types (atom/call/list/vector/map/set/bare-list/meta/anon-fn/namespaced-map/reader-cond/tagged), metadata propagation. |
 | `meme/tools/clj/lex_test` | Clojure-surface lexical conventions: char predicates, consume helpers, trivia consumers. |
 | `meme/tools/clj/parser/api_test` | Native Clojure parser public surface: `clj->ast`, `clj->forms`. |

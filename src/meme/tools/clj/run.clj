@@ -103,24 +103,81 @@
 ;; Pipeline
 ;; ---------------------------------------------------------------------------
 
+(defn reject-stages-opt!
+  "The `:stages {:run-fn …}` escape hatch is gone. It re-exposed the generic
+   tier's injection seam one layer up, and its only remaining effect would be
+   to restore pre-RC1 batch semantics — i.e. to re-enable F7, F8 and F10 in a
+   caller that passed it. Downgrading silently is worse than refusing, and
+   documenting the switch would convert an accident into a supported
+   configuration owed tests and a deprecation cycle.
+
+   The generic `meme.tools.run` / `meme.tools.repl` injection contract is
+   untouched: it is a different, deliberate, `:pre`-enforced seam at the
+   language-agnostic tier, and embedders that want their own pipeline should
+   use it directly."
+  [opts]
+  (when (contains? opts :stages)
+    (throw (ex-info
+             (str "The :stages option is no longer supported. It bypassed the "
+                  "incremental read-eval loop and restored batch semantics, in "
+                  "which a file's own ns/require/alias are invisible to the "
+                  "forms that follow them. Call meme.tools.run/run-string "
+                  "directly with :split-units + :prepare-unit (or :run-fn) if "
+                  "you need to own the pipeline.")
+             {:type  :m1clj/deprecated-opt
+              :opt   :stages
+              :value (:stages opts)}))))
+
 (defn- default-reader-opts
   "Build reader opts with Clojure-surface defaults (resolve-symbol)."
   [opts]
-  (let [base (dissoc opts :eval :stages :prelude)]
+  (let [base (dissoc opts :eval :prelude)]
     (cond-> base
       (not (:resolve-symbol base))
       (assoc :resolve-symbol default-resolve-symbol))))
 
-(defn- clj-run-fn
-  "The Clojure-surface pipeline: strip BOM + shebang, parse, read,
-   evaluate reader conditionals, expand syntax quotes. Caller must have
-   injected `:grammar` into opts."
+(defn- clj-split-units
+  "Split Clojure-surface source into top-level units — one CST node each.
+   Strips BOM + shebang, then parses the whole source once.
+
+   Parsing up front is deliberate, not a leftover. Nothing in
+   `meme.tools.parser` or either grammar consults `*ns*`, `*data-readers*` or
+   the resolver opts — every namespace-sensitive lookup happens at `step-read`
+   or later — so splitting is purely syntactic and costs nothing in
+   correctness. A resumable form-at-a-time reader would mean a second scanner
+   entry point and a new class of position bugs, and would buy nothing this
+   loop needs.
+
+   What it does NOT buy is fail-fast on malformed source, and the remediation
+   plan is wrong to say it does. Measured: this parser is error-tolerant, so
+   the only thing `parse` itself throws is `Maximum nesting depth exceeded`.
+   An unclosed delimiter, a bad char literal, an invalid keyword, an
+   unterminated regex and a stray `)` all become CST nodes here and raise in
+   `step-read` — which now runs per unit, so they fire after the units above
+   them have already run their side effects. That is exactly what
+   `clojure.core/load` does — measured against it: a source that prints and
+   then ends mid-form prints first and throws second, on both sides. The
+   ordering change is parity, and it is pinned as such."
   [source opts]
-  (-> {:source (stages/strip-source-preamble source) :opts opts}
-      stages/step-parse
-      stages/step-read
-      stages/step-evaluate-reader-conditionals
-      stages/step-expand-syntax-quotes))
+  (:cst (stages/step-parse {:source (stages/strip-source-preamble source)
+                            :opts opts})))
+
+(defn- clj-prepare-unit
+  "Lower one top-level CST node to eval-ready forms: read, materialize reader
+   conditionals, expand syntax quotes.
+
+   This is the half that runs INSIDE the eval loop, so `*ns*`, `ns-aliases`
+   and `*data-readers*` reflect every unit already evaluated — which is what
+   `clojure.core/load` does, and what the REPL always did while the file
+   runner did not.
+
+   A unit may yield zero forms (a top-level `#_`, a shebang sentinel, a `#?`
+   with no matching branch) or several (a top-level `#?@` splice)."
+  [node opts]
+  (:forms (-> {:cst [node] :opts opts}
+              stages/step-read
+              stages/step-evaluate-reader-conditionals
+              stages/step-expand-syntax-quotes)))
 
 ;; ---------------------------------------------------------------------------
 ;; Public API
@@ -129,25 +186,36 @@
 (defn- maybe-install-loader! [opts]
   (when-not (false? (:install-loader? opts)) (loader/install!)))
 
+(defn- generic-opts
+  "The operation pair handed to the generic tier, plus the shared knobs."
+  [opts reader-opts]
+  {:split-units clj-split-units
+   :prepare-unit clj-prepare-unit
+   :expand-forms stages/expand-syntax-quotes
+   :reader-opts reader-opts
+   :eval (:eval opts)
+   :prelude (:prelude opts)})
+
 (defn run-string
-  "Read Clojure-surface source string, eval each form, return the last
-   result. Requires `:grammar` in opts. Installs `meme.loader` unless
-   `:install-loader? false` is passed."
+  "Read Clojure-surface source string, eval each top-level form in order, and
+   return the last result. Requires `:grammar` in opts. Installs `meme.loader`
+   unless `:install-loader? false` is passed.
+
+   Evaluation is incremental: each top-level form is read, materialized and
+   expanded immediately before it is evaluated, so an `ns`, `in-ns`, `require`
+   or `alias` near the top of the source is in effect for everything below it."
   ([s] (run-string s {}))
   ([s eval-fn-or-opts]
    {:pre [(string? s)]}
    (let [opts (if (map? eval-fn-or-opts) eval-fn-or-opts {:eval eval-fn-or-opts})
-         stages-impl (:stages opts)
          reader-opts (default-reader-opts opts)]
+     (reject-stages-opt! opts)
      (maybe-install-loader! opts)
-     (run/run-string s {:run-fn (or (:run-fn stages-impl) clj-run-fn)
-                        :expand-forms (or (:expand-forms stages-impl) stages/expand-syntax-quotes)
-                        :reader-opts reader-opts
-                        :eval (:eval opts)
-                        :prelude (:prelude opts)}))))
+     (run/run-string s (generic-opts opts reader-opts)))))
 
 (defn run-file
   "Read and eval a file of Clojure-surface source. Returns the last result.
+   Evaluation is incremental — see `run-string`.
 
    Optional opts:
      :grammar               — REQUIRED. Grammar spec for step-parse.
@@ -161,15 +229,10 @@
   ([path eval-fn-or-opts]
    (loader/warn-deprecated-extension! (when path (str path)))
    (let [opts (if (map? eval-fn-or-opts) eval-fn-or-opts {:eval eval-fn-or-opts})
-         stages-impl (:stages opts)
          reader-opts (default-reader-opts opts)
-         generic-opts {:run-fn (or (:run-fn stages-impl) clj-run-fn)
-                       :expand-forms (or (:expand-forms stages-impl) stages/expand-syntax-quotes)
-                       :reader-opts reader-opts
-                       :eval (:eval opts)
-                       :prelude (:prelude opts)}
          resolve-lang (:resolve-lang-for-path opts)]
+     (reject-stages-opt! opts)
      (maybe-install-loader! opts)
-     (run/run-file path generic-opts
+     (run/run-file path (generic-opts opts reader-opts)
                    (when resolve-lang
                      (fn [p _generic-opts] (resolve-lang p opts)))))))

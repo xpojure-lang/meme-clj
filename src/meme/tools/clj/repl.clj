@@ -71,16 +71,15 @@
      :resolve-symbol  — override for syntax-quote symbol resolution.
      :parser, :eval, :read-line, :prelude — passed to the generic harness."
   [opts]
+  (clj-run/reject-stages-opt! opts)
   (when-not (false? (:install-loader? opts)) (loader/install!))
   (let [grammar (or (:grammar opts)
                     (throw (ex-info "meme.tools.clj.repl/start requires :grammar"
                                     {:type :m1clj/missing-grammar})))
-        stages-impl (:stages opts)
-        base-run (or (:run-fn stages-impl) repl-pipeline)
         ;; Inject :grammar into every opts the REPL hands to the run-fn.
         run-fn (fn [source ropts]
-                 (base-run source (assoc (or ropts {}) :grammar grammar)))
-        expand-fn (or (:expand-forms stages-impl) stages/expand-syntax-quotes)
+                 (repl-pipeline source (assoc (or ropts {}) :grammar grammar)))
+        expand-fn stages/expand-syntax-quotes
         reader-opts (let [rk (or (:resolve-keyword opts) default-resolve-keyword)
                           base (cond-> {:resolve-keyword rk}
                                  (:parser opts) (assoc :parser (:parser opts)))]

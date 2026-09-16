@@ -208,3 +208,20 @@
   (testing "well-formed reader conditionals stay :complete"
     (is (= :complete (input-state "#?(:clj 1)")))
     (is (= :complete (input-state "#?(:clj 1 :cljs 2)")))))
+
+;; ---------------------------------------------------------------------------
+;; Q5: the `:stages {:run-fn …}` escape hatch is gone from the REPL as well as
+;; the runner. Passing it is an error rather than a silent downgrade to the
+;; pipeline it used to substitute.
+;; ---------------------------------------------------------------------------
+
+(deftest repl-start-rejects-the-stages-escape-hatch
+  (testing "the refusal happens before anything is installed or started"
+    (try (clj-repl/start {:install-loader? false
+                          :grammar grammar/grammar
+                          :stages {:run-fn (fn [_ _] {:forms []})}})
+         (is false "expected :m1clj/deprecated-opt but no exception thrown")
+         (catch clojure.lang.ExceptionInfo e
+           (is (= :m1clj/deprecated-opt (:type (ex-data e))))
+           (is (= :stages (:opt (ex-data e))))
+           (is (re-find #"no longer supported" (ex-message e)))))))

@@ -74,6 +74,38 @@ the map requires an even number of children. This matches Clojure's
 `:read-cond :preserve` behavior.
 
 
+## Incremental read-eval, and exactly one loop
+
+`meme.tools.run/run-string` reads one top-level form, evaluates it, then
+reads the next. That ordering is not a performance detail — it is what
+makes a file's own `ns`, `in-ns`, `require` and `alias` visible to the
+forms below them, because `*ns*` and `ns-aliases` are consulted during
+reading (syntax-quote symbol resolution, `::kw` resolution, `#::alias{}`
+prefixes). The batch version it replaced expanded every syntax-quote in a
+file against whatever namespace the *caller* happened to be in, which is
+the same twin-path divergence this codebase keeps producing at the leaf
+level, promoted to a whole pipeline: the REPL was incremental and correct,
+the file runner was batched and wrong.
+
+Two consequences are deliberate:
+
+- **The language injects a pair, not a pipeline.** `:split-units` runs
+  once over the source; `:prepare-unit` runs inside the loop. Splitting
+  must be purely syntactic — no stage in it may consult `*ns*` — which is
+  what lets it happen up front. The older single `:run-fn` contract
+  survives as the *degenerate* case of the pair: the whole source as one
+  already-prepared unit. It is expressed that way, rather than as an
+  `(if incremental? …)` branch, so there is exactly one loop in the one
+  function every eval path in the programme passes through.
+- **Failure ordering matches `clojure.core/load`.** An error raised while
+  reading form N now fires after forms 1..N-1 have run their side effects.
+  Measured: this parser is error-tolerant, so `parse` itself throws only
+  on `Maximum nesting depth exceeded`; unclosed delimiters, bad char
+  literals, invalid keywords and stray `)` all become CST nodes and raise
+  during the per-unit read. Clojure behaves identically — `(load-string
+  "(println 1)" + a newline + "(foo")` prints 1 and then throws.
+
+
 ## Centralized value resolution (meme.tools.clj.resolve)
 
 All value resolution — numbers, strings, chars, regex, auto-resolve

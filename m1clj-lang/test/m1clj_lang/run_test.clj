@@ -279,3 +279,128 @@
     (run/run-file (str f) {:install-loader? false})
     (is (= before (ns-name *ns*)))
     (remove-ns 'f10.file.fixture)))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (F8, RC1b): the runner reads one top-level form, evaluates it,
+;; then reads the next.
+;;
+;; It used to parse, read, materialize reader conditionals and expand every
+;; syntax-quote across the whole source before evaluating anything, so a file's
+;; own `ns`, `in-ns`, `require` and `alias` were invisible to the forms below
+;; them. The REPL was always the control: given the same inputs one at a time
+;; it produced the right answers, which is the twin-path divergence both
+;; reviews name as the dominant defect class, promoted from a leaf function to
+;; a whole pipeline.
+;; ---------------------------------------------------------------------------
+
+(deftest run-string-sees-in-file-ns-for-syntax-quote
+  (testing "F8: `my-var after an in-file ns resolves in THAT namespace"
+    ;; Was user/my-var — whatever namespace the caller happened to be in.
+    (is (= 'review.fresh/my-var
+           (run/run-string "ns(review.fresh)\n`my-var" {:install-loader? false}))))
+  (remove-ns 'review.fresh))
+
+(deftest run-string-sees-in-file-require-alias-for-syntax-quote
+  (testing "F8: an alias established BY the file is visible to later forms"
+    ;; Was strx2/join — the alias was invisible, so default-resolve-symbol
+    ;; passed the symbol through unchanged. This is also what made the 2026-05
+    ;; B1 fix inert in practice: its test (below) establishes the alias in the
+    ;; CALLING namespace, which is the case that already worked.
+    (is (= 'clojure.string/join
+           (run/run-string (str "ns(review.aliasing)\n"
+                                "require('[clojure.string :as strx2])\n"
+                                "`strx2/join")
+                           {:install-loader? false}))))
+  (remove-ns 'review.aliasing))
+
+(deftest run-file-sees-in-file-ns
+  ;; The finding was filed against run-file. run-string is the shared path, but
+  ;; a file on disk is what a user actually invokes.
+  (let [f (doto (java.io.File/createTempFile "m1clj-f8-" ".m1clj") .deleteOnExit)]
+    (spit f "ns(review.f8.file)\ndef(result `my-var)\nresult\n")
+    (is (= 'review.f8.file/my-var (run/run-file (str f) {:install-loader? false})))
+    (remove-ns 'review.f8.file)))
+
+;; ---------------------------------------------------------------------------
+;; Announced behavior change (RC1b): failure ordering.
+;;
+;; Reading is now interleaved with evaluation, so an error raised at READ time
+;; in form N fires after forms 1..N-1 have already run their side effects.
+;; That is what `clojure.core/load` does — measured: `(load-string "(println 1)
+;; (foo")` prints 1 and then throws.
+;;
+;; The remediation plan says parse errors stay fail-fast because splitting
+;; happens up front. Measured, that is wrong: this parser is error-tolerant, so
+;; `parse` itself throws only on `Maximum nesting depth exceeded`. An unclosed
+;; delimiter becomes a CST node and raises in `step-read`, which is now per
+;; unit. The behavior is right — it is Clojure's — but the reason the plan
+;; gives for it is not, and the rows below pin which class is which.
+;; ---------------------------------------------------------------------------
+
+(deftest read-error-fires-after-earlier-forms-have-run
+  (testing "a malformed reader conditional in form 2 does not un-run form 1"
+    (let [seen (atom [])]
+      (is (thrown-with-msg? Exception #"even number of forms"
+                            (run/run-string "a() #?(:clj)"
+                                            {:eval (fn [f] (swap! seen conj f) f)
+                                             :install-loader? false})))
+      (is (= '[(a)] @seen))))
+  (testing "and neither does an unclosed delimiter — also a read error here"
+    (let [seen (atom [])]
+      (is (thrown-with-msg? Exception #"Unclosed call"
+                            (run/run-string "a()\nfoo("
+                                            {:eval (fn [f] (swap! seen conj f) f)
+                                             :install-loader? false})))
+      (is (= '[(a)] @seen)))))
+
+(deftest split-time-error-fires-before-anything-runs
+  (testing "the one error class the parser raises itself stops the whole source"
+    (let [seen (atom [])
+          deep (str "a()\n" (apply str (repeat 5000 "(")) "x")]
+      (is (thrown-with-msg? Exception #"nesting depth"
+                            (run/run-string deep {:eval (fn [f] (swap! seen conj f) f)
+                                                  :install-loader? false})))
+      (is (= [] @seen)))))
+
+;; ---------------------------------------------------------------------------
+;; Q5: the `:stages {:run-fn …}` escape hatch is gone, and passing it is an
+;; error rather than a silent downgrade. Its only surviving effect would have
+;; been to restore pre-RC1 batch semantics — that is, to re-enable F7, F8 and
+;; F10 in whichever caller passed it. The generic meme.tools.run injection
+;; contract is untouched; this removes only the Clojure-surface tier's private
+;; re-exposure of it.
+;; ---------------------------------------------------------------------------
+
+(deftest run-entry-points-reject-the-stages-escape-hatch
+  (doseq [[label f] [["run-string" #(run/run-string "42" {:stages {:run-fn (fn [_ _] {:forms []})}})]
+                     ["run-file"   #(run/run-file "/tmp/never-read.m1clj" {:stages {}})]]]
+    (testing label
+      (try (f)
+           (is false (str label ": expected :m1clj/deprecated-opt, nothing thrown"))
+           (catch clojure.lang.ExceptionInfo e
+             (is (= :m1clj/deprecated-opt (:type (ex-data e))))
+             (is (= :stages (:opt (ex-data e))))
+             (is (re-find #"no longer supported" (ex-message e))))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC1b, extra): a data reader registered EARLIER in a file is
+;; honoured by a later tagged literal.
+;;
+;; The remediation plan downgraded this to "plausible but not confirmed" —
+;; validation used `alter-var-root`, which `clojure.main` shadows with a thread
+;; binding, so neither tree honoured the tag and the probe was confounded.
+;; Re-measured with `set!` against a frame the caller owns: before the
+;; incremental loop the literal came back as the unresolved TaggedLiteral
+;; `#foo [1 2]`, because the whole file was read before the registration ran.
+;; It now resolves. The defect is real and closed; only the probe was wrong.
+;; ---------------------------------------------------------------------------
+
+(deftest data-reader-registered-earlier-in-the-file-is-honoured
+  (binding [*data-readers* *data-readers*]
+    (let [result (run/run-string
+                   (str "set!(*data-readers* assoc(*data-readers* 'f8tag #'clojure.core/vec))\n"
+                        "#f8tag [1 2]")
+                   {:install-loader? false})]
+      (is (= [1 2] result))
+      (is (not (tagged-literal? result))
+          "an unresolved tag would come back as #f8tag [1 2] — that was the bug"))))
