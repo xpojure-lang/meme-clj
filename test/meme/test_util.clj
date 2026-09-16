@@ -138,10 +138,12 @@
   #"%(\d+)")
 
 (def ^:private rest-arg-rs-pattern
-  ;; read-string emits #()'s rest-arg `%&` as `rest__<id>#`. The trailing
-  ;; `#` is what distinguishes this from `rest__<id>__auto__` (a user-named
-  ;; auto-gensym `rest#` inside syntax-quote, which the auto-gensym pattern
-  ;; below already collapses).
+  ;; read-string emits #()'s rest-arg `%&` as `rest__<id>#` OUTSIDE a
+  ;; syntax-quote. Inside one the trailing `#` triggers auto-gensym and the
+  ;; symbol becomes `rest__<id>__<id2>__auto__`, which the auto-gensym pattern
+  ;; below handles instead — deliberately, because collapsing that shape here
+  ;; would also swallow a user-written auto-gensym `rest#`, and specter has
+  ;; one. Measured: broadening this pattern breaks `vendor-parity-specter`.
   #"rest__\d+#")
 
 (def ^:private auto-gensym-pattern
@@ -149,7 +151,16 @@
   ;; Native passes through `(gensym)` which prepends G__, so the prefix
   ;; may carry a trailing __G that read-string never emits — strip it
   ;; into the same placeholder.
-  #"(.+?)(?:__G)?__\d+__auto__")
+  ;;
+  ;; The optional SECOND id level is `#()`'s rest-arg inside a syntax-quote.
+  ;; read-string lowers `%&` to `rest__<id>#`, whose trailing `#` then
+  ;; auto-gensyms into `rest__<id>__<id2>__auto__`; the native lowering
+  ;; gensyms the parameter directly (F6 — it has to, or the form will not
+  ;; compile) and produces one level. Without this the two sides normalise to
+  ;; `rest__<id>__<g>__auto__` and `rest__<g>__auto__` and never compare equal.
+  ;; `gensym-arg-rs-pattern` above carries the same `(?:__\d+)?` for the same
+  ;; reason, and is matched first, so `pN` names are unaffected.
+  #"(.+?)(?:__G)?__\d+(?:__\d+)?__auto__")
 
 (defn- normalize-symbol [sym]
   (let [n (name sym)]

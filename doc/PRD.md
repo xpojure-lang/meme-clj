@@ -137,6 +137,8 @@ differ between guests.
 | R35 | Records print as their tagged literal in all three guests, so a record survives read→print→read | Done |
 | R36 | A vector in metadata position is Clojure 1.12 `:param-tags` | Done |
 | R37 | `#_` is transparent to a prefix reader macro's operand: `'#_a b` is `(quote b)`, and the discard text is written back in place | Done |
+| R38 | Requiring any guest entry point (`<lang>-lang.run` / `.repl`) registers the lang, so an embedder gets guest-extension `require` for free | Done |
+| R39 | An anon-fn parameter inside a syntax-quote is gensymmed per anon-fn form, not namespace-qualified, so a syntax-quoted `#()` compiles | Done |
 
 ### Printer
 

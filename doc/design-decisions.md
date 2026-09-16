@@ -681,6 +681,68 @@ nothing is left in the vector for `~`. Measured, `clojure.core/read-string`
 raises "EOF while reading, expected ] to match [" on the same input, so this is
 parity.
 
+## Anon-fn parameters inside syntax-quote
+
+Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] (inc p1__3299#))` — an
+**auto-gensym token** — so `SyntaxQuoteReader` gensyms it and the emitted form
+compiles. Every guest here deliberately lowers to `(fn [%1] (inc %1))` with
+`%1` a **plain** symbol, so the printer can reconstruct `#()`. The expander's
+symbol branch then resolved it like any other symbol and emitted `user/%1`: a
+parameter symbol may not be namespace-qualified, so a syntax-quoted `#()`
+produced a form that would not macroexpand (F6). That lands on macro writing,
+which is the capability the language leads with.
+
+The fix scopes a gensym **per anon-fn form**, not per syntax-quote. Both
+alternatives get measurable cases wrong: per-syntax-quote scoping would give
+two `#()` in one syntax-quote the same parameter, where Clojure gives them
+different ones, and it would sweep up a bare `%1` written outside any `#()`,
+where Clojure resolves it to `user/%1`. A nested fn shadows only what its own
+vector binds. One edit, in `meme.tools.clj.expander` — genuinely toolkit-tier,
+keyed on the `%`-classification that already lives in
+`meme.tools.clj.forms/percent-param-type`, so there is no per-guest code to
+fix three times.
+
+**The generated name's shape is a correctness property, not cosmetics.** The
+vendor parity oracle `meme.test-util/normalize-symbol` matches a `pN` base
+followed by digits. Building the name as `base + (gensym) + "__auto__"` yields
+`p1__G__3735__auto__`, whose letter after `p1__` misses the pattern and
+normalizes differently from the `read-string` side — measured, that alone
+breaks the malli, clj-http and hiccup parity gates. Passing the base to
+`gensym` gives `p1__1234__auto__`, which matches. The scar pins it against
+`normalize-form` itself rather than a regex, because any regex readable enough
+to write by hand accepts both shapes and so cannot catch the defect.
+
+The change also exposed a real gap in that oracle: `%&` inside a syntax-quote.
+`read-string` lowers it to `rest__<id>#`, whose trailing `#` then auto-gensyms
+into `rest__<id>__<id2>__auto__`, while the native lowering now gensyms the
+parameter directly and produces one id level. The `auto-gensym-pattern` gained
+the same optional second level `gensym-arg-rs-pattern` already carried.
+Broadening the *rest-arg* pattern instead is the obvious-looking fix and is
+wrong: it swallows a user-written auto-gensym `rest#`, and specter has one —
+measured, it breaks `vendor-parity-specter`.
+
+### The divergence this accepts
+
+The rule keys on **shape**, and it has to. Measured: `#(inc(%))` and a
+hand-written `fn([%1] inc(%1))` produce byte-identical forms with nil metadata,
+so the forms tier carries nothing that says which `%1` the reader generated.
+A `(fn [%1] …)` that a human wrote inside a syntax-quote is therefore
+gensymmed, where `clojure.core` gives `user/%1` — because Clojure's own `#()`
+never produces a `%1` for its reader to be confused by.
+
+It shows up most plainly in m2clj, whose distinguishing rule is that a bare
+paren *is* a data list: `` `(fn [%1] %1) `` is quoted data there, and it is
+gensymmed all the same. The same applies to m1clj's `` `'fn([%1] %1) `` and to
+`fn*`. A macro emitting such a list as a *value* gets an
+expansion-time-varying symbol instead of a stable one.
+
+This is accepted rather than worked around, for two reasons. The alternative
+is leaving every syntax-quoted `#()` uncompilable, which is the finding. And
+the exposure is bounded by how narrow the shape test is: `anon-fn-param-vector`
+matches only the vector meme's own lowering produces — `[%1 %2 … %N]`,
+optionally `& %&` — so `(fn [x %1] …)` and `(fn [%2] …)` are untouched. Pinned
+in both directions by `an-anon-fn-shaped-data-list-is-gensymmed-too`.
+
 ## Known divergences from Clojure's reader
 
 **An unknown record class falls back instead of throwing.** Clojure raises

@@ -41,6 +41,99 @@
       sym)))
 
 ;; ---------------------------------------------------------------------------
+;; Anonymous-function parameters inside syntax-quote
+;;
+;; Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] (inc p1__3299#))` —
+;; an AUTO-GENSYM token — so `SyntaxQuoteReader` gensyms it and the result
+;; compiles. Every guest here deliberately lowers to `(fn [%1] (inc %1))` with
+;; `%1` a PLAIN symbol, so the printer can reconstruct `#()`. The expander's
+;; symbol branch then resolved it like any other symbol and emitted `user/%1`,
+;; an illegal parameter name — so a syntax-quoted `#()` produced a form that
+;; would not compile (F6). That lands on macro writing, the headline capability.
+;;
+;; The scope is PER ANON-FN FORM, not per syntax-quote. Two `#()` in one
+;; syntax-quote must get different parameters, which Clojure does and a
+;; per-syntax-quote scope would not; a bare `%1` outside any `#()` must still
+;; resolve to `user/%1`, which a per-syntax-quote scope would sweep up; and a
+;; nested fn shadows only what its own vector binds.
+;;
+;; **The rule keys on SHAPE, and that is a divergence worth stating.** The
+;; forms tier carries no marker: measured, `#(inc(%))` and a hand-written
+;; `fn([%1] inc(%1))` produce byte-identical forms with nil metadata, so the
+;; expander cannot tell them apart. A hand-written `(fn [%1] …)` inside a
+;; syntax-quote therefore gets a gensym where Clojure gives `user/%1`.
+;; `anon-fn-param-vector` is as narrow as a shape test can be — it matches only
+;; the vector meme's own lowering produces — and the divergence is recorded in
+;; doc/design-decisions.md.
+;; ---------------------------------------------------------------------------
+
+(def ^:private ^:dynamic *percent-env*
+  "Map of anon-fn parameter symbol to its gensym, for the innermost enclosing
+   anon-fn form. nil outside one."
+  nil)
+
+(defn- percent-gensym-base
+  "The base Clojure uses for an anon-fn parameter: `%`/`%1` to `p1`, `%N` to
+   `pN`, `%&` to `rest`. Classification is delegated to the shared
+   `forms/percent-param-type` so the reader and the expander cannot drift."
+  [sym]
+  (let [t (forms/percent-param-type sym)]
+    (case t
+      nil   nil
+      :bare "p1"
+      :rest "rest"
+      (str "p" t))))
+
+(defn- anon-fn-param-vector
+  "If `v` is exactly the parameter vector meme's own `#()` lowering produces —
+   `[%1 %2 … %N]`, optionally followed by `& %&` — return the parameter symbols
+   it binds. Otherwise nil.
+
+   Narrow on purpose: the narrower the shape, the smaller the set of
+   hand-written forms the rule can misfire on. `(fn [x %1] …)` and
+   `(fn [%2] …)` are not this shape. `forms/build-anon-fn-params` is what
+   defines it."
+  [v]
+  (when (vector? v)
+    (let [[fixed rest-part] (split-with #(not= (quote &) %) v)
+          types (mapv forms/percent-param-type fixed)]
+      (when (and (every? number? types)
+                 (= types (vec (range 1 (inc (count fixed)))))
+                 (or (empty? rest-part)
+                     (and (= 2 (count rest-part))
+                          (= :rest (forms/percent-param-type (second rest-part))))))
+        (vec (concat fixed (when (seq rest-part) [(second rest-part)])))))))
+
+(defn- anon-fn-params
+  "The parameters `form` binds if it is an anon-fn-shaped `(fn …)` / `(fn* …)`,
+   else nil."
+  [form]
+  (when (and (seq? form)
+             (contains? '#{fn fn* clojure.core/fn cljs.core/fn} (first form)))
+    (anon-fn-param-vector (second form))))
+
+(defn- extend-percent-scope
+  "Merge fresh gensyms for `params` onto the enclosing scope, so a nested fn
+   shadows only what its OWN vector binds and an outer parameter stays visible
+   to anything the nested vector does not rebind.
+
+   The name SHAPE is load-bearing, not cosmetic. The vendor parity oracle
+   `meme.test-util/normalize-symbol` matches a pN base followed by digits, so
+   building the name as base + (gensym) + __auto__ yields p1__G__3735__auto__,
+   whose letter after p1__ misses the pattern and normalizes differently from
+   the read-string side — measured, that breaks the malli, clj-http and hiccup
+   parity gates. Passing the base to gensym gives p1__1234__auto__, which
+   matches. Pinned against normalize-form, not against a regex loose enough to
+   accept both."
+  [env params]
+  (reduce (fn [m sym]
+            (if-let [base (percent-gensym-base sym)]
+              (assoc m sym (symbol (str (gensym (str base "__")) "__auto__")))
+              m))
+          (or env {})
+          params))
+
+;; ---------------------------------------------------------------------------
 ;; expand-sq — core syntax-quote expansion
 ;; ---------------------------------------------------------------------------
 
@@ -109,7 +202,12 @@
     ;; Auto-gensymed symbols skip resolution (Clojure's SyntaxQuoteReader
     ;; explicitly excludes them from namespace qualification).
     (symbol? form)
-    (let [gs (sq-gensym form)
+    ;; An anon-fn parameter in scope resolves to its gensym instead of being
+    ;; namespace-qualified — a parameter symbol may not be qualified, and
+    ;; `user/%1` is why a syntax-quoted `#()` would not compile (F6). The
+    ;; gensym already ends in `__auto__`, so the existing guard below skips
+    ;; resolution for it.
+    (let [gs (or (get *percent-env* form) (sq-gensym form))
           resolved (if (str/ends-with? (name gs) "__auto__")
                      gs
                      (sq-resolve-symbol gs opts))
@@ -123,18 +221,24 @@
     (seq? form)
     (if (empty? form)
       (list 'clojure.core/list)
-      (let [items (mapv (fn [item]
-                          (cond
-                            (forms/sq-unquote-splicing? item)
-                            (expand-unquoted-form (forms/sq-unquote-target item) opts)
-                            (forms/sq-unquote? item)
-                            (list 'clojure.core/list
-                                  (expand-unquoted-form (forms/sq-unquote-target item) opts))
-                            :else
-                            (list 'clojure.core/list (expand-sq item opts loc))))
-                        form)
-              expansion (list 'clojure.core/seq (cons 'clojure.core/concat items))]
-          (maybe-with-meta expansion form opts loc)))
+      ;; The anon-fn scope covers the ITEMS only. `maybe-with-meta` below
+      ;; expands the form's own metadata — `^{:once true} (fn* [%1] …)` — which
+      ;; is outside the parameters' scope, so it must not see them.
+      (let [items (binding [*percent-env* (if-let [ps (anon-fn-params form)]
+                                            (extend-percent-scope *percent-env* ps)
+                                            *percent-env*)]
+                    (mapv (fn [item]
+                            (cond
+                              (forms/sq-unquote-splicing? item)
+                              (expand-unquoted-form (forms/sq-unquote-target item) opts)
+                              (forms/sq-unquote? item)
+                              (list 'clojure.core/list
+                                    (expand-unquoted-form (forms/sq-unquote-target item) opts))
+                              :else
+                              (list 'clojure.core/list (expand-sq item opts loc))))
+                          form))
+            expansion (list 'clojure.core/seq (cons 'clojure.core/concat items))]
+        (maybe-with-meta expansion form opts loc)))
 
     ;; Vector — expand to (vec (concat ...))
     ;; RT3-F3: wrap in with-meta when user metadata is present
@@ -169,7 +273,10 @@
     ;; the result as a regular form to be quoted by the current level.
     ;; Must be before map? because defrecords satisfy (map? x)
     (forms/syntax-quote? form)
-    (let [inner (binding [*gensym-env* (volatile! {})]
+    (let [inner (binding [*gensym-env* (volatile! {})
+                         ;; A fresh syntax-quote level starts a fresh
+                         ;; anon-fn scope too.
+                         *percent-env* nil]
                   (expand-sq (:form form) opts loc))]
       (expand-sq inner opts loc))
 
@@ -253,7 +360,8 @@
 
      (forms/syntax-quote? form)
      (let [loc (select-keys (meta form) [:line :col])
-           expanded (binding [*gensym-env* (volatile! {})]
+           expanded (binding [*gensym-env* (volatile! {})
+                              *percent-env* nil]
                       (expand-sq (:form form) opts loc))
            user-meta (not-empty (forms/strip-internal-meta (meta form)))]
        (if user-meta

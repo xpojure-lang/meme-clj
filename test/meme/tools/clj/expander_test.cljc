@@ -2,6 +2,7 @@
   "Unit tests for meme.tools.clj.expander: syntax-quote expansion and
    CljRaw unwrapping."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.string :as str]
             [m1clj-lang.api :as lang]
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.expander :as expander]))
@@ -561,3 +562,116 @@
                   '(clojure.core/unquote-splicing xs)]]
       (is (thrown? #?(:clj Exception :cljs js/Error) (sq form))
           (pr-str form)))))
+
+;; ---------------------------------------------------------------------------
+;; Anon-fn parameters inside syntax-quote (F6)
+;;
+;; Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] …)` — an auto-gensym
+;; token — so syntax-quote gensyms it and the result compiles. Every guest here
+;; lowers to `(fn [%1] …)` with `%1` a PLAIN symbol so the printer can
+;; reconstruct `#()`, and the expander was namespace-qualifying it into
+;; `user/%1`: an illegal parameter name, so a syntax-quoted `#()` produced a
+;; form that would not compile.
+;; ---------------------------------------------------------------------------
+
+(def ^:private test-resolver
+  "Stands in for `meme.tools.clj.run/default-resolve-symbol`, which is
+   JVM-only. Qualifies into `user`, except for already-qualified symbols and
+   the special forms Clojure's own `SyntaxQuoteReader` leaves alone. A resolver
+   has to be injected at all because that is the condition F6 is about: with
+   none, the expander qualifies nothing and `user/%1` never appears."
+  (let [specials '#{fn* def do if let* loop* recur quote var throw try new
+                    set! monitor-enter monitor-exit .}]
+    (fn [sym]
+      (if (or (qualified-symbol? sym) (contains? specials sym))
+        sym
+        (symbol "user" (name sym))))))
+
+(defn- sq-of
+  "Expand a syntax-quote around `form` and return the expansion."
+  [form]
+  (first (expander/expand-forms [(forms/->CljSyntaxQuote form)]
+                                {:resolve-symbol test-resolver})))
+
+(defn- anon-fn [params body] (list 'fn params body))
+
+(defn- quoted-syms
+  "The symbols a syntax-quote expansion will produce, in source order, read off
+   the `(quote sym)` forms in the expansion itself.
+
+   Not by evaluating it: `eval` does not exist on ClojureScript, and the
+   expander is portable, so the assertions have to be too. The compile check
+   below is the one thing that genuinely needs a JVM."
+  [expansion]
+  (let [acc (volatile! [])]
+    ((fn walk [x]
+       (cond
+         (and (seq? x) (= 'quote (first x)) (symbol? (second x)))
+         (vswap! acc conj (second x))
+         (coll? x) (run! walk x)
+         :else nil))
+     expansion)
+    @acc))
+
+(deftest anon-fn-params-are-gensymmed-not-qualified
+  (let [[head param body-head body-arg] (quoted-syms (sq-of (anon-fn '[%1] (list 'inc '%1))))]
+    (testing "the parameter is not namespace-qualified"
+      (is (nil? (namespace param)) (str "parameter was " (pr-str param))))
+    (testing "and the body refers to the same symbol"
+      (is (= param body-arg)))
+    (testing "while everything around it still resolves normally"
+      (is (qualified-symbol? head))
+      (is (qualified-symbol? body-head)))))
+
+#?(:clj
+   (deftest a-syntax-quoted-anon-fn-compiles
+     ;; The finding itself: `user/%1` is an illegal parameter name, so the
+     ;; emitted form would not macroexpand. `fn*` is a special form the
+     ;; expander leaves unresolved and the body is the parameter alone, so
+     ;; nothing here depends on the test resolver.
+     (let [form (eval (sq-of (list 'fn* '[%1] '%1)))]
+       (is (fn? (eval form)))
+       (is (= 42 ((eval form) 42))))))
+
+(deftest each-anon-fn-form-gets-its-own-parameters
+  ;; Per-anon-fn scope, not per-syntax-quote: Clojure gives two `#()` in one
+  ;; syntax-quote different parameters, and a per-syntax-quote scope would
+  ;; hand them the same one.
+  (let [syms (quoted-syms (sq-of [(anon-fn '[%1] (list 'inc '%1))
+                                  (anon-fn '[%1] (list 'dec '%1))]))
+        params (filterv #(nil? (namespace %)) syms)]
+    (is (= 4 (count params)) (pr-str syms))
+    (is (= 2 (count (set params)))
+        "two anon fns in one syntax-quote must not share a parameter")))
+
+(deftest a-percent-symbol-outside-an-anon-fn-is-still-resolved
+  ;; The case a per-syntax-quote scope gets wrong. Clojure resolves a bare
+  ;; `%1` to `user/%1`; it is only special inside `#()`.
+  (is (every? qualified-symbol? (quoted-syms (sq-of '%1))))
+  (is (every? qualified-symbol? (quoted-syms (sq-of ['%1])))))
+
+(deftest a-nested-fn-shadows-only-what-its-own-vector-binds
+  (let [outer (list 'fn '[%1 %2] (list 'vector (anon-fn '[%1] (list 'inc '%1)) '%2))
+        syms (quoted-syms (sq-of outer))
+        params (filterv #(nil? (namespace %)) syms)
+        ;; [outer-%1 outer-%2 inner-%1 inner-body-ref outer-%2-ref]
+        [outer-1 outer-2 inner-1 inner-body-arg outer-2-ref] params]
+    (is (= 5 (count params)) (pr-str syms))
+    (is (not= outer-1 inner-1) "the inner vector rebinds %1")
+    (is (= inner-1 inner-body-arg))
+    (is (= outer-2 outer-2-ref)
+        "%2 is not rebound, so it still refers to the outer parameter")))
+
+(deftest the-rest-parameter-uses-clojures-base-name
+  (let [syms (quoted-syms (sq-of (list 'fn '[& %&] (list 'count '%&))))
+        rest-sym (first (filterv #(nil? (namespace %)) syms))]
+    (is (str/starts-with? (name rest-sym) "rest__") (pr-str rest-sym))
+    (is (str/ends-with? (name rest-sym) "__auto__") (pr-str rest-sym))))
+
+(deftest a-vector-that-is-not-an-anon-fn-shape-is-left-alone
+  ;; The rule keys on shape, so the shape must be narrow. None of these is
+  ;; what meme's own `#()` lowering produces.
+  (doseq [params ['[x %1] '[%2] '[%1 x]]]
+    (let [syms (quoted-syms (sq-of (anon-fn params (list 'identity (first params)))))]
+      (is (every? qualified-symbol? syms)
+          (str (pr-str params) " -> " (pr-str syms))))))

@@ -418,6 +418,10 @@ All of these work exactly as in Clojure:
 
 - **Backtick uses m1clj syntax inside.** Syntax-quote (`` ` ``) is parsed natively.
   `~` (unquote) and `~@` (unquote-splicing) work as prefix operators.
+  An `#()` inside a syntax-quote gets gensymmed parameters, so the emitted
+  form compiles — `` `#(inc(%)) `` yields `(fn [p1__123__auto__] ...)`, not
+  a namespace-qualified parameter. Each `#()` gets its own; a bare `%1`
+  written outside any `#()` still resolves like any other symbol.
   Example: `` `if(~test do(~@body)) ``
 
 - **`#()` uses m1clj syntax inside.** `#(inc(%))` is `(fn [%1] (inc %1))`.

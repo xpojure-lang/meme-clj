@@ -291,6 +291,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/tools/clj/ast/equivalence_test` | AST tier semantic equivalence: build → lower → expand collapses to the same plain forms across guests. |
 | `m2clj_lang/api_test` | m2clj language API surface (mirrors `m1clj_lang/api_test`). |
 | `m2clj_lang/printer_test` | m2clj printer seams — bare-paren rendering of `CljQuote{notation: :bare}` and `(quote …)` canonicalization. |
+| `m2clj_lang/run_test` | m2clj file runner: runtime scars for the m2clj eval path. JVM/Babashka. |
 | `m2clj_lang/reader/bare_paren_test` | The distinguishing m2clj rule: bare-paren forms lower to `(quote …)`; head-adjacency still required for calls. |
 | `clj_lang/api_test` | clj-lang surface: native S-expression parsing and formatting through the toolkit's pipeline. |
 | `clj_lang/form_shape_test` | clj-lang form-shape decomposition: per-form decomposer output, structural fallback, registry extension. |

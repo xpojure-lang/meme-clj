@@ -3,7 +3,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [m1clj-lang.api :as lang]
             [m1clj-lang.run :as run]
-            [meme.tools.clj.run :as clj-run]))
+            [meme.tools.clj.run :as clj-run]
+            [meme.test-util :as tu]))
 
 ;; ---------------------------------------------------------------------------
 ;; run-string
@@ -503,3 +504,86 @@
   (testing "outside a discard the two agree"
     (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
                           (run/run-string "::nosuch/kw" {:install-loader? false})))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: a syntax-quoted #() compiles (F6)
+;;
+;; Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] …)` — an auto-gensym
+;; token — so syntax-quote gensyms it. m1clj lowers to `(fn [%1] …)` with `%1`
+;; a plain symbol, so the printer can reconstruct `#()`, and the expander was
+;; namespace-qualifying it into `user/%1`. A parameter symbol may not be
+;; qualified, so the emitted form would not macroexpand — on the one capability
+;; the language leads with.
+;; ---------------------------------------------------------------------------
+
+(deftest syntax-quoted-anon-fn-compiles
+  (testing "the review's own reproducer"
+    (let [form (run/run-string "`#(inc(%))")]
+      (is (fn? (eval form)) (pr-str form))
+      (is (= 3 ((eval form) 2)))))
+  (testing "numbered and rest parameters"
+    (is (= 3 ((eval (run/run-string "`#(+(%1 %2))")) 1 2)))
+    (is (= 6 ((eval (run/run-string "`#(apply(+ %&))")) 1 2 3))))
+  (testing "no parameter is namespace-qualified"
+    (doseq [src ["`#(inc(%))" "`#(+(%1 %2))" "`#(apply(+ %&))"]]
+      (let [[_ params] (run/run-string src)]
+        (is (every? #(nil? (namespace %)) (remove #{'&} params))
+            (str src " -> " (pr-str params))))))
+  (testing "inside a real macro, which is the shape that matters"
+    ;; `~n` sits in argument position on purpose: an unquote in HEAD position
+    ;; is a separate rule (F3), and this scar is about the parameter.
+    (run/run-string "defmacro(add-n [n] `#(+(% ~n)))")
+    (is (= 5 ((eval (macroexpand-1 '(add-n 3))) 2)))))
+
+(deftest each-syntax-quoted-anon-fn-gets-its-own-parameter
+  ;; Per-anon-fn scope. Clojure gives two `#()` in one syntax-quote different
+  ;; parameters; a per-syntax-quote scope would hand them the same one and the
+  ;; two closures would collide.
+  (let [[f1 f2] (run/run-string "`[#(inc(%)) #(dec(%))]")]
+    (is (not= (first (second f1)) (first (second f2)))
+        (str (pr-str f1) " / " (pr-str f2)))))
+
+(deftest a-percent-symbol-outside-an-anon-fn-is-still-resolved
+  ;; The case a per-syntax-quote scope gets wrong. `%1` is special only inside
+  ;; `#()`; Clojure resolves a bare one, and so does m1clj.
+  (is (qualified-symbol? (run/run-string "`%1")))
+  (is (qualified-symbol? (first (run/run-string "`[%1]")))))
+
+(deftest anon-fn-parameter-names-match-the-parity-oracle
+  ;; The name SHAPE is the parity gate, not cosmetics. Built as
+  ;; base + (gensym) + "__auto__" the name is `p1__G__3735__auto__`, whose
+  ;; letter after `p1__` misses `meme.test-util/normalize-symbol`'s pattern and
+  ;; normalizes differently from the read-string side — measured, that breaks
+  ;; the malli, clj-http and hiccup parity gates. Pinned against `normalize-form`
+  ;; itself rather than a regex, because a regex loose enough to read naturally
+  ;; matches BOTH shapes and cannot catch the defect it exists for.
+  (let [[_ params body] (run/run-string "`#(inc(%))")
+        oracle (eval (read-string "`#(inc %)"))
+        [_ o-params o-body] oracle]
+    (is (= (tu/normalize-form params) (tu/normalize-form o-params))
+        (str (pr-str params) " vs " (pr-str o-params)))
+    (is (= (tu/normalize-form body) (tu/normalize-form o-body)))
+    (is (= '[<arg-1>] (tu/normalize-form params))
+        "and the normalised form is the canonical arg token"))
+  (testing "the rest parameter too"
+    (let [[_ params] (run/run-string "`#(apply(+ %&))")
+          [_ o-params] (eval (read-string "`#(apply + %&)"))]
+      (is (= (tu/normalize-form params) (tu/normalize-form o-params))
+          (str (pr-str params) " vs " (pr-str o-params))))))
+
+(deftest an-anon-fn-shaped-data-list-is-gensymmed-too
+  ;; KNOWN DIVERGENCE, pinned deliberately. The forms tier carries no marker:
+  ;; `#(inc(%))` and a hand-written `fn([%1] inc(%1))` produce byte-identical
+  ;; forms with nil metadata, so the rule has to key on shape and cannot tell a
+  ;; reader-generated parameter from a hand-written one. Clojure gives
+  ;; `user/%1` here, because its own `#()` never produces a `%1` in the first
+  ;; place. Recorded in doc/design-decisions.md under known divergences.
+  (let [[_ params] (run/run-string "`fn([%1] inc(%1))")]
+    (is (nil? (namespace (first params)))
+        "gensymmed, where clojure.core would qualify it"))
+  (testing "but a vector that is NOT the anon-fn shape is left alone"
+    ;; The narrowness of `anon-fn-param-vector` is what bounds the divergence.
+    (doseq [src ["`fn([x %1] identity(x))" "`fn([%2] identity(%2))"]]
+      (let [[_ params] (run/run-string src)]
+        (is (every? #(qualified-symbol? %) params)
+            (str src " -> " (pr-str params)))))))

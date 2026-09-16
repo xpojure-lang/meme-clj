@@ -155,6 +155,23 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   `` `(clojure.core/unquote-splicing f) `` raises "splice not in list" as
   it does in Clojure instead of expanding as an ordinary list.
 
+- **A syntax-quoted `#()` compiles** (F6). Inside a syntax-quote the generated
+  `%1` parameter was namespace-qualified along with everything else, producing
+  `user/%1` in the parameter vector — a parameter symbol may not be qualified,
+  so the emitted form failed to macroexpand. Parameters are now gensymmed per
+  anon-fn form, matching what Clojure's reader achieves by lowering `#()` to an
+  auto-gensym token. Per-form rather than per-syntax-quote, so two `#()` in one
+  syntax-quote get different parameters and a bare `%1` written outside any
+  `#()` still resolves, both as in Clojure.
+
+  The rule keys on the parameter vector's shape, because the forms tier carries
+  no marker distinguishing a reader-generated `%1` from a hand-written one —
+  measured, `#(inc(%))` and `fn([%1] inc(%1))` produce byte-identical forms. So
+  a hand-written `(fn [%1] …)` inside a syntax-quote is gensymmed too, where
+  `clojure.core` gives `user/%1`. Recorded in `doc/design-decisions.md`, and
+  bounded by how narrow the shape test is: `(fn [x %1] …)` and `(fn [%2] …)`
+  are untouched.
+
 - **Requiring a guest's entry point registers the lang** (F16). Self-registration
   lived only in each guest's `api` namespace, so an embedder who required
   `m1clj-lang.run` alone got an empty registry — and `meme.loader` is
