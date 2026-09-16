@@ -688,11 +688,16 @@
 
 ;; ---------------------------------------------------------------------------
 ;; D4: bare #::{...} resolves to the current namespace WHERE a live
-;; :resolve-keyword exists (the REPL evaluates form-by-form against the live
-;; *ns*, so read-time resolution is correct there). Batch run-string/run-file
-;; reads the whole source against one ns before any (ns …) executes, and
-;; resolver-less tooling has no ns — so both keep bare #:: unqualified, by
-;; design. This mirrors the existing #::alias asymmetry exactly.
+;; :resolve-keyword exists. That used to mean the REPL only — the batch runner
+;; read a whole source against one namespace before any (ns …) executed, so it
+;; supplied no resolver and left bare #:: unqualified.
+;;
+;; RC1b and RC2b closed that half: the runner now reads one top-level form at a
+;; time against the live *ns* and supplies a resolver, so bare #:: in a file
+;; qualifies to the file's own namespace (pinned in m1clj-lang.run-test).
+;; Resolver-less TOOLING paths — which genuinely have no namespace to resolve
+;; against — still leave it unqualified, by design, and that is what the two
+;; tests below cover. Same asymmetry as #::alias, now drawn in the right place.
 ;; ---------------------------------------------------------------------------
 
 (deftest bare-auto-namespaced-map-resolves-with-resolver   ; D4
@@ -713,7 +718,7 @@
              (read-rk "#::str{:a 1}" (fn [_raw] :clojure.string/_)))))))
 
 (deftest bare-auto-namespaced-map-unqualified-without-resolver  ; D4
-  (testing "no resolver (batch run / tooling) keeps bare #:: unqualified — by design"
+  (testing "no resolver (tooling) keeps bare #:: unqualified — by design"
     (is (= [{:a 1 :b 2}] (:forms (stages/run "#::{:a 1 :b 2}" {:grammar grammar/grammar}))))
     (is (= [{:a 1 :b 2}] (lang/m1clj->forms "#::{:a 1 :b 2}")))))
 

@@ -4,6 +4,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [meme.tools.clj.errors]
+            [meme.tools.clj.resolve :as resolve]
             [m1clj-lang.api :as lang]))
 
 ;; ---------------------------------------------------------------------------
@@ -241,3 +242,63 @@
        (let [e (try (lang/m1clj->forms "{0x1 :a 1 :b}")
                     (catch Exception ex ex))]
          (is (re-find #"Duplicate key: 1\b" (ex-message e)))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC2b / Q1): a strict `:resolve-keyword` throws a reader-shaped
+;; diagnostic — `Invalid token: ::nosuch/kw`, clojure.core's own wording. The
+;; one thing it cannot know is WHERE in the source it happened.
+;;
+;; `resolve-auto-keyword` therefore re-throws it with line/col attached and its
+;; data carried through, instead of wrapping it in the generic "Failed to
+;; resolve keyword … — …" sentence. That sentence is still right for an
+;; arbitrary resolver blowing up, and both arms are pinned here: the wrapping
+;; one is what the structured arm must not regress into.
+;;
+;; Portable on purpose. The resolver that produces these lives in a `.clj`
+;; (`meme.tools.clj.run`), but the re-throw is `.cljc` and any lang embedding
+;; the toolkit can supply its own strict resolver on either platform.
+;; ---------------------------------------------------------------------------
+
+(defn- strict-stub
+  "Stand-in for meme.tools.clj.run/default-resolve-keyword's failure arm."
+  [raw]
+  (throw (ex-info (str "Invalid token: " raw)
+                  {:type :m1clj/resolver-error :token raw :alias "nosuch"})))
+
+(deftest resolver-error-keeps-its-message-and-gains-a-location
+  (let [e (try (resolve/resolve-auto-keyword "::nosuch/kw" {:line 3 :col 7} strict-stub)
+               (catch #?(:clj Exception :cljs js/Error) ex ex))]
+    (testing "the resolver's own wording survives, with the position appended"
+      (is (= "Invalid token: ::nosuch/kw (line 3, col 7)" (ex-message e))))
+    (testing "and is not buried under a second sentence"
+      (is (not (str/includes? (ex-message e) "Failed to resolve"))))
+    (testing "ex-data carries both the location and the resolver's own keys"
+      (is (= {:type :m1clj/resolver-error :token "::nosuch/kw" :alias "nosuch"
+              :line 3 :col 7}
+             (ex-data e))))))
+
+(deftest a-resolver-that-is-not-reader-shaped-still-gets-the-context-sentence
+  (testing "an arbitrary resolver failure is not a reader diagnostic"
+    (let [boom (fn [_] (throw (ex-info "database is on fire" {:type :unrelated})))
+          e (try (resolve/resolve-auto-keyword "::x" {:line 1 :col 1} boom)
+                 (catch #?(:clj Exception :cljs js/Error) ex ex))]
+      (is (= "Failed to resolve keyword ::x — database is on fire (line 1, col 1)"
+             (ex-message e))))))
+
+(deftest namespaced-map-alias-error-does-not-name-the-synthetic-probe
+  ;; `#::alias{…}` is resolved by probing with the keyword `::alias/_`, which
+  ;; the user never wrote. Reporting `Invalid token: ::nosuch/_` would leak an
+  ;; implementation detail into a diagnostic. Clojure has its own message for
+  ;; this position — `Unknown auto-resolved namespace alias: nosuch` — and it
+  ;; is what we emit.
+  (let [e (try (resolve/resolve-namespaced-map-alias "nosuch" strict-stub {:line 2 :col 5})
+               (catch #?(:clj Exception :cljs js/Error) ex ex))]
+    (is (= "Unknown auto-resolved namespace alias: nosuch (line 2, col 5)" (ex-message e)))
+    (is (not (str/includes? (ex-message e) "::nosuch/_")))
+    (is (= "nosuch" (:alias (ex-data e)))))
+  (testing "a resolver that succeeds is untouched"
+    (is (= "clojure.string"
+           (resolve/resolve-namespaced-map-alias
+             "s" (fn [_] :clojure.string/_) {:line 1 :col 1}))))
+  (testing "and with no resolver at all the alias is still returned verbatim"
+    (is (= "nosuch" (resolve/resolve-namespaced-map-alias "nosuch" nil {:line 1 :col 1})))))

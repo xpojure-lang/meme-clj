@@ -131,6 +131,7 @@ differ between guests.
 | R29 | No S-expression escape hatch — `'(...)` uses m1clj syntax inside | Done |
 | R30 | Syntax-quote parsed natively — m1clj syntax inside `` ` `` | Done |
 | R31 | Zero `read-string` delegation — all values resolved natively | Done |
+| R32 | `::kw` and `#::alias{}` resolved at read time against the live namespace on every eval path; unregistered aliases throw as `clojure.core` does | Done |
 
 ### Printer
 

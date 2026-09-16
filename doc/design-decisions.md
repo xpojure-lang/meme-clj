@@ -290,14 +290,22 @@ it has a scar tissue test.
 
 `::foo` is resolved natively by the m1clj reader:
 
-- **With `:resolve-keyword` option** (REPL, file runner): resolved at
-  read time to `:actual.ns/foo`, matching Clojure's semantics. The
-  caller provides the resolver function.
-- **Without option on JVM/Babashka** (tooling, bare `m1clj->forms`):
-  deferred to eval time. The printer detects the deferred form and
-  emits `::foo` for roundtripping.
-- **Without option on CLJS**: errors, since deferred resolution would
-  silently produce wrong results.
+- **With `:resolve-keyword`** (every eval path — REPL and file runner
+  alike, which inject `meme.tools.clj.run/default-resolve-keyword` by
+  default): resolved at read time to `:actual.ns/foo` against the live
+  `*ns*`, matching Clojure's `LispReader`. `::alias/foo` resolves through
+  `ns-aliases`, and an **unregistered alias throws** `Invalid token:
+  ::alias/foo` — Clojure resolves through aliases only, so a loaded
+  namespace with no alias throws there too. The lenient fallback this
+  replaced (`(keyword "alias" "foo")`) was worse on the eval path than on
+  a tooling path: it would have baked a silently wrong keyword into
+  compiled code where the reader had been correctly refusing.
+- **Without the option** (tooling, bare `m1clj->forms`, all platforms):
+  there is no namespace to resolve against, so resolution is deferred to
+  eval time. The printer detects the deferred form and emits `::foo` for
+  roundtripping. The deferral is also what keeps a `::kw` in a
+  non-matching reader-conditional branch from erroring on ClojureScript,
+  which has no runtime namespace to consult.
 
 
 ## Native value resolution for primitives
@@ -608,6 +616,17 @@ The printer accesses the regex pattern via `.pattern` (JVM) or `.-source` (CLJS)
 ### Symbols with whitespace cannot roundtrip
 
 Programmatically constructed symbols containing whitespace, parentheses, or other syntax-significant characters (e.g., `(symbol "foo bar")`) cannot be faithfully printed and re-parsed. Clojure has no escape syntax for symbols — `pr-str` returns the same as `str` for symbols. This means such symbols print as raw text which re-parses as different forms: `(symbol "foo\nbar")` → `foo\nbar` → two symbols `foo` and `bar`. This matches Clojure's own limitation and affects all Clojure-based syntax tools.
+
+### `::alias/kw` inside `#_` is not validated
+
+`clojure.core/read-string` READS a discarded form before throwing it away, so
+`#_::nosuch/kw 42` throws `Invalid token: ::nosuch/kw`. The toolkit filters
+`:discard` CST nodes before `read-node` ever sees them, so the same input
+yields `42`. The gap has always existed; strict `::alias` resolution (RC2b) is
+what made it observable, because before that nothing inside a discard could
+fail. Closing it means reading discarded forms, which changes error behavior
+for every construct, not just keywords — it belongs with the discard work in
+RC5-discard, not with the resolver.
 
 ### Inline comments on primitive values — form path vs AST path
 

@@ -100,6 +100,46 @@
           (symbol (name (ns-name *ns*)) n))))))
 
 ;; ---------------------------------------------------------------------------
+;; Auto-resolve keyword resolution (Clojure's LispReader)
+;; ---------------------------------------------------------------------------
+
+(defn default-resolve-keyword
+  "Clojure-surface `::kw` resolver, matching `clojure.core/read-string`:
+
+    `::name`        →  `:<current-ns>/name`
+    `::alias/name`  →  `:<aliased-ns>/name`
+    `::nosuch/name` →  throws `Invalid token: ::nosuch/name`
+
+  The third case is the one worth stating. It used to fall back to
+  `(keyword \"nosuch\" \"name\")`, which is lenient where Clojure is strict, and
+  the leniency is not symmetric between paths: on a tooling path it produces a
+  keyword nobody asked for, but on the EVAL path it would replace a currently
+  correct throw with a silently wrong value baked into compiled code. Measured
+  against the oracle, Clojure resolves through `ns-aliases` ONLY — a loaded
+  namespace with no alias (`::clojure.string/x`) throws too — and it throws
+  even for a `::alias/kw` sitting in a reader-conditional branch that is not
+  selected. Both of those are parity, not regressions.
+
+  The throw carries no `:incomplete` key, so `meme.tools.repl/input-state`
+  classifies it `:invalid` and the REPL re-prompts instead of hanging. The
+  `:m1clj/resolver-error` type is what `resolve/resolve-auto-keyword` keys on
+  to re-throw with the source location attached and no second message wrapped
+  around this one."
+  [raw]
+  (let [s (subs raw 2)]
+    (if-let [idx (str/index-of s "/")]
+      (let [alias-str (subs s 0 idx)
+            kw-name (subs s (inc idx))
+            alias-ns (get (ns-aliases *ns*) (symbol alias-str))]
+        (if alias-ns
+          (keyword (str alias-ns) kw-name)
+          (throw (ex-info (str "Invalid token: " raw)
+                          {:type :m1clj/resolver-error
+                           :token raw
+                           :alias alias-str}))))
+      (keyword (str (ns-name *ns*)) s))))
+
+;; ---------------------------------------------------------------------------
 ;; Pipeline
 ;; ---------------------------------------------------------------------------
 
@@ -129,12 +169,23 @@
               :value (:stages opts)}))))
 
 (defn- default-reader-opts
-  "Build reader opts with Clojure-surface defaults (resolve-symbol)."
+  "Build reader opts with Clojure-surface defaults (resolve-symbol,
+   resolve-keyword).
+
+   `:resolve-keyword` is supplied HERE and nowhere below the `.clj` line:
+   `resolve.cljc` defers `::kw` when no resolver is present so a keyword in a
+   non-matching reader-conditional branch cannot error on ClojureScript, and
+   resolver-less tooling paths keep that deferral. This namespace is JVM and
+   Babashka only, so supplying a resolver on the eval path cannot reach the
+   CLJS tier."
   [opts]
   (let [base (dissoc opts :eval :prelude)]
     (cond-> base
       (not (:resolve-symbol base))
-      (assoc :resolve-symbol default-resolve-symbol))))
+      (assoc :resolve-symbol default-resolve-symbol)
+
+      (not (:resolve-keyword base))
+      (assoc :resolve-keyword default-resolve-keyword))))
 
 (defn- clj-split-units
   "Split Clojure-surface source into top-level units — one CST node each.

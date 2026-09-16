@@ -571,6 +571,15 @@
     (is (= ["e2e.f8.aliased/my-var" "clojure.string/join"]
            (str/split-lines (str/trim out))))))
 
+(deftest run-file-auto-keyword-resolves-in-the-files-namespace
+  ;; F7, both defects: the keyword is the file's, and under `quote` it is a
+  ;; keyword rather than the surviving call (clojure.core/read-string "::hello").
+  (let [f (tmp-meme "ns(e2e.f7.demo)\nprintln(::hello)\nprintln('::hello)\n")
+        {:keys [out err exit]} (bb-meme "run" (str f))]
+    (is (zero? exit) (str "stderr=" err))
+    (is (= [":e2e.f7.demo/hello" ":e2e.f7.demo/hello"]
+           (str/split-lines (str/trim out))))))
+
 (deftest repl-with-ns-form-exits-zero
   ;; The REPL was always F8's control — it reads and evaluates one input at a
   ;; time. This pins that it still is, now that the file runner does the same.

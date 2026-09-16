@@ -365,11 +365,10 @@
                                  (node-loc node)))
           ;; #::alias resolves the alias to its target namespace; bare #::{}
           ;; resolves to the current ns — both only when a live :resolve-keyword
-          ;; is present (REPL / tooling with ns context). #:ns uses the literal
-          ;; namespace. With no resolver (batch run-string/run-file, where the
-          ;; whole source is read against one ns before any (ns …) executes,
-          ;; and resolver-less tooling) the prefix stays unqualified — same
-          ;; asymmetry #::alias already had.
+          ;; is present, which every eval path now supplies. #:ns uses the
+          ;; literal namespace. With no resolver — resolver-less tooling, which
+          ;; has no namespace to resolve against — the prefix stays unqualified,
+          ;; the same asymmetry #::alias already had.
           qual-ns (cond
                     (and auto-resolve? (not (str/blank? ns-name)))
                     (resolve/resolve-namespaced-map-alias

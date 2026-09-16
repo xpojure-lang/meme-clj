@@ -372,7 +372,7 @@ All of these work exactly as in Clojure:
 - Regex: `#"pattern"`
 - Character literals: `\a`, `\newline`, `\space`
 - Tagged literals: `#inst`, `#uuid`
-- Auto-resolve keywords: `::foo` — in the file runner, deferred to eval time so `::foo` resolves in the file's declared namespace (not the caller's). In the REPL, resolved at read time (like Clojure). When using `m1clj->forms` directly without `:resolve-keyword`, deferred to eval time via `(read-string "::foo")`. On CLJS, `:resolve-keyword` is required (errors without it)
+- Auto-resolve keywords: `::foo` — resolved at read time against the live namespace on every eval path (file runner and REPL alike), exactly as Clojure's reader does, so `::foo` in a file is the file's keyword regardless of who calls into it. An unregistered alias (`::nosuch/kw`) throws `Invalid token`, and `#::nosuch{...}` throws `Unknown auto-resolved namespace alias`, matching `clojure.core`. When using `m1clj->forms` directly without `:resolve-keyword` there is no namespace to resolve against, so resolution is deferred to eval time via `(read-string "::foo")`. On CLJS the same deferral applies
 - Reader conditionals: `#?(:clj x :cljs y)` and splicing `#?@(:clj [x y] :cljs [z])` — parsed natively. Tooling paths (`m1clj->forms`, `m1clj->clj`, `format-m1clj-forms`) preserve them as opaque `CljReaderConditional` records so `.cljc` sources roundtrip losslessly. Eval paths (`run-string`, `run-file`, REPL) materialize the matching platform branch automatically via the `step-evaluate-reader-conditionals` stage before eval. m1clj call syntax applies inside: `#?(:clj println("jvm") :cljs js/console.log("browser"))`
 - Namespaced maps: `#:ns{}`
 - Destructuring in all binding positions

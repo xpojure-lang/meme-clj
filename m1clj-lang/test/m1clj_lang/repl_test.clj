@@ -6,6 +6,7 @@
             [m1clj-lang.repl]
             [m1clj-lang.grammar :as grammar]
             [meme.tools.clj.repl :as clj-repl]
+            [meme.tools.clj.run :as clj-run]
             [meme.tools.clj.stages :as stages]
             [meme.tools.repl]))
 
@@ -225,3 +226,29 @@
            (is (= :m1clj/deprecated-opt (:type (ex-data e))))
            (is (= :stages (:opt (ex-data e))))
            (is (re-find #"no longer supported" (ex-message e)))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (RC2b / Q1): with the strict resolver, an unregistered
+;; `::alias/kw` throws. The error carries no `:incomplete` key, so `input-state`
+;; classifies it `:invalid` and the live loop prints the error and re-prompts —
+;; rather than printing "  .. " forever, waiting for input that can never
+;; complete something already known to be wrong.
+;; ---------------------------------------------------------------------------
+
+(deftest input-state-unknown-auto-keyword-alias-is-invalid
+  (let [opts {:grammar grammar/grammar
+              :resolve-keyword clj-run/default-resolve-keyword}]
+    (testing "an unregistered alias is :invalid, never :incomplete"
+      (is (= :invalid (clj-repl/input-state "::nosuch-alias-xyz/kw" opts))))
+    (testing "a bare ::kw is :complete — it resolves against the current ns"
+      (is (= :complete (clj-repl/input-state "::plain" opts))))
+    (testing "a registered alias is :complete"
+      (binding [*ns* (the-ns 'm1clj-lang.repl-test)]
+        (try
+          (alias 'strq 'clojure.string)
+          (is (= :complete (clj-repl/input-state "::strq/kw" opts)))
+          (finally (ns-unalias *ns* 'strq)))))
+    (testing "genuinely unbalanced input is still :incomplete, not :invalid"
+      ;; The control: if the resolver error leaked an :incomplete key, this
+      ;; assertion would still pass while the one above silently flipped.
+      (is (= :incomplete (clj-repl/input-state "+(1 2" opts))))))

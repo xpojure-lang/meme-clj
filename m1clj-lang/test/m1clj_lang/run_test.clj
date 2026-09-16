@@ -363,6 +363,84 @@
       (is (= [] @seen)))))
 
 ;; ---------------------------------------------------------------------------
+;; Scar tissue (F7, RC2b): `::kw` resolves at READ time against the live
+;; namespace, exactly as `clojure.core`'s LispReader does.
+;;
+;; It used to be deferred to the literal form `(clojure.core/read-string
+;; "::hello")`, and the eval path supplied no resolver, so that call survived
+;; into evaluated code and ran wherever the enclosing form was evaluated. Two
+;; defects followed: a function resolved the keyword against whichever
+;; namespace CALLED it, and under `quote` the value was not a keyword at all.
+;;
+;; Hard-gated on the incremental loop above — read-time resolution is only
+;; right once the file's own `(ns …)` has already been evaluated.
+;; ---------------------------------------------------------------------------
+
+(deftest auto-keyword-resolves-at-read-time-in-the-files-ns
+  (testing "F7: ::hello inside a defn is the file's keyword, not the caller's"
+    ;; Was :user/hello — or whatever namespace happened to call get-kw.
+    (run/run-string "ns(review.origin)\ndefn(get-kw [] ::hello)" {:install-loader? false})
+    (is (= :review.origin/hello ((resolve 'review.origin/get-kw)))))
+  (testing "F7: and under quote it is a keyword, not a read-string call"
+    ;; Was the two-element list (clojure.core/read-string "::hello").
+    (run/run-string "ns(review.origin)\ndef(quoted '::hello)" {:install-loader? false})
+    (is (= :review.origin/hello @(resolve 'review.origin/quoted))))
+  (remove-ns 'review.origin))
+
+(deftest auto-keyword-unknown-alias-throws-like-clojure       ; Q1
+  ;; The resolver used to fall back to `(keyword "nosuch" "kw")` for an
+  ;; unregistered alias. On a tooling path that invents a keyword nobody wrote;
+  ;; on the eval path it would replace a correct throw with a silently wrong
+  ;; value baked into compiled code. Measured against the oracle: Clojure
+  ;; resolves through ns-aliases ONLY, and throws otherwise.
+  (testing "message and position match clojure.core's wording"
+    (let [e (try (run/run-string "ns(review.strict)\n  ::nosuch/kw" {:install-loader? false})
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (= "Invalid token: ::nosuch/kw (line 2, col 3)" (ex-message e)))
+      (is (= {:type :m1clj/resolver-error :token "::nosuch/kw" :alias "nosuch"
+              :line 2 :col 3}
+             (ex-data e)))
+      (testing "and it carries no :incomplete key, so the REPL re-prompts"
+        ;; meme.tools.repl/input-state classifies anything without :incomplete
+        ;; as :invalid. A resolver error that looked incomplete would hang the
+        ;; prompt waiting for input that can never arrive.
+        (is (not (contains? (ex-data e) :incomplete))))))
+  (testing "a loaded namespace that is not aliased throws too — measured parity"
+    ;; (read-string "::clojure.string/x") throws in Clojure even with
+    ;; clojure.string loaded. Aliases are the only resolution path.
+    (is (thrown-with-msg? Exception #"Invalid token: ::clojure\.string/x"
+                          (run/run-string "::clojure.string/x" {:install-loader? false}))))
+  (remove-ns 'review.strict))
+
+(deftest namespaced-map-unknown-alias-does-not-leak-the-probe  ; Q1
+  ;; resolve-namespaced-map-alias resolves `#::alias{…}` by probing with the
+  ;; synthetic keyword `::alias/_`, which the user never wrote. With a strict
+  ;; resolver the probe's own spelling would surface in the diagnostic.
+  ;; Clojure has a separate message for this position; so do we.
+  (testing "the message names the alias, not the synthetic ::alias/_ probe"
+    (let [e (try (run/run-string "#::nosuch{:a 1}" {:install-loader? false})
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (re-find #"^Unknown auto-resolved namespace alias: nosuch" (ex-message e)))
+      (is (not (re-find #"::nosuch/_" (ex-message e))))
+      (is (= "nosuch" (:alias (ex-data e))))))
+  (testing "a registered alias still resolves"
+    (is (= {:clojure.string/a 1}
+           (run/run-string (str "ns(review.nsmap)\n"
+                                "require('[clojure.string :as strx3])\n"
+                                "#::strx3{:a 1}")
+                           {:install-loader? false})))
+    (remove-ns 'review.nsmap)))
+
+(deftest bare-namespaced-map-resolves-to-the-files-namespace   ; D4
+  ;; Falls out of RC2b: the eval path now has a live resolver, so bare `#::`
+  ;; qualifies to the file's own namespace as clojure.core/read-string does.
+  ;; Resolver-less tooling paths still leave it unqualified, by design — that
+  ;; half is pinned in meme.regression.reader-test.
+  (is (= {:review.bare/a 1}
+         (run/run-string "ns(review.bare)\n#::{:a 1}" {:install-loader? false})))
+  (remove-ns 'review.bare))
+
+;; ---------------------------------------------------------------------------
 ;; Q5: the `:stages {:run-fn …}` escape hatch is gone, and passing it is an
 ;; error rather than a silent downgrade. Its only surviving effect would have
 ;; been to restore pre-RC1 batch semantics — that is, to re-enable F7, F8 and
@@ -404,3 +482,24 @@
       (is (= [1 2] result))
       (is (not (tagged-literal? result))
           "an unresolved tag would come back as #f8tag [1 2] — that was the bug"))))
+
+;; ---------------------------------------------------------------------------
+;; Known divergence, pinned so it cannot change silently: `clojure.core` READS
+;; a discarded form before throwing it away, so `#_::nosuch/kw` throws there.
+;; The toolkit filters `:discard` CST nodes before `read-node` sees them, so it
+;; does not. The gap predates this batch; strict `::alias` resolution is only
+;; what made it observable, since before RC2b nothing inside a discard could
+;; fail. Closing it means reading discarded forms, which changes error behavior
+;; for every construct — that belongs with RC5-discard, not with the resolver.
+;; See doc/design-decisions.md, "Known divergences from Clojure's reader".
+;; ---------------------------------------------------------------------------
+
+(deftest a-discarded-auto-keyword-is-not-validated
+  (testing "clojure.core rejects it"
+    (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
+                          (read-string "#_::nosuch/kw 42"))))
+  (testing "the toolkit does not — measured divergence, not an accident"
+    (is (= 42 (run/run-string "#_::nosuch/kw 42" {:install-loader? false}))))
+  (testing "outside a discard the two agree"
+    (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
+                          (run/run-string "::nosuch/kw" {:install-loader? false})))))

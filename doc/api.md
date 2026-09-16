@@ -36,7 +36,7 @@ clj str   ──→ clj->ast    ──→ CljRoot
 Read an m1clj source string. Returns a vector of Clojure forms. All platforms.
 
 Options:
-- `:resolve-keyword` — function that resolves auto-resolve keyword strings (`"::foo"`) to keywords at read time. When absent on JVM/Babashka, `::` keywords are deferred to eval time via `(read-string "::foo")`. Required on CLJS (errors without it, since `cljs.reader` cannot resolve `::` in the correct namespace).
+- `:resolve-keyword` — function that resolves auto-resolve keyword strings (`"::foo"`) to keywords at read time. On JVM/Babashka, `run-string`/`run-file`/`start` inject a default that matches Clojure's `LispReader`: `::name` resolves against the live `*ns*`, `::alias/name` through `ns-aliases`, and an unregistered alias throws `Invalid token: ::alias/name`. When calling `m1clj->forms` directly there is no namespace to resolve against, so `::` keywords are deferred to eval time via `(read-string "::foo")`. On CLJS no default is available and the same deferral applies.
 - `:resolve-symbol` — function that resolves symbols during syntax-quote expansion (e.g., `foo` → `my.ns/foo`). On JVM/Babashka, `run-string`/`run-file`/`start` inject a default that matches Clojure's `SyntaxQuoteReader` (inlined in `m1clj-lang.run`). When calling `m1clj->forms` directly, symbols in syntax-quote are left unqualified unless this option is provided. On CLJS, no default is available.
 
 Reader conditionals (`#?`, `#?@`) are always returned as reader-conditional records — native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript. To materialize the platform branch, compose `meme.tools.clj.stages/step-evaluate-reader-conditionals` after reading, or use `run-string`/`run-file`/`start` (which do so automatically). The `:read-cond` option is no longer accepted — passing it throws `:m1clj/deprecated-opt`.
@@ -396,10 +396,10 @@ Read m1clj source string, eval each form, return the last result. Strips leading
 
 Options (when passing a map):
 - `:eval` — eval function (default: `eval`; required on CLJS)
-- `:resolve-keyword` — function to resolve `::` keywords at read time (default: none — `::` keywords resolve at eval time in the file's declared namespace. Required on CLJS for code that uses `::` keywords)
+- `:resolve-keyword` — function to resolve `::` keywords at read time. Pass one to override the default; see below.
 - `:prelude` — vector of forms to eval before user code (e.g., guest language standard library)
 
-On JVM/Babashka, `:resolve-symbol` is automatically injected (matching Clojure's syntax-quote resolution, inlined in `m1clj-lang.run`) unless explicitly provided.
+On JVM/Babashka, both `:resolve-symbol` and `:resolve-keyword` are automatically injected unless explicitly provided: `meme.tools.clj.run/default-resolve-symbol` matches Clojure's syntax-quote resolution, and `meme.tools.clj.run/default-resolve-keyword` matches its `LispReader` — `::name` against the live `*ns*`, `::alias/name` through `ns-aliases`, and an unregistered alias throws `Invalid token: ::alias/name`. Evaluation is incremental (one top-level form read, then evaluated, then the next), so a file's own `ns` is in effect for the `::` keywords below it.
 
 ```clojure
 (run-string "def(x 42)\n+(x 1)")
@@ -571,6 +571,8 @@ All resolvers take the raw token text and a `loc` map (`{:line N :col M}`) for e
 ```
 
 Resolve an auto-resolve keyword (`::foo`). If `resolve-fn` is provided, resolves at read time. Otherwise, defers to eval time via `(read-string "::foo")`.
+
+A `resolve-fn` that throws an `ex-info` whose `ex-data` carries `:type :m1clj/resolver-error` is treated as a reader diagnostic: its message is re-thrown verbatim with `:line`/`:col` appended and its `ex-data` carried through, rather than being wrapped in a `Failed to resolve keyword …` sentence. Any other exception gets the wrapping sentence.
 
 ### resolve-tagged-literal
 

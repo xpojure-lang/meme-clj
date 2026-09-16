@@ -411,11 +411,25 @@
   (if resolve-fn
     (try (resolve-fn raw)
          (catch #?(:clj Exception :cljs :default) e
-           (let [cause-msg (#?(:clj ex-message :cljs .-message) e)
-                 detail (if cause-msg
-                          (str "Failed to resolve keyword " raw " — " cause-msg)
-                          (str "Failed to resolve keyword: " raw))]
-             (errors/meme-error detail (assoc loc :cause e)))))
+           (let [data (ex-data e)]
+             (if (= :m1clj/resolver-error (:type data))
+               ;; The resolver already produced a reader-shaped diagnostic
+               ;; ("Invalid token: ::nosuch/kw", matching clojure.core). It
+               ;; only lacks the one thing this frame knows — where in the
+               ;; source it happened. Re-throw with line/col attached and the
+               ;; resolver's own data carried through, rather than wrapping a
+               ;; second "Failed to resolve keyword …" sentence around a
+               ;; message that already says what went wrong.
+               ;; `loc` last: the reader knows where this token is, and a
+               ;; resolver that happens to carry its own :line/:col must not
+               ;; overwrite the real position with a guess.
+               (errors/meme-error (#?(:clj ex-message :cljs .-message) e)
+                                  (merge data loc))
+               (let [cause-msg (#?(:clj ex-message :cljs .-message) e)
+                     detail (if cause-msg
+                              (str "Failed to resolve keyword " raw " — " cause-msg)
+                              (str "Failed to resolve keyword: " raw))]
+                 (errors/meme-error detail (assoc loc :cause e)))))))
     ;; Defer resolution to eval time on all platforms. On CLJS this avoids
     ;; errors when :: keywords appear in non-matching reader-cond branches
     ;; (e.g. #?(:clj ::foo :cljs :bar) — ::foo must not error on CLJS).
@@ -432,14 +446,24 @@
      auto-keyword `::_` (whose namespace is `(name *ns*)`), matching
      `clojure.core/read-string`.
 
-   With no resolver (tooling / batch-run without a live ns) the alias is
-   returned verbatim and a blank alias stays blank — preserving prior
-   behavior — whereas native Clojure always resolves it."
+   With no resolver (resolver-less tooling, which has no live ns) the alias is
+   returned verbatim and a blank alias stays blank, whereas native Clojure
+   always resolves it."
   [alias resolve-fn loc]
   (if resolve-fn
     (if (str/blank? alias)
       (namespace (resolve-auto-keyword "::_" loc resolve-fn))
-      (namespace (resolve-auto-keyword (str "::" alias "/_") loc resolve-fn)))
+      ;; The probe is the synthetic keyword `::alias/_`, which the user never
+      ;; wrote. A strict resolver reports an unregistered alias as
+      ;; `Invalid token: ::nosuch/_` — correct for the probe, and a leak here.
+      ;; Clojure has a separate message for exactly this position and so do we.
+      (try (namespace (resolve-auto-keyword (str "::" alias "/_") loc resolve-fn))
+           (catch #?(:clj Exception :cljs :default) e
+             (if (= :m1clj/resolver-error (:type (ex-data e)))
+               (errors/meme-error (str "Unknown auto-resolved namespace alias: " alias)
+                                  (merge {:type :m1clj/resolver-error :alias alias}
+                                         loc))
+               (throw e)))))
     alias))
 
 ;; ---------------------------------------------------------------------------

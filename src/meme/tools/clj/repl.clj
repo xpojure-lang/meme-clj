@@ -10,8 +10,7 @@
    Installs `meme.loader` by default so `require`/`load-file` of
    user-source files work from the REPL. Pass `:install-loader? false`
    to skip. JVM/Babashka only."
-  (:require [clojure.string :as str]
-            [meme.tools.repl :as repl]
+  (:require [meme.tools.repl :as repl]
             [meme.loader :as loader]
             [meme.tools.clj.stages :as stages]
             [meme.tools.clj.errors :as errors]
@@ -33,20 +32,6 @@
                              stages/step-evaluate-reader-conditionals))))
   ([s opts run-fn]
    (repl/input-state s run-fn opts)))
-
-(defn- default-resolve-keyword
-  "Clojure-surface `::kw` resolver: consults `*ns*` aliases, else treats
-   the prefix as a namespace name directly. Matches Clojure's reader."
-  [raw]
-  (let [s (subs raw 2)]
-    (if-let [idx (str/index-of s "/")]
-      (let [alias-str (subs s 0 idx)
-            kw-name (subs s (inc idx))
-            alias-ns (get (ns-aliases *ns*) (symbol alias-str))]
-        (if alias-ns
-          (keyword (str alias-ns) kw-name)
-          (keyword alias-str kw-name)))
-      (keyword (str (ns-name *ns*)) s))))
 
 (defn- repl-pipeline
   "REPL eval pipeline: parse, read, evaluate reader conditionals.
@@ -80,7 +65,7 @@
         run-fn (fn [source ropts]
                  (repl-pipeline source (assoc (or ropts {}) :grammar grammar)))
         expand-fn stages/expand-syntax-quotes
-        reader-opts (let [rk (or (:resolve-keyword opts) default-resolve-keyword)
+        reader-opts (let [rk (or (:resolve-keyword opts) clj-run/default-resolve-keyword)
                           base (cond-> {:resolve-keyword rk}
                                  (:parser opts) (assoc :parser (:parser opts)))]
                       (cond-> base
