@@ -10,6 +10,79 @@
 > an adversarial validation that found eleven wrong claims and twelve new
 > problems in revision 1. Where revision 1 was wrong, this document says so
 > rather than quietly correcting it — the wrong version was circulated.
+>
+> **EXECUTED — all 22 findings closed**, on branch `phase0/test-tiers`, 13
+> commits. Seven claims in this plan were measured false while executing;
+> they are listed under *Corrections measured during execution* immediately
+> below, in the same spirit as revision 2's own corrections to revision 1.
+
+## Corrections measured during execution
+
+Every item here was believed when this plan was written and is false. They are
+recorded rather than silently fixed, because the plan was circulated and an
+implementer reading it needs to know which of its assertions did not survive
+contact with the tree.
+
+1. **The fail-fast claim (RC1b) is FALSE.** The plan says splitting up front
+   keeps syntax errors firing before anything evaluates, "pinned by
+   `run-string-parse-error`". Measured: the parser is error-tolerant, so
+   `parse` itself throws only `Maximum nesting depth exceeded`. Unclosed
+   delimiters, bad char literals, invalid keywords, unterminated regexes and a
+   stray `)` all become CST nodes and raise during the per-unit read — after
+   earlier units have already run. That IS `clojure.core/load` parity; only the
+   stated reason was wrong. Both orderings are now pinned separately.
+
+2. **The downgraded data-reader claim (RC1b) is REAL.** The plan demoted it to
+   a hypothesis because its validation used `alter-var-root`, which
+   `clojure.main` shadows with a thread binding. Measured with `set!` against a
+   caller-owned frame: before, `#f8tag [1 2]` was an unresolved `TaggedLiteral`;
+   after, `[1 2]`.
+
+3. **Q3's assertion that `~f` and `~@f` have no sound spelling is never
+   argued, and is wrong.** `(clojure.core/unquote f)` is exactly what Clojure's
+   own `LispReader` produces for `~f`, and `SyntaxQuoteReader` recognises that
+   shape — verified, `` `((clojure.core/unquote f) x) `` and `` `(~f x) ``
+   expand byte-identically. It did not work here because
+   `meme.tools.clj.forms/unquote?` tested only meme's own record, an unfiled
+   parity gap now closed by `sq-unquote?`. Re-spelling rather than refusing
+   moves the ledger from the plan's 44-repaired / 51-refused to **74 / 21**,
+   and keeps `to-m1clj` working on macro-heavy Clojure.
+
+4. **Q3's CLI remedy names a flag the failing commands reject.** The refusal's
+   hint and four documents said to convert with `--style clj`; `--style`
+   belongs to `meme format` only, and `to-m1clj` answers "Unknown option:
+   --style". The remedy is to move the notation off the head in the source.
+
+5. **`#_::nosuch/kw` is not in RC5-discard's mechanism.** The plan files it
+   there. Measured: it is about resolving atoms inside a *discarded* form,
+   which the cst-reader filters before reading, and has nothing to do with the
+   operand fetch. Closing it would change error behavior for every construct
+   inside `#_`; it stays pinned as a known divergence.
+
+6. **RC7's dependency on RC2a no longer holds.** The dependency graph says RC7
+   alone does not close F6, because `` `#(inc(#?(:clj % :cljs %2))) `` came
+   back arity 0. That was the record-sentinel walker problem, and RC2a landed
+   in Phase 1. Re-measured before RC7: `%` reaches the parameter vector, so
+   RC7 closes F6 on its own.
+
+7. **RC6's cold-require numbers do not reproduce.** The plan gives 1.75s →
+   2.52s and flags them as unverified. Measured here, min of six runs: 0.96s →
+   1.31s. The direction and rough proportion hold; the absolutes do not.
+
+Three of the plan's own warnings were confirmed exactly, and were worth having.
+RC7's gensym *shape* is the parity gate — reverting just that expression breaks
+`vendor-parity-malli`, `-clj-http` and `-hiccup`, the three the plan names. F12
+cannot ship without its printer half — all three printers rendered a record as
+a plain map. And RC5-discard needs its printer half or it re-introduces F1.
+
+Two decisions the plan left open were resolved by measurement, not preference.
+RC5-discard parks skipped discards as **trivia, not siblings**: a spliced
+positional child lands in the enclosing collection, and inside a map that
+shifts every key/value pairing, so `{'#_a b 1}` would stop being a two-element
+map. RC7's quoted-data divergence is **accepted and documented**: the forms
+tier carries no marker — `#(inc(%))` and a hand-written `fn([%1] inc(%1))` are
+byte-identical with nil metadata — so the rule must key on shape, and the
+exposure is bounded by making that shape as narrow as the lowering itself.
 
 **Discipline, unchanged.** Reproduce, add the test, then fix. Every behavioral
 change ships a scar-tissue regression test placed per the test-placement table in

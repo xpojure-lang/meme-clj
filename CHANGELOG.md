@@ -107,7 +107,110 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   `meme.dict`, 377 coverage-guided cases. `bb fuzz-quick` runs all
   seven at 50K runs each (~7 min).
 
+### Changed
+
+- **Reader-conditional branches are selected by key presence and position**
+  (F9). **Announced semantics change.** The matched value was derived with
+  `or`, which returns nil for a branch whose value IS `nil` or `false`, so the
+  `:default` branch ran instead: `#?(:clj nil :default 99)` read as 99 and
+  `#?(:clj false :cljs true)` read as nil. Selection is also POSITIONAL in
+  Clojure — it scans pairs in order and takes the first whose key is an active
+  feature, `:default` included — so `#?(:default 1 :clj 2)` reads as 1, where
+  both the old code and the plan's prescribed fix preferred the platform key
+  regardless of position. Any source containing `#?(:clj false …)` or
+  `#?(:clj nil …)` now takes a different branch.
+
+- **The `:stages {:run-fn …}` escape hatch is removed.** It silently downgraded
+  the Clojure-surface tier to pre-incremental batch semantics — re-enabling
+  four known findings — so passing it now throws `:m1clj/deprecated-opt`. The
+  generic `meme.tools.run` / `meme.tools.repl` injection contract is untouched:
+  that is a different, documented seam at the language-agnostic tier.
+
 ### Fixed
+
+- **A file's own `ns`, `require` and `alias` reach the forms below them**
+  (F8). `clj-run-fn` composed all four stages over the whole source before
+  anything was evaluated, so by the time the first form ran the last had
+  already been read and its syntax-quotes expanded against the CALLER's
+  namespace. `ns(review.fresh)` then `` `my-var `` yielded `user/my-var`; a
+  file requiring `[clojure.string :as strx2]` and then writing `` `strx2/join ``
+  yielded `strx2/join`. Now `review.fresh/my-var` and `clojure.string/join`.
+  `meme.tools.run/run-string` takes an injected `:split-units` + `:prepare-unit`
+  pair — split once, then read-and-evaluate one top-level form at a time, as
+  `clojure.core/load` does. The REPL was always the control: it read one input
+  at a time and was right throughout. Data readers registered earlier in a file
+  are honoured below that point as well.
+
+- **`::kw` resolves at read time against the live namespace on every eval
+  path** (F7). With no resolver, `::hello` was deferred to a literal
+  `(clojure.core/read-string "::hello")` that survived into evaluated code, so
+  it resolved wherever the enclosing form was *evaluated*:
+  `defn(get-kw [] ::hello)` defined in `review.origin` and called from `user`
+  returned `:user/hello`, and under `quote` the value was a two-element list
+  rather than a keyword. Both now yield `:review.origin/hello`.
+  `default-resolve-keyword` moved to `meme.tools.clj.run` and is injected on
+  every eval path, so the runner and the REPL resolve through one function.
+
+- **An unregistered auto-resolve alias throws, as in `clojure.core`.**
+  `::nosuch/kw` fell back to `(keyword "nosuch" "kw")` — on the eval path that
+  would have replaced a correct throw with a silently wrong keyword. Measured
+  against the oracle: Clojure resolves `::alias/kw` through `ns-aliases` only
+  (`::clojure.string/x` throws even with the namespace loaded) and throws for
+  an unknown alias even in a reader-conditional branch it does not select.
+  `#::nosuch{…}` gets its own "Unknown auto-resolved namespace alias" message,
+  so the synthetic probe keyword never leaks into the error.
+
+- **The runner and the REPL no longer leak a file's namespace to the caller**
+  (F10). Nothing bound `*ns*` in the eval pipeline, so after
+  `(run-file "app.m1clj")` the caller's `*ns*` pointed at app's namespace and
+  every later unqualified resolve in the caller went there. `slurp` in
+  `run-file` stays outside the frame, so a missing file still throws from the
+  same place. An `ns` typed at the REPL prompt still persists across inputs —
+  the same contract as `clojure.main/repl`.
+
+- **`meme format` no longer deletes `#_` discard forms from disk** (F1). Every
+  printer already had a correct `#_` branch; an `effective-ast-children` filter
+  in each of the three printers made it unreachable, and a second filter in
+  each of the three api bridges dropped top-level discards. A discard that
+  precedes a call's head is re-seated as a leading argument, in order —
+  `(#_a f x)` becomes `f(#_a x)` — because a discard emitted as the head would
+  swallow the whole call. A headless paren whose children are all discards
+  collapses to `()`: the form is preserved, the text is not, and the shape
+  occurs zero times in the 252 vendored files.
+
+- **A leading comment no longer explodes a call that fits** (F19), and
+  **binding vectors keep their trailing and pre-close comments** (F22). The
+  head's comments are hoisted out of the geometry group and the width is
+  measured on the comment-free head; a bracket collection reached through a
+  slot renderer now gets its close-trivia threaded the way lists always did.
+
+- **`--check`, `--stdout` and `--out` are honoured after a second filename**
+  (F2). `:args->opts [:file]` made babashka.cli stop parsing options once the
+  positional slot was full, so the flags were silently dropped and the command
+  wrote when told not to — exiting 0. All nine dispatch entries bind
+  `(repeat :file)`; `run` keeps `[:file]` deliberately, since it forwards the
+  rest to the program as `*command-line-args*`.
+
+- **`format --style clj` no longer rewrites a `.m1clj` file into
+  S-expressions in place** (F14), and **output-path collisions are detected
+  before the first write** (F15). Several inputs mapping to one output used to
+  destroy all but the last while reporting each as converted; both write loops
+  pre-flight the whole batch, de-duplicating by canonical path first.
+
+- **`meme format` no longer duplicates the shebang on a file with no forms**
+  (F18). Preamble preservation is derived from `(= path out-path)` rather than
+  from which command is running. The defect was larger than filed: it hit
+  `--stdout` too, applied to BOMs as well as shebangs, and grew the file by one
+  preamble per run without bound.
+
+- **An auto-resolved keyword inside `#()` survives** (F4), and **a type hint on
+  a bare `%` is kept through the rename** (F21). `CljAutoKeyword`,
+  `CljDeferredMap` and the ClojureScript `CljReaderConditional` polyfill are
+  defrecords, so `map?` is true and a generic walker rebuilt them as plain
+  maps, losing the sentinel every later stage keys on. A reader conditional is
+  a container, not a leaf: Clojure's `#()` reader reads every feature/form
+  pair, selected or not, so a `%` in any branch registers an argument, and
+  treating `#?` as a leaf under-counted the arity.
 
 - **A call head keeps its notation only when the text re-reads to the same
   form** (F3, F20). In m1clj and m2clj a prefix notation binds to the next
