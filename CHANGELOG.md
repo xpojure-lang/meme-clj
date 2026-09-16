@@ -155,6 +155,23 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   `` `(clojure.core/unquote-splicing f) `` raises "splice not in list" as
   it does in Clojure instead of expanding as an ordinary list.
 
+- **Requiring a guest's entry point registers the lang** (F16). Self-registration
+  lived only in each guest's `api` namespace, so an embedder who required
+  `m1clj-lang.run` alone got an empty registry — and `meme.loader` is
+  registry-driven, so it installed and then matched no extension, and `require`
+  of a `.m1clj` namespace failed with "Could not locate". The README's
+  "auto-installed" paragraph promised otherwise. The CLI was unaffected because
+  it requires the api namespaces itself, and the existing loader test masked it
+  by requiring `m1clj-lang.api` at the top, with a comment saying the suite
+  broke without it.
+
+  `<lang>-lang.run` and `<lang>-lang.repl` now require `<lang>-lang.api` for its
+  load-time side effect, and the api reaches back through a `delay` over
+  `requiring-resolve` that holds the Var, so the lang map stays redefinable.
+  Measured cost: cold `require` of `m1clj-lang.run` goes from 0.96s to 1.31s
+  (min of six), because the entry point now transitively loads the guest's
+  printer and formatters.
+
 - **`#_` is transparent to a prefix reader macro's operand** (F5). `'#_a b`
   read as `(quote nil)` followed by a stranded `b`; `#'#_a b` and `^:m #_a b`
   threw outright. A discard is not a value, so the prefix binds past it —

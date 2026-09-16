@@ -15,8 +15,6 @@
             [m1clj-lang.formatter.flat :as fmt-flat]
             [m1clj-lang.formatter.canon :as fmt-canon]
             [meme.tools.clj.expander :as expander]
-            #?(:clj [m1clj-lang.run :as run])
-            #?(:clj [m1clj-lang.repl :as repl])
             #?(:clj [meme.registry :as registry])))
 
 ;; ---------------------------------------------------------------------------
@@ -232,6 +230,31 @@
      ([source] (clj->m1clj source))
      ([source opts] (clj->m1clj source opts))))
 
+;; ---------------------------------------------------------------------------
+;; Entry points, resolved late
+;;
+;; The `api → run/repl` edge is INVERTED (F16): `m1clj-lang.run` and
+;; `m1clj-lang.repl` require THIS namespace, so an embedder who requires only
+;; an entry point still gets the lang registered. That matters because
+;; `meme.loader` is registry-driven — with an empty registry it installs and
+;; then matches no extension, so `require` of a guest namespace fails while the
+;; README promises it works.
+;;
+;; Resolving through a delay is what breaks the cycle the inversion creates.
+;; The delay yields the VAR rather than its value, so `with-redefs` on
+;; `m1clj-lang.run/run-string` still takes effect through the lang map.
+;;
+;; Sovereignty: this shape is duplicated in the other M-expression guest on
+;; purpose. Do not lift it into `meme.registry` — see the Direction note in
+;; the root CLAUDE.md.
+;; ---------------------------------------------------------------------------
+
+#?(:clj (def ^:private run-string-var
+          (delay (requiring-resolve 'm1clj-lang.run/run-string))))
+
+#?(:clj (def ^:private repl-start-var
+          (delay (requiring-resolve 'm1clj-lang.repl/start))))
+
 (def lang-map
   "Command map for the m1clj lang.
    :form-shape is the lang-owned semantic vocabulary — tools (formatter,
@@ -248,8 +271,8 @@
    :to-clj     to-clj
    :form-shape form-shape/registry
    #?@(:clj [:to-m1clj to-m1clj
-              :run     (fn [source opts] (run/run-string source opts))
-              :repl    (fn [opts] (repl/start opts))])})
+              :run     (fn [source opts] (@run-string-var source opts))
+              :repl    (fn [opts] (@repl-start-var opts))])})
 
 ;; Self-register as a built-in when this ns is loaded on JVM/Babashka.
 ;; The registry imports no langs; langs register themselves — this keeps
@@ -263,5 +286,5 @@
    (registry/register-string-handler! :run
      (fn [prelude-path]
        (fn [source opts]
-         (run/run-string (slurp prelude-path) (dissoc opts :prelude :lang))
-         (run/run-string source opts)))))
+         (@run-string-var (slurp prelude-path) (dissoc opts :prelude :lang))
+         (@run-string-var source opts)))))
