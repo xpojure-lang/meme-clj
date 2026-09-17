@@ -9,6 +9,72 @@
 > finding's scope, and a plan that fixed only the cited sites would leave
 > the defect alive. They are recorded first, because they change the work.
 
+## Status — COMPLETE
+
+All ten batches landed; all 14 findings measured closed at `26794d1`.
+
+| Batch | Findings | Commit | Subject |
+|---|---|---|---|
+| B1 | F1, F2 | `b9d1662` | Emit the discards and close comments the AST preserved |
+| B2 | F3 | `8c20595` | Rebuild records as records in every walker |
+| B3 | F6 | `2667868` | Return presence, not the duplicate value |
+| B4 | F14 | `09390b1` | Hand data readers decoded values, not notation wrappers |
+| B5 | F13 | `f70d848` | A qualified symbol is never an anonymous-function parameter |
+| B6 | F5 | `8a21e8a` | Validate the whole numeric token on both platforms |
+| B7 | F7 | `1bc7f06` | Syntax quote names the var it resolved |
+| B8 | F8, F9 | `e4d2c78` | Read one unit, evaluate it, then read the next (REPL) |
+| B9 | F10, F11, F12 | `1f09d77` | The guest load branch is a faithful clojure.core/load |
+| B10 | F4 | `26794d1` | The head-line split preserves slot order |
+
+Final tiers, all green: `-J-Xss4m -X:test` 1457/5212, `-X:e2e` 82/355,
+`bb test-cljs` 1125/3676, `bb test-portable` 189/860, `bb test-meme` 12/12
+emit fixtures. Baseline at `54c475a` was 1423/4735 on the JVM tier.
+
+Every new assertion was measured failing against the unfixed source before
+being kept.
+
+## Corrections measured during execution
+
+Read these before trusting the per-batch detail below — three of them change
+what the fix has to touch.
+
+**E1 — F13 has THREE namespace-blind sites, not two.** C3 names
+`percent-param-type` and `invalid-percent-symbol?`. Guarding both still left
+the eval path wrong: `run-string "#(identity('user/%))()"` failed with "Wrong
+number of args". The third site is `forms/rename-bare-percent`, which REWRITES
+rather than classifies — it renamed `user/%` to `%1`, which the now-correct
+classifier then counted. The AST twin (`ast.lower/normalize-bare-percent-ast`)
+has always carried the `(nil? (:ns node))` guard, which is why `m1clj->forms`
+was right while the CST path was not.
+
+**E2 — B6's patterns must be explicitly anchored, and the JVM tier cannot
+catch it.** `re-matches` anchors implicitly on the JVM (`Matcher.matches`), but
+on ClojureScript it calls `.exec` and compares the result to the input, and an
+unanchored JS alternation returns its FIRST success rather than backtracking
+for a whole-string match. Unanchored, `0xFF` matched only the leading `0`
+alternative and the new gate rejected a valid literal — on the one platform it
+exists to protect. JVM stayed green; the CLJS tier caught it.
+
+**E3 — F14's trigger set is wider than "escaped strings and e-notation".**
+Measured with an instrumented reader: hex (`#foo 0xFF`), octal and radix
+integers and escaped chars all arrive wrapped, and wrappers nest
+(`#foo [1e3]`, `#foo {:k 0xFF}`). The unwrap has to be a full walker, and the
+record branch is a callback too — `#user.R{:a 0xFF}` was building a record
+holding a CljRaw in a field.
+
+**E4 — B6 changes one pinned error message.** `0x` now reports
+`Invalid number: 0x` rather than `Empty hex literal`. That is character for
+character what `clojure.core/read-string` says for the same input, so the scar
+in `meme.regression.scan-test` was updated to pin the parity while keeping its
+real guarantee: no host exception leaks.
+
+**E5 — open decision 4 is resolved as parity.** B8's error semantics are
+pinned: units above an error have already run. This matches `clojure.main/repl`
+and what `clj-split-units` already pinned for the file runner. The other three
+open decisions were taken as the plan recommended — throw on a walked record
+key (B2), delete `first-duplicate` rather than shim it (B3), toolkit-tier
+differential tables (B5/B6).
+
 ## Verification status
 
 Reproduced on JVM; F1, F2, F3, F4, F6, F13 also reproduced on Babashka;

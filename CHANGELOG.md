@@ -128,6 +128,71 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Fixed
 
+*The 14 findings of the 2026-09-17 review — see
+`doc/remediation-plan-2026-09-17.md` for the batch-by-batch record.*
+
+- **The formatter no longer deletes disabled source.** `^#_dead :m x`
+  formatted to `^:m x`, and `^:m #_one ^:n #_two x` to `^:m ^:n #_two x`.
+  The AST preserved the discards; the metadata renderer emitted only the
+  marker nodes' comments. Confirmed through `bb meme format` rewriting a file
+  on disk. m2clj's quote collapse lost closing comments the same way —
+  `quote(x ;keep\n)` became `'x` — and now declines to collapse when
+  anything would be lost.
+
+- **Record literals survive evaluation.** `run-string
+  "record?(#user.R{:a 1})"` returned `false`: four walkers matched records
+  through `map?` and rebuilt them as plain maps, losing the runtime type and
+  every protocol implementation.
+
+- **Duplicate `nil` and `false` keys are rejected**, as Clojure rejects them.
+  `{nil 1 nil 2}` read as `{nil 2}`, `#{false false}` as `#{false}`. The
+  duplicate detector returned the duplicate VALUE and all nine call sites
+  tested it with `when-let`, so a falsy duplicate read as no duplicate.
+
+- **Data readers receive decoded values, not notation wrappers.**
+  `#inst "\u0032026-01-01"` — valid Clojure — threw `CljRaw cannot be cast to
+  CharSequence`. Every token type the resolver wraps was affected: escaped
+  strings, e-notation, hex, octal, radix, escaped chars, at any nesting depth,
+  including a record literal's field values.
+
+- **A qualified symbol is never an anonymous-function parameter.**
+  `#(identity user/%)` read as a one-argument function where Clojure reads a
+  zero-argument one, and `#(user/%foo)` was rejected although Clojure accepts
+  it. Three namespace-blind sites, all fixed together.
+
+- **The whole numeric token is validated, on both platforms.** ClojureScript
+  read `1x` as 1, `1.5.5` as 1.5, `0b101` as 0 and `123abc` as 123 —
+  `js/parseInt` and `js/parseFloat` consume a valid prefix and return. A
+  shared gate now applies Clojure's own LispReader patterns. `0x` reports
+  `Invalid number: 0x`, matching `read-string`, where it previously said
+  `Empty hex literal`.
+
+- **A syntax quote names the var it resolved.** After
+  `:refer [join] :rename {join combine}`, a macro body `` `combine `` expanded
+  to the nonexistent `clojure.string/combine` and failed with "No such var".
+
+- **The REPL reads one unit, evaluates it, then reads the next.**
+  `ns(probe) ::x` printed `:user/x` while moving the prompt to `probe`; a
+  require followed by `::alias/x` on the same line failed before the require
+  could run. The REPL now drives the file runner's own
+  `split-units`/`prepare-unit` pair. **Behaviour change:** units above an
+  error have already run, matching `clojure.main/repl`. A supplied
+  `:resolve-symbol` is now actually installed — passing it used to disable the
+  default and install nothing.
+
+- **The guest `load` branch is a faithful `clojure.core/load`.** A relative
+  `load("part")` inside a required `.m1clj` file could not find its sibling;
+  a required file inherited the caller's `*file*` (and its `defn`s inherited
+  the caller's path in their `:file` meta); and two mutually-requiring
+  `.m1clj` namespaces recursed to `StackOverflowError` instead of reporting
+  `Cyclic load dependency`. Cross-language `.clj` ↔ `.m1clj` cycles are caught
+  too.
+
+- **`:head-line-slots` no longer reorders arguments.** A custom
+  `{:head-line-slots #{:params}}` turned `defn(f [x] x)` into `defn([x] f x)`,
+  which re-reads as a different form. No shipped style triggered it; the
+  documented extension axis did. Fixed in all three guest printers.
+
 - **A file's own `ns`, `require` and `alias` reach the forms below them**
   (F8). `clj-run-fn` composed all four stages over the whole source before
   anything was evaluated, so by the time the first form ran the last had
