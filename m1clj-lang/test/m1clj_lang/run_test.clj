@@ -659,3 +659,58 @@
       (is (= [:got 255] (run/run-string "identity(#scar/probe 0xFF)")))
       (is (= [:got [1000.0 \newline]]
              (run/run-string "identity(#scar/probe [1e3 \\newline])"))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F7): a syntax quote names the var it
+;; resolved, not the local spelling that found it.
+;;
+;; `:refer [join] :rename {join combine}` makes `combine` resolve to the var
+;; `clojure.string/join`. The resolver took the NAMESPACE from that var and the
+;; NAME from the symbol, emitting `clojure.string/combine` — a var that does
+;; not exist — so a guest macro failed with "No such var" where the equivalent
+;; native macro returns "a-b".
+;;
+;; Asserted against the native control's own expansion, not against a
+;; hand-written expectation: `load-string` runs the same program through
+;; clojure.core, which is the oracle this project measures against.
+;; ---------------------------------------------------------------------------
+
+(def ^:private rename-native-src
+  (str "(ns scar.f7.native"
+       "  (:require [clojure.string :refer [join] :rename {join combine}]))"
+       "(defmacro m [xs] `(combine \"-\" ~xs))"
+       "[(macroexpand-1 (quote (m [\"a\" \"b\"]))) (m [\"a\" \"b\"])]"))
+
+(def ^:private rename-guest-src
+  (str "ns(scar.f7.guest :require([clojure.string :refer [join] :rename {join combine}]))\n"
+       "defmacro(m [xs] `combine(\"-\" ~xs))\n"
+       "[macroexpand-1('m([\"a\" \"b\"])) m([\"a\" \"b\"])]"))
+
+(deftest syntax-quote-names-the-var-it-resolved
+  (let [[native-expansion native-value] (load-string rename-native-src)
+        [guest-expansion guest-value] (run/run-string rename-guest-src)]
+    (testing "the expansion matches Clojure's, symbol for symbol"
+      (is (= native-expansion guest-expansion))
+      (is (= 'clojure.string/join (first guest-expansion))
+          "the RESOLVED var's name, not the local rename"))
+    (testing "and the macro therefore runs"
+      (is (= "a-b" native-value))
+      (is (= native-value guest-value)))))
+
+(deftest syntax-quote-resolution-unaffected-for-the-ordinary-cases
+  (testing "a plain :refer still resolves to the var's own name"
+    (is (= "a-b" (run/run-string
+                   (str "ns(scar.f7.plain :require([clojure.string :refer [join]]))\n"
+                        "defmacro(m [xs] `join(\"-\" ~xs))\n"
+                        "m([\"a\" \"b\"])")))))
+  (testing "an alias-qualified symbol still resolves through the alias"
+    (is (= "a-b" (run/run-string
+                   (str "ns(scar.f7.alias :require([clojure.string :as s]))\n"
+                        "defmacro(m [xs] `s/join(\"-\" ~xs))\n"
+                        "m([\"a\" \"b\"])")))))
+  (testing "a var defined in the guest's own namespace still resolves to it"
+    (is (= 1 (run/run-string
+               (str "ns(scar.f7.own)\n"
+                    "defn(mine [x] x)\n"
+                    "defmacro(m [] `mine(1))\n"
+                    "m()"))))))

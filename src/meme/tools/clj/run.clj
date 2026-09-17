@@ -84,8 +84,17 @@
       :else
       (if-let [resolved (ns-resolve *ns* sym)]
         (cond
+          ;; Name the var that was RESOLVED, not the local spelling that found
+          ;; it. `:refer [join] :rename {join combine}` makes `combine` resolve
+          ;; to `clojure.string/join`; taking the namespace from the var and the
+          ;; name from the symbol produced `clojure.string/combine`, which does
+          ;; not exist, and a macro using it failed with "No such var".
+          ;; `meta` rather than `.-ns` interop: Var meta carries both :ns and
+          ;; :name, is portable, and keeps this file clean of the host-field
+          ;; access that host_interop_guard_test polices for Babashka.
           (var? resolved)
-          (symbol (name (ns-name (.-ns ^clojure.lang.Var resolved))) (name sym))
+          (let [m (meta resolved)]
+            (symbol (name (ns-name (:ns m))) (name (:name m))))
           (class? resolved)
           (symbol (.getName ^Class resolved))
           :else sym)
