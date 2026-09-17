@@ -670,8 +670,17 @@
            ;; Slot-aware rendering
            (let [style        (ctx-style ctx)
                  head-set     (:head-line-slots style #{})
-                 {head-slots  true
-                  body-slots  false} (group-by #(contains? head-set (first %)) slots)
+                 ;; An ORDER-PRESERVING split, not `group-by`: the head set
+                 ;; selects which slots may share the head's line, never which
+                 ;; arguments come first. `group-by` emitted every selected slot
+                 ;; before every remaining one, so a custom
+                 ;; `:head-line-slots #{:params}` turned `defn(f [x] x)` into
+                 ;; `defn([x] f x)`, which re-reads as a different form. Taking
+                 ;; the leading contiguous run is behaviour-preserving for every
+                 ;; shipped style — all sixteen registered forms have their
+                 ;; head-set slots as a contiguous prefix under canon/style.
+                 head-slots   (vec (take-while #(contains? head-set (first %)) slots))
+                 body-slots   (vec (drop-while #(contains? head-set (first %)) slots))
                  head-docs    (mapv #(slot->doc % ctx) head-slots)
                  body-docs    (mapv #(slot->doc % ctx) body-slots)]
              (cond

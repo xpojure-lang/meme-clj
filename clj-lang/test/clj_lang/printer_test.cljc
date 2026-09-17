@@ -266,3 +266,27 @@
        ;; CljAutoKeyword, CljRaw and friends are records too; rendering one as
        ;; `#meme.tools.clj.forms.CljRaw{…}` would be nonsense.
        (is (= "::foo" (fmt/format-forms [(forms/deferred-auto-keyword "::foo")]))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F4): the head-line split must preserve slot
+;; order. See m1clj-lang.printer-test for the full note — the defect was
+;; `group-by` in the slot partition, which emitted every head-set slot before
+;; every remaining one, so a custom `:head-line-slots #{:params}` rewrote
+;; `(defn f [x] x)` as `(defn [x] f x)`. Sovereign copy per guest.
+;; ---------------------------------------------------------------------------
+
+(def ^:private reordering-style {:style {:head-line-slots #{:params}}})
+
+(deftest head-line-slots-does-not-reorder-arguments
+  (testing "the review's case"
+    (is (= "(defn f [x] x)" (clj/format-clj "(defn f [x] x)" reordering-style))))
+  (testing "re-reading gives back the same forms — the property that matters"
+    (doseq [src ["(defn f [x] x)"
+                 "(defn f [x y] (+ x y))"
+                 "(fn [x] x)"
+                 "(defmacro m [x] x)"
+                 "(let [a 1] a)"
+                 "(loop [i 0] i)"]]
+      (is (= (clj-parser/clj->forms src)
+             (clj-parser/clj->forms (clj/format-clj src reordering-style)))
+          src))))

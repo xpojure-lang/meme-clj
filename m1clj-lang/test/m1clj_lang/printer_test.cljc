@@ -271,3 +271,50 @@
        (is (str/includes? (:notation (ex-data e)) "PrinterTestRec")))
      (testing "a record in argument position is fine"
        (is (str/includes? (fmt/format-forms [(list 'f (->PrinterTestRec 1 2))]) "PrinterTestRec")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F4): the head-line split must preserve slot
+;; order.
+;;
+;; `:head-line-slots` selects which slots may share the call head's line on a
+;; break. It must not decide which arguments come FIRST. The partition used
+;; `group-by`, which emits every selected slot before every remaining one, so
+;; `{:style {:head-line-slots #{:params}}}` turned `defn(f [x] x)` into
+;; `defn([x] f x)` — valid syntax that re-reads as `(defn [x] f x)`, a
+;; different and invalid definition.
+;;
+;; No shipped style triggers it: every registered form has its head-set slots
+;; as a contiguous prefix under canon/style, so `group-by` and `take-while`
+;; agreed. But `formatter.canon` and doc/api.md both advertise "a narrower
+;; :head-line-slots set" as supported, and that is exactly the shape that
+;; breaks. The assertion that matters is the round trip, not the string.
+;; ---------------------------------------------------------------------------
+
+(def ^:private reordering-style {:style {:head-line-slots #{:params}}})
+
+(deftest head-line-slots-does-not-reorder-arguments
+  (testing "the review's case"
+    (is (= "defn(f [x] x)" (api/format-m1clj "defn(f [x] x)" reordering-style))))
+  (testing "re-reading gives back the same forms — the property that matters"
+    (doseq [src ["defn(f [x] x)"
+                 "defn(f [x y] +(x y))"
+                 "fn([x] x)"
+                 "defmacro(m [x] x)"
+                 "let([a 1] a)"
+                 "loop([i 0] i)"]]
+      (is (= (api/m1clj->forms src)
+             (api/m1clj->forms (api/format-m1clj src reordering-style)))
+          src)))
+  (testing "a narrower set is still a live axis, not silently ignored"
+    ;; How much rides on the head line when the form breaks, and each variant
+    ;; still re-reads to the same form.
+    (let [src "defn(f [a b] body-one body-two body-three body-four)"
+          at  (fn [head-set] (api/format-m1clj src {:width 30
+                                                    :style {:head-line-slots head-set}}))
+          none (at #{})
+          name-only (at #{:name})
+          name+params (at #{:name :params})]
+      (is (not= none name-only))
+      (is (not= name-only name+params))
+      (doseq [out [none name-only name+params]]
+        (is (= (api/m1clj->forms src) (api/m1clj->forms out)) out)))))
