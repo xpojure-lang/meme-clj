@@ -1,0 +1,2 @@
+ns(test-meme-ns.cyc-a :require([test-meme-ns.cyc-b]))
+def(a 1)

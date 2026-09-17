@@ -1,0 +1,2 @@
+ns(test-meme-ns.rel-part)
+def(loaded-relatively :yes)

@@ -64,17 +64,64 @@
 
 (defn- find-lang-resource
   "Search the classpath for a file matching any registered lang extension.
-   Returns [resource run-fn] or nil. Uses the eagerly-resolved extensions-fn
-   (set at install! time) to avoid calling requiring-resolve during load
-   interception, which would cause infinite recursion through
-   load → lang-load → find-lang-resource."
+   Returns [resource run-fn classpath-relative-name] or nil. Uses the
+   eagerly-resolved extensions-fn (set at install! time) to avoid calling
+   requiring-resolve during load interception, which would cause infinite
+   recursion through load → lang-load → find-lang-resource.
+
+   The third element is what `*file*` must be bound to on the require path:
+   native `require` reports the classpath-relative name (`probe/part.clj`),
+   not the resource URL."
   [path]
   (when-let [ext-fn @extensions-fn]
     (let [base (if (str/starts-with? path "/") (subs path 1) path)]
       (some (fn [[ext run-fn]]
-              (let [resource (io/resource (str base ext))]
-                (when resource [resource run-fn])))
+              (let [rel (str base ext)
+                    resource (io/resource rel)]
+                (when resource [resource run-fn rel])))
             (ext-fn)))))
+
+;; ---------------------------------------------------------------------------
+;; clojure.core/load's own internals
+;; ---------------------------------------------------------------------------
+;; `lang-load` REPLACES `clojure.core/load`, so it owes what load does: resolve
+;; a relative path against the current namespace's root directory, refuse a
+;; cyclic dependency, and push the path onto the pending stack. The three
+;; pieces it needs are private vars in clojure.core, and none of them resolves
+;; under Babashka — where `lang-load` is never installed, because SCI bypasses
+;; `clojure.core/load` entirely. So they are resolved dynamically at install!
+;; time and stashed, and nothing in a body Babashka analyzes names them.
+;;
+;; Binding the REAL `*pending-paths*` rather than a loader-local set is what
+;; buys cross-language cycle detection: a `.clj` ↔ `.m1clj` cycle is caught
+;; because native loading reads the same var.
+
+(defonce ^:private load-internals (atom nil))
+
+(defn- capture-load-internals!
+  []
+  (reset! load-internals
+          (when-let [pp (resolve 'clojure.core/*pending-paths*)]
+            {:pending-paths pp
+             :root-directory (some-> (resolve 'clojure.core/root-directory) deref)
+             :check-cyclic (some-> (resolve 'clojure.core/check-cyclic-dependency)
+                                   deref)})))
+
+(defn- resolve-load-path
+  "Make `path` absolute the way `clojure.core/load` does — against the root
+   directory of the CURRENT namespace — before any extension is probed.
+
+   Without this, `probe/rel.m1clj` calling `load(\"part\")` probed the
+   classpath root for `part.m1clj`, missed, and fell through to native loading,
+   which then looked for `probe/part.clj` and failed. An absolute
+   `load(\"/probe/part\")` worked, which isolates relative resolution as the
+   whole of the defect."
+  [path]
+  (if (str/starts-with? path "/")
+    path
+    (if-let [root-directory (:root-directory @load-internals)]
+      (str (root-directory (ns-name *ns*)) "/" path)
+      path)))
 
 ;; ---------------------------------------------------------------------------
 ;; Load interception
@@ -104,14 +151,45 @@
   (try (body-fn)
        (finally (swap! load-counter dec))))
 
+(defn- load-guest-resource!
+  "Load one guest resource with the same ceremony `clojure.core/load` performs
+   around `RT/load`: refuse a cycle, push the path, establish the loaded
+   source's own identity.
+
+   `*ns*` is saved and restored, matching Compiler.load(). `*file*` is BOUND,
+   not merely saved: without it a required `.m1clj` file saw the DRIVER's
+   `*file*`, and a `defn` there got the driver's path in its var's `:file`
+   meta, which breaks file-relative lookup and source navigation."
+  [resolved-path rel-path resource run-fn]
+  (let [{:keys [pending-paths check-cyclic]} @load-internals
+        run (fn [] (binding [*ns* *ns*
+                             *file* rel-path]
+                     (run-fn (slurp resource) {})))]
+    (when check-cyclic (check-cyclic resolved-path))
+    ;; load's own re-entrancy guard: the path at the top of the pending stack
+    ;; is the one currently loading, and must not be started again.
+    (when-not (and pending-paths (= resolved-path (first @pending-paths)))
+      (if pending-paths
+        (with-bindings* {pending-paths (conj @pending-paths resolved-path)} run)
+        (run)))))
+
 (defn- lang-load
   "Replacement for clojure.core/load that checks registered lang extensions.
-   Wraps run-fn in a binding to save/restore *ns*, matching the behavior of
-   Clojure's Compiler.load() which pushes thread bindings for *ns*.
+
+   A replacement owes what it replaces. `clojure.core/load`'s body is four
+   steps — resolve the path against `*ns*`'s root directory, check for a cycle,
+   push `*pending-paths*`, then load (which establishes `*file*`) — and this
+   implemented only the last. Two mutually-requiring `.m1clj` namespaces
+   recursed to StackOverflowError where the `.clj` equivalents report
+   `Cyclic load dependency`.
 
    Batches consecutive non-lang paths into a single original-load call to
    preserve Clojure's batched *loaded-libs* semantics — calling original-load
-   per-path defeats its duplicate-load tracking across the batch."
+   per-path defeats its duplicate-load tracking across the batch. Those paths
+   go to `original-load` UNRESOLVED and with no pre-bound `*pending-paths*`:
+   load resolves them itself, and a pre-pushed path would trip its own
+   `(when-not (= path (first *pending-paths*)))` guard and silently skip the
+   real load."
   [& paths]
   (with-load-tracking
     (fn []
@@ -121,12 +199,12 @@
                pending  []]
           (if (empty? remaining)
             (flush! pending)
-            (let [path (first remaining)]
-              (if-let [[resource run-fn] (find-lang-resource path)]
+            (let [path (first remaining)
+                  resolved (resolve-load-path path)]
+              (if-let [[resource run-fn rel] (find-lang-resource resolved)]
                 (do (flush! pending)
                     (warn-deprecated-extension! (str resource))
-                    (binding [*ns* *ns*]
-                      (run-fn (slurp resource) {}))
+                    (load-guest-resource! resolved rel resource run-fn)
                     (recur (rest remaining) []))
                 (recur (rest remaining) (conj pending path))))))))))
 
@@ -134,7 +212,11 @@
   "Replacement for clojure.core/load-file that handles .m1clj files.
    Delegates to the lang's :run function for registered extensions,
    falls back to original load-file for everything else.
-   Wraps run-fn in a binding to save/restore *ns*, matching Compiler/loadFile."
+   Wraps run-fn in a binding to save/restore *ns*, matching Compiler/loadFile.
+
+   `*file*` is bound to the path AS GIVEN, which is what native `load-file`
+   does — unlike the require path, which reports the classpath-relative name.
+   This half runs on Babashka too."
   [path]
   (with-load-tracking
     (fn []
@@ -144,7 +226,8 @@
                            (ext-fn)))]
         (if run-fn
           (do (warn-deprecated-extension! path)
-              (binding [*ns* *ns*]
+              (binding [*ns* *ns*
+                        *file* path]
                 (run-fn (slurp path) {})))
           (@original-load-file path))))))
 
@@ -172,6 +255,7 @@
   (locking install-lock
     (when (compare-and-set! installed? false true)
       (reset! extensions-fn registry/registered-extensions)
+      (capture-load-internals!)
       (reset! original-load-file @#'clojure.core/load-file)
       (alter-var-root #'clojure.core/load-file (constantly lang-load-file))
       (when-not (babashka?)

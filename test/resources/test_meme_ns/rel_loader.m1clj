@@ -1,0 +1,2 @@
+ns(test-meme-ns.rel-loader)
+load("rel_part")

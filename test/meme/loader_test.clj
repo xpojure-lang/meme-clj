@@ -23,7 +23,11 @@
            (finally
              ;; Restore ns, remove test namespaces, uninstall loader
              (in-ns (ns-name orig-ns))
-             (doseq [ns-sym '[test-meme-ns.greeter test-meme-ns.shadow test-meme-ns.broken test-meme-ns.caller]]
+             (doseq [ns-sym '[test-meme-ns.greeter test-meme-ns.shadow test-meme-ns.broken test-meme-ns.caller
+                              test-meme-ns.rel-loader test-meme-ns.rel-part test-meme-ns.abs-loader
+                              test-meme-ns.file-identity test-meme-ns.cyc-a test-meme-ns.cyc-b
+                              test-native-ns.rel-loader test-native-ns.rel-part
+                              test-native-ns.file-identity test-native-ns.cyc-a test-native-ns.cyc-b]]
                (when (find-ns ns-sym)
                  (remove-ns ns-sym))
                ;; Also clear *loaded-libs* — remove-ns alone leaves the
@@ -458,3 +462,70 @@
           (try (track (fn [] :unreached))
                (catch Exception _ nil)))
         (is (= before @counter-atom))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F10/F11/F12): the guest branch of
+;; `clojure.core/load` must be a faithful `load`.
+;;
+;; `load`'s body is four steps — resolve the path against `*ns*`'s root
+;; directory, refuse a cycle, push `*pending-paths*`, then load (which
+;; establishes `*file*`). The replacement implemented only the last, so a
+;; relative `load` could not find its sibling, a required file inherited the
+;; caller's file identity, and a cycle recursed to StackOverflowError.
+;;
+;; Every case is asserted against the equivalent NATIVE namespace, so the
+;; oracle is `clojure.core/load` itself rather than a hand-written shape.
+;; ---------------------------------------------------------------------------
+
+(deftest guest-load-resolves-relative-paths
+  (testing "the native control resolves a relative load against its own package"
+    (require 'test-native-ns.rel-loader :reload)
+    (is (= :yes @(ns-resolve 'test-native-ns.rel-part 'loaded-relatively))))
+  (testing "so does the guest — this is what failed, looking for rel_part at the root"
+    (require 'test-meme-ns.rel-loader :reload)
+    (is (= :yes @(ns-resolve 'test-meme-ns.rel-part 'loaded-relatively))))
+  (testing "an absolute guest load still works — it always did, which isolates
+            relative resolution as the whole of the defect"
+    (require 'test-meme-ns.abs-loader :reload)
+    (is (= :yes @(ns-resolve 'test-meme-ns.rel-part 'loaded-relatively)))))
+
+(deftest loaded-guest-files-have-their-own-file-identity
+  (testing "require: native reports the CLASSPATH-RELATIVE name"
+    (require 'test-native-ns.file-identity :reload)
+    (is (= "test_native_ns/file_identity.clj"
+           @(ns-resolve 'test-native-ns.file-identity 'recorded-file)))
+    (is (= "test_native_ns/file_identity.clj"
+           (:file (meta (ns-resolve 'test-native-ns.file-identity 'a-fn))))))
+  (testing "require: the guest reports its own name, in the same shape"
+    (require 'test-meme-ns.file-identity :reload)
+    (is (= "test_meme_ns/file_identity.m1clj"
+           @(ns-resolve 'test-meme-ns.file-identity 'recorded-file))
+        "not the driver's *file*")
+    (is (= "test_meme_ns/file_identity.m1clj"
+           (:file (meta (ns-resolve 'test-meme-ns.file-identity 'a-fn))))
+        "and a defn's var carries it too"))
+  (testing "load-file: the path AS GIVEN, which is what native load-file does"
+    (let [path (.getPath (clojure.java.io/resource "test_meme_ns/file_identity.m1clj"))]
+      (load-file path)
+      (is (= path @(ns-resolve 'test-meme-ns.file-identity 'recorded-file)))
+      (is (= path (:file (meta (ns-resolve 'test-meme-ns.file-identity 'a-fn))))))))
+
+(defn- root-cause-message
+  "Run `f`, returning the message of the deepest cause it throws, or nil.
+   `require` wraps a load failure in a CompilerException on both the native
+   and the guest side, so the comparison has to be made at the same depth."
+  [f]
+  (try (f) nil
+       (catch Throwable e
+         (loop [t e]
+           (if-let [c (.getCause t)] (recur c) (.getMessage t))))))
+
+(deftest guest-cyclic-dependencies-are-reported-not-recursed
+  (testing "the native control reports a cyclic load dependency"
+    (is (re-find #"Cyclic load dependency"
+                 (str (root-cause-message #(require 'test-native-ns.cyc-a :reload))))))
+  (testing "the guest reports it the same way — it used to StackOverflowError"
+    (let [msg (str (root-cause-message #(require 'test-meme-ns.cyc-a :reload)))]
+      (is (re-find #"Cyclic load dependency" msg))
+      (is (re-find #"test_meme_ns/cyc_a" msg)
+          "and it names the cycle, the way native's message does"))))

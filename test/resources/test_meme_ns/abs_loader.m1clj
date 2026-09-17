@@ -1,0 +1,2 @@
+ns(test-meme-ns.abs-loader)
+load("/test_meme_ns/rel_part")
