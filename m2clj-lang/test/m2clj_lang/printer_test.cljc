@@ -12,6 +12,7 @@
             #?@(:clj [[meme.tools.clj.forms :as forms]])
             [clojure.string :as str]
             [meme.tools.parser :as parser]
+            [m2clj-lang.api :as api]
             [meme.tools.clj.ast.build :as ast-build]
             [meme.tools.clj.ast.lower :as ast-lower]
             [meme.tools.clj.ast.nodes :as nodes]
@@ -456,3 +457,43 @@
        (is (str/includes? (:notation (ex-data e)) "PrinterTestRec")))
      (testing "a record in argument position is fine"
        (is (str/includes? (flat/format-forms [(list 'f (->PrinterTestRec 1 2))]) "PrinterTestRec")))))
+
+;; ---------------------------------------------------------------------------
+;; 2026-09-17 F2: canonicalising an explicit `quote(…)` call to its collapsed
+;; notation deleted the outer node's close comments — `'x` and `(f x)` have no
+;; outer delimiter left to carry them. The list branch was worse than a
+;; deletion: it threaded the OUTER node's comments onto the ARGUMENT list's
+;; `)`, substituting one comment for the other.
+;;
+;; Same seam as the raw-children count that already keeps `quote(#_a x)` from
+;; collapsing: a notation may be collapsed only when nothing is lost.
+;; ---------------------------------------------------------------------------
+
+(deftest quote-collapse-keeps-close-comments
+  (let [fmt #(api/format-m2clj % {})]
+    (testing "a scalar argument — the outer comment was dropped"
+      (let [out (fmt "quote(x ;keep\n)")]
+        (is (str/includes? out ";keep"))
+        (is (not= "'x" out))))
+
+    (testing "a list argument — the inner comment was replaced by the outer"
+      (let [out (fmt "quote(f(x ;inner\n) ;outer\n)")]
+        (is (str/includes? out ";inner"))
+        (is (str/includes? out ";outer"))))
+
+    (testing "only the inner has a comment — collapse, and carry it"
+      (let [out (fmt "quote(f(x ;inner\n))")]
+        (is (str/includes? out ";inner"))
+        (is (str/starts-with? out "("))))
+
+    (testing "no comments — collapse exactly as before"
+      (is (= "'x"      (fmt "quote(x)")))
+      (is (= "(f x)"   (fmt "quote(f(x))")))
+      (is (= "'[1 2]"  (fmt "quote([1 2])")))
+      (is (= "'()"     (fmt "quote(())"))))
+
+    (testing "every case still re-reads to the same forms"
+      (doseq [src ["quote(x ;keep\n)" "quote(f(x ;inner\n) ;outer\n)"
+                   "quote(f(x ;inner\n))" "quote(x)" "quote(f(x))"]]
+        (is (= (api/m2clj->forms src) (api/m2clj->forms (fmt src)))
+            (str "forms changed: " src))))))

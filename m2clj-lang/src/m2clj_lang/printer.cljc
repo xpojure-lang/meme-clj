@@ -207,7 +207,7 @@
 
 ;; Internal recursive entry point: (to-doc-inner form ctx).
 ;; Public entry point: (to-doc form mode style) builds ctx and delegates.
-(declare to-doc-inner to-doc-form call-doc record-tag user-record?)
+(declare to-doc-inner to-doc-form call-doc record-tag user-record? leading-discards)
 
 (defn- last-line-width
   "Width of the last line of a Doc's ##Inf (flat) layout. Used for columnar key
@@ -265,27 +265,35 @@
 (defn- emit-meta-prefix-doc
   "Compute metadata prefix as a Doc node: ^:key, ^Type, or ^{map}.
    L12: returns Doc (not string) so metadata maps participate in width-aware layout."
-  [m ctx]
-  (cond
-    (and (= 1 (count m))
-         (keyword? (key (first m)))
-         (true? (val (first m))))
-    (let [kw (key (first m))]
-      (render/text (str "^" (pr-str kw))))
-    (and (= 1 (count m))
-         (contains? m :tag)
-         (symbol? (:tag m)))
-    (render/text (str "^" (:tag m)))
-    ;; ^"java.lang.String" / ^"[B" — single string tag: keep the string
-    ;; spelling instead of rewriting to ^{:tag "..."}. On the AST path an
-    ;; explicit ^{:tag "X"} stays distinct (it lowers to a CljMap record, not
-    ;; a plain {:tag "X"} map, so it renders via :else as ^{...}).
-    (and (= 1 (count m))
-         (contains? m :tag)
-         (string? (:tag m)))
-    (render/text (str "^" (pr-str (:tag m))))
-    :else
-    (render/doc-cat doc-caret (to-doc-form m ctx))))
+  ([m ctx] (emit-meta-prefix-doc m ctx nil))
+  ([m ctx after-caret]
+   ;; `after-caret` is emitted between the `^` and the marker, which is where
+   ;; a `#_` written inside the metadata prefix (`^#_dead :m x`) belongs. Every
+   ;; branch therefore builds the caret as its own Doc rather than baking it
+   ;; into the marker's text — emitting the discard before the `^` instead
+   ;; would move it to the enclosing context and cost the formatter its
+   ;; one-pass idempotence.
+   (let [caret (if after-caret (render/doc-cat doc-caret after-caret) doc-caret)]
+     (cond
+       (and (= 1 (count m))
+            (keyword? (key (first m)))
+            (true? (val (first m))))
+       (let [kw (key (first m))]
+         (render/doc-cat caret (render/text (pr-str kw))))
+       (and (= 1 (count m))
+            (contains? m :tag)
+            (symbol? (:tag m)))
+       (render/doc-cat caret (render/text (str (:tag m))))
+       ;; ^"java.lang.String" / ^"[B" — single string tag: keep the string
+       ;; spelling instead of rewriting to ^{:tag "..."}. On the AST path an
+       ;; explicit ^{:tag "X"} stays distinct (it lowers to a CljMap record, not
+       ;; a plain {:tag "X"} map, so it renders via :else as ^{...}).
+       (and (= 1 (count m))
+            (contains? m :tag)
+            (string? (:tag m)))
+       (render/doc-cat caret (render/text (pr-str (:tag m))))
+       :else
+       (render/doc-cat caret (to-doc-form m ctx))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Slot renderers — per-slot display logic, style-overridable
@@ -940,13 +948,25 @@
       (let [chain (:chain node)
             target (:target node)
             prefix-docs (mapv (fn [m]
-                                (let [marker-doc
+                                (let [;; A `#_` written inside a metadata prefix (`^#_dead :m x`) hangs
+                                      ;; on the marker as `:discard` trivia, the same way build hangs one
+                                      ;; on a prefix macro's operand. A chain marker renders here, not
+                                      ;; through `to-doc-inner`, so it never reached the emission that path
+                                      ;; already has — and the default formatter deleted it from disk.
+                                      ;; It goes back between the `^` and the marker, where it was written:
+                                      ;; emitting it before the `^` would move it into the enclosing context
+                                      ;; and cost the formatter its one-pass idempotence.
+                                      ds-doc
+                                      (when-let [ds (seq (leading-discards m))]
+                                        (reduce (fn [acc d] (render/doc-cat acc (to-doc-inner d ctx) doc-space))
+                                                nil ds))
+                                      marker-doc
                                       (if (instance? CljKeyword m)
                                         ;; Route keyword chain items through the leaf renderer
                                         ;; so `::`-auto-resolve notation survives (rebuilding a
                                         ;; plain {kw true} map dropped :auto-resolve?, turning
                                         ;; ^::foo into ^:foo — a semantic change).
-                                        (render/doc-cat doc-caret (to-doc-ast-node m ctx))
+                                        (render/doc-cat doc-caret ds-doc (to-doc-ast-node m ctx))
                                         (let [m-form (cond
                                                        (instance? CljSymbol m)
                                                        {:tag (if (:ns m)
@@ -958,13 +978,13 @@
                                                        ;; Render the map's pairs as a meta map directly.
                                                        m
                                                        :else m)]
-                                          (emit-meta-prefix-doc m-form ctx)))
+                                          (emit-meta-prefix-doc m-form ctx ds-doc)))
                                       ;; Emit any comment that sat before this marker (e.g. between
                                       ;; stacked markers `^:a ;;c\n ^:b x`); build folds it here.
                                       cs (ast-comments m)]
-                                  (if (seq cs)
-                                    (render/doc-cat (comment-doc cs) marker-doc)
-                                    marker-doc)))
+                              (if (seq cs)
+                                (render/doc-cat (comment-doc cs) marker-doc)
+                                marker-doc)))
                               (reverse chain))
             prefix-doc (reduce (fn [acc d] (render/doc-cat acc doc-space d))
                                (first prefix-docs)
@@ -998,6 +1018,14 @@
             ;; two-element quote call and falls through to the plain-call
             ;; branch below, which preserves the discard text.
             quote-call? (and (= :m2clj mode)
+                             ;; A close comment sat before the outer `)`, which
+                             ;; the collapsed notation has nowhere to put: `'x`
+                             ;; and `(f x)` have no outer delimiter left. Same
+                             ;; seam as the raw-children count below and as
+                             ;; `call-head-doc`'s refusals — collapse a notation
+                             ;; only when re-emitting it loses nothing. The
+                             ;; explicit `quote( … )` call is still valid m2clj.
+                             (nil? cc)
                              (= 2 (count children))
                              (let [h (first children)]
                                (and (instance? CljSymbol h)
@@ -1033,7 +1061,13 @@
               ;; Raw children: the bare paren supplies the quote, so
               ;; `(quote (#_a #_b))` renders `(#_a #_b)` and re-reads to
               ;; `(quote ())` — the text kept, the form unchanged.
-              (collection-doc "(" ")" (:children arg) ctx true cc)
+              ;;
+              ;; The `)` emitted here is the ARGUMENT list's, so it carries the
+              ;; argument's close comments. Threading the outer node's `cc`
+              ;; substituted the outer comment for the inner one and deleted
+              ;; the inner; the guard above means the outer has none to thread.
+              (collection-doc "(" ")" (:children arg) ctx true
+                              (close-comment-doc arg))
               (render/doc-cat doc-quote (to-doc-inner arg ctx))))
 
           ;; Treat as a call. The head is the first NON-discard child; every

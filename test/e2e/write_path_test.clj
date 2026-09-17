@@ -810,3 +810,52 @@
         (is (= 0 (:exit (bb-meme "transpile" src "--out" out))))
         (is (= "\n" (txt (io/file out "a.clj")))
             "the shebang is dropped, not re-emitted")))))
+
+;; ---------------------------------------------------------------------------
+;; 2026-09-17 review — F1 and F2. Both delete the user's source from disk, and
+;; both only reach disk through the real CLI: the library assertion in
+;; `meme.regression.emit-test` / `m2clj-lang.printer-test` says the Doc is
+;; right, not that `meme format` wrote it. These rows assert the FIXED
+;; behaviour — they were measured red at 54c475a before B1 landed.
+;; ---------------------------------------------------------------------------
+
+(deftest format-keeps-a-discard-written-inside-a-metadata-prefix
+  ;; 2026-09-17 F1 — FIXED by B1. At 54c475a each of these three files came
+  ;; back with the discard gone: `def( ^:m x 1)` / `(def ^:m x 1)`. The AST
+  ;; carried the `#_` all along as `:discard` trivia on the chain marker; the
+  ;; metadata renderer emitted comments from those markers and nothing else.
+  (doseq [[nm src] [["a.m1clj" "def(^#_dead :m x 1)\n"]
+                    ["a.clj"   "(def ^#_dead :m x 1)\n"]
+                    ["a.m2clj" "def(^#_dead :m x 1)\n"]]]
+    (testing nm
+      (with-dir [d]
+        (let [f (put! d nm src)]
+          (is (= 0 (:exit (bb-meme "format" f))))
+          (is (str/includes? (txt f) "#_dead") "the discard was deleted from disk")
+          (let [once (txt f)]
+            (is (= 0 (:exit (bb-meme "format" f))))
+            (is (= once (txt f)) "second pass is a no-op")))))))
+
+(deftest format-keeps-a-comment-the-m2clj-quote-collapse-would-drop
+  ;; 2026-09-17 F2 — FIXED by B1. At 54c475a `def(quote(y ;keep\n) 1)` came
+  ;; back as `def( 'y 1)`. The collapse now declines when the outer node
+  ;; carries close comments, and forwards the argument's own when it does not.
+  (testing "a scalar argument — the comment was dropped with the outer paren"
+    (with-dir [d]
+      (let [f (put! d "b.m2clj" "def(quote(y ;keep\n) 1)\n")]
+        (is (= 0 (:exit (bb-meme "format" f))))
+        (is (str/includes? (txt f) ";keep") "the comment was deleted from disk")
+        (let [once (txt f)]
+          (is (= 0 (:exit (bb-meme "format" f))))
+          (is (= once (txt f)) "second pass is a no-op")))))
+  (testing "a list argument — the inner comment was replaced by the outer"
+    (with-dir [d]
+      (let [f (put! d "b.m2clj" "def(quote(f(y ;inner\n) ;outer\n) 1)\n")]
+        (is (= 0 (:exit (bb-meme "format" f))))
+        (is (str/includes? (txt f) ";inner"))
+        (is (str/includes? (txt f) ";outer")))))
+  (testing "with nothing to lose, the collapse still happens"
+    (with-dir [d]
+      (let [f (put! d "b.m2clj" "def(quote(y) 1)\n")]
+        (is (= 0 (:exit (bb-meme "format" f))))
+        (is (str/includes? (txt f) "'y"))))))

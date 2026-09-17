@@ -4,6 +4,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [m1clj-lang.api :as lang]
+            [m2clj-lang.api :as m2]
+            [clj-lang.api :as clj-lang]
             [m1clj-lang.formatter.flat :as fmt-flat]
             [m1clj-lang.formatter.canon :as fmt-canon]
             [meme.tools.clj.values :as values]
@@ -1069,3 +1071,47 @@
     (let [data (head-refusal #(lang/clj->m1clj "(^String f x)\n\n(^long g y)"))]
       (is (= 2 (count (:sites data))))
       (is (= [1 3] (mapv :line (:sites data)))))))
+
+;; ---------------------------------------------------------------------------
+;; 2026-09-17 F1: the default formatter deleted `#_` discards written inside a
+;; metadata prefix. Build hangs them on the chain marker as `:discard` trivia,
+;; but a chain marker renders through `emit-meta-prefix-doc`, not through
+;; `to-doc-inner` — so the emission `to-doc-inner` already had never ran. The
+;; deletion reached disk through `meme format`, in all three guests.
+;; ---------------------------------------------------------------------------
+
+(deftest metadata-chain-keeps-its-discards
+  (testing "a discard inside the prefix survives, in position"
+    (is (= "^#_dead :m x" (lang/format-m1clj "^#_dead :m x" {})))
+    (is (= "^#_dead :m x" (m2/format-m2clj "^#_dead :m x" {})))
+    (is (= "(def ^#_dead :m x 1)" (clj-lang/format-clj "(def ^#_dead :m x 1)" {}))))
+
+  (testing "a stacked chain keeps every discard — the middle one was dropped"
+    (doseq [[guest fmt] [["m1clj" #(lang/format-m1clj % {})]
+                         ["m2clj" #(m2/format-m2clj % {})]
+                         ["clj"   #(clj-lang/format-clj % {})]]]
+      (let [out (fmt "^:m #_one ^:n #_two x")]
+        (is (str/includes? out "#_one") (str guest ": #_one deleted"))
+        (is (str/includes? out "#_two") (str guest ": #_two deleted")))))
+
+  (testing "nested positions — vector, call argument, call head"
+    (is (= "[^#_a :m x]"   (lang/format-m1clj "[^#_a :m x]" {})))
+    (is (= "f(^#_a :m x)"  (lang/format-m1clj "f(^#_a :m x)" {})))
+    (is (= "^#_a :m f(x)"  (lang/format-m1clj "^#_a :m f(x)" {}))))
+
+  (testing "formatting is idempotent and form-preserving"
+    ;; Emitting the discard BEFORE the `^` also keeps the text, but moves it
+    ;; into the enclosing context — where a top-level discard is split onto
+    ;; its own line, so a second `meme format` changed the file again.
+    (doseq [src ["^#_dead :m x" "^:m #_one ^:n #_two x" "[^#_a :m x]"
+                 "f(^#_a :m x)" "^#_a :m f(x)"]]
+      (let [once (lang/format-m1clj src {})]
+        (is (= once (lang/format-m1clj once {})) (str "not idempotent: " src))
+        (is (= (lang/m1clj->forms src) (lang/m1clj->forms once))
+            (str "forms changed: " src)))))
+
+  (testing "metadata with no discard is untouched"
+    (is (= "^:m x"     (lang/format-m1clj "^:m x" {})))
+    (is (= "^{:a 1} x" (lang/format-m1clj "^{:a 1} x" {})))
+    (is (= "^::auto x" (lang/format-m1clj "^::auto x" {})))
+    (is (= "^String x" (lang/format-m1clj "^String x" {})))))
