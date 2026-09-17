@@ -675,3 +675,49 @@
     (let [syms (quoted-syms (sq-of (anon-fn params (list 'identity (first params)))))]
       (is (every? qualified-symbol? syms)
           (str (pr-str params) " -> " (pr-str syms))))))
+
+;; ---------------------------------------------------------------------------
+;; 2026-09-17 F3: a defrecord satisfies `map?`, so every walker's generic map
+;; branch returned a plain map and the value lost its runtime type and every
+;; protocol implementation it carried. Four rebuild sites, not the two the
+;; review named: `walk-rc`, `expand-syntax-quotes`, `expand-sq`, and
+;; `walk-anon-fn-body*`. Repairing any one leaves the others.
+;;
+;; Native reference, measured:
+;;   (read-string "#user.R{:a `(x)}")                -> record, `` ` `` expanded
+;;   (read-string "#(identity #user.R{:a %})")       -> record, `%` substituted
+;;   (read-string {:read-cond :allow} "#user.R{:a #?(:clj 1)}") -> record
+;; ---------------------------------------------------------------------------
+
+(defrecord ExpanderWalkRec [a b])
+
+(deftest every-walker-keeps-a-record-a-record
+  (let [r (->ExpanderWalkRec 1 2)]
+    (testing "expand-syntax-quotes — the review's second cited site"
+      (is (record? (expander/expand-syntax-quotes r {})))
+      (is (= r (expander/expand-syntax-quotes r {}))))
+    (testing "walk-anon-fn-body — a site the review did not name"
+      (is (record? (forms/walk-anon-fn-body identity r))))
+    (testing "nested inside the collections each walker rebuilds"
+      (is (record? (first (expander/expand-syntax-quotes [r] {}))))
+      (is (record? (:k (expander/expand-syntax-quotes {:k r} {}))))
+      (is (record? (first (expander/expand-syntax-quotes (list r) {})))))
+    (testing "a plain map is still a plain map"
+      (is (not (record? (expander/expand-syntax-quotes {:a 1} {}))))
+      (is (= {:a 1} (expander/expand-syntax-quotes {:a 1} {}))))
+    (testing "the toolkit's own sentinel records are NOT user records"
+      ;; They are defrecords too, and their branches sit above the new one.
+      (is (= 255 (expander/expand-syntax-quotes (forms/->CljRaw 255 "0xFF") {}))))))
+
+(deftest rebuild-record-refuses-to-rewrite-a-basis-key
+  ;; `dissoc` of a basis key degrades a record to a plain map — which is the
+  ;; silent type loss this helper exists to prevent — so a key rewrite is an
+  ;; error rather than a quiet downgrade.
+  (let [r (->ExpanderWalkRec 1 2)]
+    (is (record? (forms/rebuild-record r identity inc nil))
+        "walking values only is fine")
+    (is (= 2 (:a (forms/rebuild-record r identity inc nil))))
+    (let [e (try (forms/rebuild-record r (constantly :zzz) identity nil) nil
+                 (catch #?(:clj Exception :cljs :default) ex ex))]
+      (is (some? e) "rewriting a basis key must not silently produce a map")
+      (is (str/includes? (ex-message e) "basis key")))))

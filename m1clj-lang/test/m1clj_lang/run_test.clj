@@ -587,3 +587,44 @@
       (let [[_ params] (run/run-string src)]
         (is (every? #(qualified-symbol? %) params)
             (str src " -> " (pr-str params)))))))
+
+;; ---------------------------------------------------------------------------
+;; 2026-09-17 F3: `m1clj->forms` read `#user.Rec{:a 1}` as a record, but
+;; `run-string` returned the plain map `{:a 1}` — the walkers on the eval path
+;; matched the record through `map?` and rebuilt it as an ordinary map. The
+;; value lost its type and every protocol implementation it carried.
+;; ---------------------------------------------------------------------------
+
+(defrecord RunTestRec [a b])
+
+(deftest a-record-literal-survives-evaluation
+  (testing "the review's probe"
+    (is (true? (run/run-string "record?(#m1clj-lang.run-test.RunTestRec{:a 1 :b 2})")))
+    (is (= (->RunTestRec 1 2)
+           (run/run-string "identity(#m1clj-lang.run-test.RunTestRec{:a 1 :b 2})"))))
+
+  (testing "reading alone always worked — it is the eval path that lost it"
+    (is (record? (first (lang/m1clj->forms
+                         "#m1clj-lang.run-test.RunTestRec{:a 1 :b 2}")))))
+
+  (testing "nested in the collections the walkers rebuild"
+    (is (true? (run/run-string
+                "record?(first([#m1clj-lang.run-test.RunTestRec{:a 1 :b 2}]))")))
+    (is (true? (run/run-string
+                "record?(:k({:k #m1clj-lang.run-test.RunTestRec{:a 1 :b 2}}))"))))
+
+  (testing "inside a syntax quote — expand-sq, a site the review did not name"
+    (is (true? (run/run-string
+                "record?(eval(`#m1clj-lang.run-test.RunTestRec{:a 1 :b 2}))")))
+    (testing "and an unquote in there still expands, as it always did"
+      (is (= (->RunTestRec 42 0)
+             (run/run-string
+              "let([x 42] eval(`#m1clj-lang.run-test.RunTestRec{:a ~x :b 0}))")))))
+
+  (testing "a reader conditional inside the literal still materialises"
+    (is (= (->RunTestRec 1 3)
+           (run/run-string
+            "#m1clj-lang.run-test.RunTestRec{:a #?(:clj 1 :cljs 2) :b 3}"))))
+
+  (testing "a plain map is untouched"
+    (is (= {:a 1 :b 2} (run/run-string "identity({:a 1 :b 2})")))))

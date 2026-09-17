@@ -5,7 +5,8 @@
    CljUnquoteSplicing, CljRaw, CljAutoKeyword, CljReaderConditional)
    that the reader produces for forms that don't round-trip through plain
    Clojure data, plus anonymous-function helpers."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [meme.tools.clj.errors :as errors]))
 
 ;; ---------------------------------------------------------------------------
 ;; Deferred auto-resolve keyword encoding
@@ -225,6 +226,58 @@
   [m]
   (apply dissoc m internal-meta-keys))
 
+
+;; ---------------------------------------------------------------------------
+;; Records under a walker
+;;
+;; A defrecord satisfies `map?`, so a walker's generic map branch (`into {}`,
+;; `apply array-map`) silently returns a plain map — the value loses its
+;; runtime type and every protocol implementation it carried. Measured
+;; against Clojure's own reader, which preserves the type through all three
+;; constructs our walkers handle:
+;;
+;;   (read-string "#user.R{:a `(x)}")             -> #user.R{:a (seq (concat ...))}
+;;   (read-string "#(identity #user.R{:a %})")    -> (fn* [p1__1#] (identity #user.R{:a p1__1#}))
+;;   (read-string {:read-cond :allow}
+;;                "#user.R{:a #?(:clj 1 :cljs 2)}") -> #user.R{:a 1}
+;;
+;; So a walker over user forms recurses into a record's VALUES and keeps the
+;; record. Inside a syntax quote a record is instead an opaque literal —
+;; natively `` `#user.R{:a ~x} `` leaves the `~x` unexpanded — which is the
+;; `expand-sq` case, handled there, not here.
+;; ---------------------------------------------------------------------------
+
+(defn rebuild-record
+  "Rebuild defrecord `rec`, applying `walk-k` to each key and `walk-v` to each
+   value, preserving the record type.
+
+   Every walker needs this branch placed BELOW its sentinel-record branches
+   (CljRaw, CljAutoKeyword, CljSyntaxQuote, the reader-conditional polyfill
+   and friends are records too) and ABOVE its `map?` branch. A sentinel added
+   later belongs above this one.
+
+   A key that walks to a different key is refused rather than honoured:
+   `dissoc` of a basis key degrades a record to a plain map, which is exactly
+   the silent type loss this function exists to prevent. Detected by trying
+   it, which is portable and exact about which keys are basis keys."
+  [rec walk-k walk-v loc]
+  (reduce-kv
+    (fn [acc k v]
+      (let [k' (walk-k k)
+            v' (walk-v v)]
+        (if (= k' k)
+          (assoc acc k v')
+          (let [acc' (assoc (dissoc acc k) k' v')]
+            (if (record? acc')
+              acc'
+              (errors/meme-error
+                (str "Cannot rewrite the key " (pr-str k) " of a "
+                     (pr-str (type rec)) " record literal - it is a basis key, "
+                     "and removing it would turn the record into a plain map")
+                loc))))))
+    rec
+    rec))
+
 ;; ---------------------------------------------------------------------------
 ;; Shared % parameter utilities
 ;;
@@ -316,6 +369,14 @@
     (make-reader-conditional
       (apply list (map #(walk-anon-fn-body* skip-fn? f %) (rc-form form)))
       (rc-splicing? form))
+    ;; A user record — below every sentinel above, above the generic map
+    ;; rebuild below, which would flatten it. Clojure finds and substitutes a
+    ;; `%` inside a record literal and keeps the record:
+    ;; `#(identity #user.R{:a %})` reads as `(fn* [p1#] (identity #user.R{:a p1#}))`.
+    (record? form) (rebuild-record form
+                                   #(walk-anon-fn-body* skip-fn? f %)
+                                   #(walk-anon-fn-body* skip-fn? f %)
+                                   (select-keys (meta form) [:line :col]))
     ;; Maps and sets
     (map? form) (with-meta
                   (into {} (map (fn [[k v]] [(walk-anon-fn-body* skip-fn? f k) (walk-anon-fn-body* skip-fn? f v)]) form))

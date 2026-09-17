@@ -260,6 +260,25 @@
     (vector? form)
     [(with-meta (vec (mapcat #(walk-rc % platform) form)) (meta form))]
 
+    ;; A user record — below every sentinel above, above the generic map
+    ;; rebuild below, which returns an array-map and drops the type. Clojure
+    ;; materialises a `#?` written inside a record literal and keeps the
+    ;; record: `#user.R{:a #?(:clj 1 :cljs 2)}` reads as `#user.R{:a 1}`.
+    ;;
+    ;; This walker is multi-out (a `#?@` may splice 0-N), but a record's
+    ;; key/value slots are fixed — a splice there cannot be honoured, so it is
+    ;; refused rather than silently dropped or flattened.
+    (record? form)
+    (let [loc (select-keys (meta form) [:line :col])
+          one (fn [x]
+                (let [out (walk-rc x platform)]
+                  (when-not (= 1 (count out))
+                    (errors/meme-error
+                      "Splicing reader conditional cannot change a record literal's fields"
+                      loc))
+                  (first out)))]
+      [(forms/rebuild-record form one one loc)])
+
     (map? form)
     (let [flat (mapcat identity form)
           walked (vec (mapcat #(walk-rc % platform) flat))]

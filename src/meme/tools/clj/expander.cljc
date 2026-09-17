@@ -290,8 +290,27 @@
     ;; Map — expand to (apply hash-map (concat ...))
     ;; RT3-F3: wrap in with-meta when user metadata is present
     ;; Handles ~@ in value position: `{:a ~@xs} → (apply hash-map (concat (list :a) xs))
+    ;; A record reaches here too — records satisfy map?, and the expansion
+    ;; below returns a plain hash-map, so a `#user.R{…}` written inside a
+    ;; syntax quote came back as `{…}` with its type and protocols gone.
+    ;; `record-template` (nil below) pours the expanded pairs back onto the
+    ;; record instead.
+    ;;
+    ;; DELIBERATE DIVERGENCE from Clojure, and the only one in this function.
+    ;; Clojure treats a record literal inside `` ` `` as fully opaque —
+    ;; measured, `` `#user.R{:a ~x} `` expands to `#user.R{:a
+    ;; (clojure.core/unquote x)}`, leaving the `~` unhonoured. Matching that
+    ;; would mean quoting our CljUnquote SENTINEL into user data, or dropping
+    ;; the unquote support this expander has always had inside record
+    ;; literals. Expanding the interior and keeping the type is strictly more
+    ;; useful than either, and is what every other collection here does.
     (map? form)
-    (let [items (into [] (mapcat (fn [[k v]]
+    (let [record-template
+          (when (record? form)
+            ;; All values nil'd: a record with the same basis, carrying no
+            ;; unexpanded sentinels of ours. `into` overwrites every key.
+            (reduce-kv (fn [acc k _] (assoc acc k nil)) form form))
+          items (into [] (mapcat (fn [[k v]]
                                    (cond
                                      ;; Both key and value are ~@ spliced
                                      (and (forms/sq-unquote-splicing? k)
@@ -308,8 +327,11 @@
                                      [(list 'clojure.core/list (expand-sq k opts loc))
                                       (list 'clojure.core/list (expand-sq v opts loc))])))
                       form)
-          expansion (list 'clojure.core/apply 'clojure.core/hash-map
-                         (list 'clojure.core/seq (cons 'clojure.core/concat items)))]
+          pairs (list 'clojure.core/apply 'clojure.core/hash-map
+                      (list 'clojure.core/seq (cons 'clojure.core/concat items)))
+          expansion (if record-template
+                      (list 'clojure.core/into (list 'quote record-template) pairs)
+                      pairs)]
       (maybe-with-meta expansion form opts loc))
 
     ;; Set — expand to (apply hash-set (concat ...))
@@ -396,6 +418,15 @@
 
      (vector? form)
      (with-meta (mapv #(expand-syntax-quotes % opts) form) (meta form))
+
+     ;; A user record — below every sentinel above, above the generic map
+     ;; rebuild below. Clojure's reader expands a syntax quote written inside
+     ;; a record literal and keeps the record, so this walker must too.
+     (record? form)
+     (forms/rebuild-record form
+                           #(expand-syntax-quotes % opts)
+                           #(expand-syntax-quotes % opts)
+                           (select-keys (meta form) [:line :col]))
 
      (map? form)
      (with-meta (into {} (map (fn [[k v]] [(expand-syntax-quotes k opts)
