@@ -196,7 +196,7 @@
       (not (:resolve-keyword base))
       (assoc :resolve-keyword default-resolve-keyword))))
 
-(defn- clj-split-units
+(defn split-units
   "Split Clojure-surface source into top-level units — one CST node each.
    Strips BOM + shebang, then parses the whole source once.
 
@@ -222,22 +222,34 @@
   (:cst (stages/step-parse {:source (stages/strip-source-preamble source)
                             :opts opts})))
 
-(defn- clj-prepare-unit
-  "Lower one top-level CST node to eval-ready forms: read, materialize reader
-   conditionals, expand syntax quotes.
+(defn read-unit
+  "Lower one top-level CST node to forms: read, then materialize reader
+   conditionals. Syntax quotes are NOT expanded — that is the caller's step,
+   because the REPL harness owns its own `:expand-forms` and would otherwise
+   run the expansion twice.
 
    This is the half that runs INSIDE the eval loop, so `*ns*`, `ns-aliases`
    and `*data-readers*` reflect every unit already evaluated — which is what
-   `clojure.core/load` does, and what the REPL always did while the file
-   runner did not.
+   `clojure.core/load` does.
 
    A unit may yield zero forms (a top-level `#_`, a shebang sentinel, a `#?`
-   with no matching branch) or several (a top-level `#?@` splice)."
+   with no matching branch) or several (a top-level `#?@` splice).
+
+   Public, with `split-units` above, because the REPL drives the same two
+   operations over a growing input buffer. A second implementation there is
+   precisely the twin-path divergence that made the REPL and the file runner
+   disagree about when `ns` takes effect."
   [node opts]
   (:forms (-> {:cst [node] :opts opts}
               stages/step-read
-              stages/step-evaluate-reader-conditionals
-              stages/step-expand-syntax-quotes)))
+              stages/step-evaluate-reader-conditionals)))
+
+(defn- clj-prepare-unit
+  "`read-unit`, then syntax-quote expansion — the file runner's whole
+   per-unit step, since its generic tier applies `:expand-forms` only to the
+   prelude."
+  [node opts]
+  (stages/expand-syntax-quotes (read-unit node opts) opts))
 
 ;; ---------------------------------------------------------------------------
 ;; Public API
@@ -249,7 +261,7 @@
 (defn- generic-opts
   "The operation pair handed to the generic tier, plus the shared knobs."
   [opts reader-opts]
-  {:split-units clj-split-units
+  {:split-units split-units
    :prepare-unit clj-prepare-unit
    :expand-forms stages/expand-syntax-quotes
    :reader-opts reader-opts

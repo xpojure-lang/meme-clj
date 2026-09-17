@@ -34,9 +34,15 @@
    (repl/input-state s run-fn opts)))
 
 (defn- repl-pipeline
-  "REPL eval pipeline: parse, read, evaluate reader conditionals.
+  "Whole-buffer eval pipeline: parse, read, evaluate reader conditionals.
    Syntax-quote expansion runs separately via expand-fn in the harness.
-   Caller-provided opts must include :grammar."
+   Caller-provided opts must include :grammar.
+
+   Retained for `input-state`, the public completeness predicate. The live
+   loop no longer uses it — it drives `clj-run/split-units` and
+   `clj-run/read-unit` instead, the same pair the file runner uses, so that a
+   `ns` or `require` typed at the prompt is in effect for the forms typed
+   after it on the same line."
   [source opts]
   (-> {:source source :opts opts}
       stages/step-parse
@@ -61,17 +67,24 @@
   (let [grammar (or (:grammar opts)
                     (throw (ex-info "meme.tools.clj.repl/start requires :grammar"
                                     {:type :m1clj/missing-grammar})))
-        ;; Inject :grammar into every opts the REPL hands to the run-fn.
-        run-fn (fn [source ropts]
-                 (repl-pipeline source (assoc (or ropts {}) :grammar grammar)))
+        ;; Inject :grammar into every opts the REPL hands to the injected pair.
+        with-grammar (fn [ropts] (assoc (or ropts {}) :grammar grammar))
+        split-units (fn [source ropts] (clj-run/split-units source (with-grammar ropts)))
+        prepare-unit (fn [unit ropts] (clj-run/read-unit unit (with-grammar ropts)))
         expand-fn stages/expand-syntax-quotes
         reader-opts (let [rk (or (:resolve-keyword opts) clj-run/default-resolve-keyword)
                           base (cond-> {:resolve-keyword rk}
                                  (:parser opts) (assoc :parser (:parser opts)))]
-                      (cond-> base
-                        (not (:resolve-symbol opts))
-                        (assoc :resolve-symbol clj-run/default-resolve-symbol)))]
-    (repl/start {:run-fn run-fn
+                      ;; `or`, not `when-not`: the documented `:resolve-symbol`
+                      ;; override used to DISABLE the default without ever
+                      ;; installing the supplied resolver, so a caller's
+                      ;; resolver was called zero times and `` `x `` printed
+                      ;; bare `x`.
+                      (assoc base :resolve-symbol
+                             (or (:resolve-symbol opts)
+                                 clj-run/default-resolve-symbol)))]
+    (repl/start {:split-units split-units
+                 :prepare-unit prepare-unit
                  :expand-forms expand-fn
                  :format-error (fn [e input] (errors/format-error e input))
                  :eval (:eval opts)

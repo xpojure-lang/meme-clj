@@ -1,6 +1,8 @@
 (ns m1clj-lang.repl-test
-  "Tests for m1clj-lang.repl input-state logic and read-input multi-line accumulation.
-   input-state determines when the REPL has received complete, incomplete, or invalid input."
+  "Tests for m1clj-lang.repl input-state logic and for the live REPL loop.
+   input-state determines when the REPL has received complete, incomplete, or
+   invalid input; the session tests below drive the real harness with a mocked
+   line reader and assert what it prints."
   (:require [clojure.test :refer [deftest is testing]]
             [m1clj-lang.api :as lang]
             [m1clj-lang.repl]
@@ -8,19 +10,10 @@
             [meme.tools.clj.repl :as clj-repl]
             [meme.tools.clj.run :as clj-run]
             [meme.tools.clj.stages :as stages]
-            [meme.tools.repl]))
+            [clojure.string :as str]))
 
 ;; Access private fns via var.
 (def ^:private input-state m1clj-lang.repl/input-state)
-(def ^:private read-input* @#'meme.tools.repl/read-input)
-(defn- stages-with-m1clj-grammar
-  "Wrapper that passes meme's grammar to the commons stages pipeline."
-  [s opts]
-  (stages/run s (assoc (or opts {}) :grammar grammar/grammar)))
-(defn- read-input
-  "Wrapper that injects meme stages/run as the run-fn."
-  [prompt read-line-fn reader-opts]
-  (read-input* prompt read-line-fn reader-opts stages-with-m1clj-grammar))
 
 (deftest input-state-complete
   (testing "simple balanced call"
@@ -110,7 +103,12 @@
           "expected no :incomplete for: )"))))
 
 ;; ---------------------------------------------------------------------------
-;; read-input — multi-line accumulation, EOF, and edge cases
+;; The live loop — multi-line accumulation, EOF, and edge cases.
+;;
+;; These drove a private `read-input` helper until the loop was rebuilt around
+;; the runner's split-units/prepare-unit pair (2026-09-17 review, F8). They now
+;; drive the real harness and assert what a user would see, which is what they
+;; were always about.
 ;; ---------------------------------------------------------------------------
 
 (defn- mock-read-line
@@ -125,55 +123,129 @@
               (first xs))
           nil)))))
 
-(deftest read-input-single-line
-  (testing "balanced single-line input returns immediately with cached forms"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line ["+(1 2)"]) nil))]
-      (is (= "+(1 2)" (:input result)))
-      (is (= '[(+ 1 2)] (:forms result))))))
+(defn- session
+  "Run the real REPL over `lines`, returning what it wrote to out and err."
+  ([lines] (session lines nil))
+  ([lines extra]
+   (let [out (java.io.StringWriter.)
+         err (java.io.StringWriter.)]
+     (binding [*out* out *err* err]
+       (clj-repl/start (merge {:grammar grammar/grammar
+                               :banner nil
+                               :install-loader? false
+                               :read-line (mock-read-line lines)}
+                              extra)))
+     {:out (str out) :err (str err)})))
 
-(deftest read-input-multi-line
-  (testing "unbalanced input accumulates until balanced"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line ["defn(f [x]"
-                                                      "  +(x 1))"]) nil))]
-      (is (= "defn(f [x]\n  +(x 1))" (:input result)))
-      (is (some? (:forms result))))))
+(deftest session-single-line
+  (testing "balanced single-line input evaluates and prints its result"
+    (let [{:keys [out err]} (session ["+(1 2)"])]
+      (is (str/includes? out "3"))
+      (is (= "" err)))))
 
-(deftest read-input-eof
-  (testing "nil from read-line-fn on first call returns nil"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line []) nil))]
-      (is (nil? result))))
-  (testing "nil after partial unbalanced input returns nil"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line ["+(1 2"]) nil))]
-      (is (nil? result)))))
+(deftest session-multi-line
+  (testing "unbalanced input accumulates until balanced, showing the continuation prompt"
+    (let [{:keys [out err]} (session ["vector(1" "  2)"])]
+      (is (str/includes? out "  .. "))
+      (is (str/includes? out "[1 2]"))
+      (is (= "" err)))))
 
-(deftest read-input-discard-only
-  (testing "discard-only input is complete and returns immediately"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line ["#_foo"]) nil))]
-      (is (= "#_foo" (:input result)))
-      (is (= [] (:forms result))))))
+(deftest session-eof
+  (testing "EOF on the first call ends the REPL with nothing evaluated"
+    (let [{:keys [out err]} (session [])]
+      (is (= "" err))
+      (is (not (str/includes? out "  .. ")))))
+  (testing "EOF after partial unbalanced input ends the REPL without an error"
+    (let [{:keys [out err]} (session ["+(1 2"])]
+      (is (= "" err)))))
 
-(deftest read-input-malformed-returns-immediately
-  (testing "malformed input returns immediately with :error"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line ["1/"]) nil))]
-      (is (= "1/" (:input result)))
-      (is (some? (:error result)))))
-  (testing ") alone returns immediately with :error"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line [")"]) nil))]
-      (is (= ")" (:input result)))
-      (is (some? (:error result))))))
+(deftest session-discard-only
+  (testing "discard-only input yields no forms, so nothing is printed"
+    (let [{:keys [out err]} (session ["#_foo"])]
+      (is (= "" err))
+      (is (not (str/includes? out "foo"))))))
 
-(deftest read-input-blank-first-line
-  (testing "blank first line returns empty string immediately, not continuation"
-    (let [result (binding [*out* (java.io.StringWriter.)]
-                   (read-input "=> " (mock-read-line [""]) nil))]
-      (is (= "" result)))))
+(deftest session-malformed-reports-immediately
+  (testing "a malformed token is an error, not a continuation"
+    (doseq [src ["1/" ")"]]
+      (let [{:keys [out err]} (session [src])]
+        (is (not= "" err) src)
+        (is (not (str/includes? out "  .. ")) src)))))
+
+(deftest session-blank-first-line
+  (testing "a blank first line re-prompts rather than starting a continuation"
+    (let [{:keys [out err]} (session ["" "+(1 2)"])]
+      (is (= "" err))
+      (is (str/includes? out "3"))
+      (is (not (str/includes? out "  .. "))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F8): the REPL reads ONE unit, evaluates it,
+;; then reads the next — the same split-units/prepare-unit pair the file runner
+;; uses. It used to lower the whole input buffer first, so an `ns` or `require`
+;; typed at the prompt could not affect anything typed after it on the same
+;; line: `ns(probe) ::x` printed `:user/x` while moving the prompt to `probe`.
+;; ---------------------------------------------------------------------------
+
+(deftest ns-on-one-line-is-in-effect-for-what-follows-it
+  (testing "an ns form affects the ::kw typed after it on the same line"
+    (let [{:keys [out err]} (session ["ns(scar.f8.one) ::x"])]
+      (is (= "" err))
+      (is (str/includes? out ":scar.f8.one/x"))
+      (is (not (str/includes? out ":user/x")))))
+  (testing "a require in the same ns form establishes the alias for ::alias/x"
+    (let [{:keys [out err]}
+          (session ["ns(scar.f8.two :require([clojure.string :as s])) ::s/x"])]
+      (is (= "" err))
+      (is (str/includes? out ":clojure.string/x"))))
+  (testing "two ordinary forms on one line both evaluate, in order"
+    (let [{:keys [out]} (session ["+(1 2) +(3 4)"])]
+      (is (str/includes? out "3"))
+      (is (str/includes? out "7"))
+      (is (< (str/index-of out "3") (str/index-of out "7"))))))
+
+(deftest units-above-an-error-have-already-run
+  ;; Parity with clojure.main/repl and with clj-split-units' contract for the
+  ;; file runner: this is a deliberate change from the old whole-buffer
+  ;; semantics, where one bad form suppressed the entire input.
+  (testing "the units before the error ran; the ones after it are abandoned"
+    (let [{:keys [out err]} (session ["println(\"ran-first\") no-such-symbol-xyz println(\"never\")"])]
+      (is (str/includes? out "ran-first"))
+      (is (not (str/includes? out "never")))
+      (is (not= "" err)))))
+
+(deftest prepare-unit-runs-once-per-unit
+  ;; The old loop re-read the whole growing buffer on every line, so a data
+  ;; reader in the first unit fired once per line. The skip counter makes it
+  ;; exactly once, however many lines the input spans.
+  (testing "a data reader in the first unit is invoked once across three lines"
+    (let [n (atom 0)]
+      (binding [*data-readers* (assoc *data-readers* 'scar/count
+                                      (fn [x] (swap! n inc) x))]
+        (let [{:keys [out]} (session ["#scar/count [1] vector(1" "2" "3)"])]
+          (is (= 1 @n))
+          (is (str/includes? out "[1 2 3]")))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F9): a supplied :resolve-symbol is INSTALLED,
+;; not merely allowed to displace the default. The option is documented on
+;; `start`; passing it used to switch the default off and install nothing, so
+;; the resolver was called zero times and `` `x `` printed bare `x`.
+;; ---------------------------------------------------------------------------
+
+(deftest supplied-resolve-symbol-is-used
+  (testing "the supplied resolver is called, and its result is what appears"
+    (let [calls (atom 0)
+          {:keys [out err]} (session ["`x"] {:resolve-symbol
+                                             (fn [_] (swap! calls inc)
+                                               'custom.ns/rewritten)})]
+      (is (= "" err))
+      (is (= 1 @calls))
+      (is (str/includes? out "custom.ns/rewritten"))))
+  (testing "with no override the default resolver still qualifies against *ns*"
+    (let [{:keys [out]} (session ["`x"])]
+      (is (str/includes? out "/x"))
+      (is (not (str/includes? out "custom.ns"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: meme.tools.clj.repl/start without :grammar must fail with a
