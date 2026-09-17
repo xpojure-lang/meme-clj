@@ -9,6 +9,8 @@
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.expander :as expander]
             [meme.tools.clj.stages :as stages]
+            [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.parser.grammar :as clj-grammar]
             [m1clj-lang.grammar :as grammar]
             [m1clj-lang.test-util :as tu]))
 
@@ -1560,7 +1562,7 @@
   (testing "the AST path agrees — this was never a twin-path divergence"
     (doseq [src ["^[long] f" "^[String long] g"]]
       (is (= (meta (first (lang/m1clj->forms src)))
-             (meta (first (lang/clj->forms src))))
+             (meta (first (clj-parser/clj->forms src))))
           src)))
   (testing "Clojure applies it to any metadatable target, so we do too"
     ;; Measured: ^[long] (f x) and ^[long] [1] both carry :param-tags.
@@ -1733,3 +1735,56 @@
       (let [tl (first (lang/m1clj->forms src))]
         (is (tagged-literal? tl) src)
         (is (forms/raw? (:form tl)) src)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F13): `#()` bodies, differentially against
+;; clojure.core/read-string.
+;;
+;; `#(identity user/%)` read as `(fn [%1] (identity user/%))` — arity 1 where
+;; Clojure gives arity 0 — and `#(user/%foo)` was rejected outright although
+;; Clojure accepts it. Both directions come from the same namespace blindness,
+;; so both are pinned here, on BOTH reader paths: the AST tier carried the
+;; guard already, the CST tier did not, and a body's `%` is rewritten in a
+;; different place on each.
+;; ---------------------------------------------------------------------------
+
+(def ^:private percent-body-table
+  ;; [source, param vector, body] — the expected lowering on every path.
+  '[["#(identity user/%)" []        (identity user/%)]
+    ["#(a/%1)"            []        (a/%1)]
+    ["#(user/%foo)"       []        (user/%foo)]
+    ["#(a/%&)"            []        (a/%&)]
+    ["#(a/%-1)"           []        (a/%-1)]
+    ["#(list % user/%)"   [%1]      (list %1 user/%)]
+    ["#(user/%1 %1)"      [%1]      (user/%1 %1)]
+    ["#(inc %)"           [%1]      (inc %1)]
+    ["#(%1 %2)"           [%1 %2]   (%1 %2)]
+    ["#(list %& user/%&)" [& %&]    (list %& user/%&)]])
+
+(defn- read-forms-cst-clj
+  "Read native Clojure source via step-parse → step-read. The `#()` body's `%`
+   is rewritten in a different place on this path than on the AST path, so both
+   are asserted."
+  [src]
+  (:forms (stages/run src {:grammar clj-grammar/grammar})))
+
+(deftest qualified-percent-symbols-are-not-anon-fn-params
+  (testing "every row lowers to the same fn on both reader paths"
+    (doseq [[src params body] percent-body-table]
+      (is (= (list 'fn params body) (first (clj-parser/clj->forms src))) src)
+      (is (= (list 'fn params body) (first (read-forms-cst-clj src))) src)))
+  (testing "an UNQUALIFIED near-miss is still rejected, on both paths"
+    (doseq [src ["#(%foo)" "#(%-1)" "#(%1a)" "#(%01)"]]
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Invalid % parameter"
+                            (clj-parser/clj->forms src)) src)
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Invalid % parameter"
+                            (read-forms-cst-clj src)) src)))
+  #?(:clj
+     (testing "differential: arity and accept/reject match clojure.core/read-string"
+       (doseq [[src] percent-body-table]
+         (let [native (read-string src)]
+           (is (= (count (second native)) (count (second (first (clj-parser/clj->forms src)))))
+               (str src " — arity"))))
+       (doseq [src ["#(%foo)" "#(%-1)" "#(%1a)" "#(%01)"]]
+         (is (thrown? Exception (read-string src))
+             (str src " — the control itself must be rejected by Clojure"))))))

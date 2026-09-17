@@ -311,3 +311,68 @@
   (is (not (forms/unquote? '(clojure.core/unquote f))))
   (is (forms/unquote-splicing? (forms/->CljUnquoteSplicing 'f)))
   (is (not (forms/unquote-splicing? '(clojure.core/unquote-splicing f)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F13): a qualified symbol is never a `%`
+;; parameter marker.
+;;
+;; All three sites tested `(name sym)` and ignored the namespace, so
+;; `#(identity user/%)` grew a parameter it must not have (Clojure reads it as
+;; a zero-argument function referring to the var `user/%`) and `#(user/%foo)`
+;; was REJECTED as an invalid `%` param although Clojure accepts it.
+;;
+;; The three move together. Guarding only `percent-param-type` converts the
+;; arity bug into a new false rejection, because `invalid-percent-symbol?` is
+;; independently namespace-blind. And guarding both predicates still leaves
+;; `rename-bare-percent` rewriting `user/%` to `%1` — the site that rewrites
+;; rather than classifies, and the reason the eval path kept diverging from
+;; the tooling path after the review's two-predicate fix. The AST twin
+;; (ast.lower/normalize-bare-percent-ast) has always carried the guard.
+;; ---------------------------------------------------------------------------
+
+(deftest percent-param-type-ignores-qualified-symbols
+  (testing "unqualified markers still classify"
+    (is (= :bare (forms/percent-param-type '%)))
+    (is (= :rest (forms/percent-param-type '%&)))
+    (is (= 1 (forms/percent-param-type '%1))))
+  (testing "the same spellings, qualified, are ordinary symbols"
+    (is (nil? (forms/percent-param-type 'user/%)))
+    (is (nil? (forms/percent-param-type 'user/%&)))
+    (is (nil? (forms/percent-param-type 'a/%1)))
+    (is (nil? (forms/percent-param-type 'some.long.ns/%20)))))
+
+(deftest invalid-percent-symbol-ignores-qualified-symbols
+  (testing "unqualified near-misses are still rejected"
+    (is (forms/invalid-percent-symbol? '%foo))
+    (is (forms/invalid-percent-symbol? '%-1))
+    (is (forms/invalid-percent-symbol? '%1a))
+    (is (forms/invalid-percent-symbol? '%01)))
+  (testing "qualified ones are not %-params at all, so not invalid ones either"
+    (is (not (forms/invalid-percent-symbol? 'user/%foo)))
+    (is (not (forms/invalid-percent-symbol? 'a/%-1)))
+    (is (not (forms/invalid-percent-symbol? 'a/%1a)))
+    (is (not (forms/invalid-percent-symbol? 'a/%01))))
+  (testing "and a plain symbol is neither"
+    (is (not (forms/invalid-percent-symbol? 'x)))
+    (is (not (forms/invalid-percent-symbol? 'a/x)))))
+
+(deftest normalize-bare-percent-ignores-qualified-symbols
+  (testing "a bare % is still renamed"
+    (is (= '(inc %1) (forms/normalize-bare-percent '(inc %))))
+    (is (= '(inc %1) (forms/normalize-bare-percent-deep '(inc %)))))
+  (testing "a qualified % is left alone — this is the site the predicates miss"
+    (is (= '(identity user/%) (forms/normalize-bare-percent '(identity user/%))))
+    (is (= '(identity user/%) (forms/normalize-bare-percent-deep '(identity user/%)))))
+  (testing "both in one body: only the bare one moves"
+    (is (= '(list %1 user/%) (forms/normalize-bare-percent '(list % user/%)))))
+  (testing "metadata still rides across the rename"
+    (let [out (forms/normalize-bare-percent (list 'f (with-meta '% {:tag 'String})))]
+      (is (= '(f %1) out))
+      (is (= 'String (:tag (meta (second out))))))))
+
+(deftest find-percent-params-ignores-qualified-symbols
+  (is (= #{} (forms/find-percent-params '(identity user/%))))
+  (is (= #{} (forms/find-percent-params '(a/%1))))
+  (is (= #{} (forms/find-percent-params '(a/%&))))
+  (is (= #{:bare} (forms/find-percent-params '(list % user/%))))
+  (is (= #{1} (forms/find-percent-params '(user/%1 %1)))))

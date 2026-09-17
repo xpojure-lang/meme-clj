@@ -318,9 +318,14 @@
 
 (defn percent-param-type
   "If sym is a % parameter symbol, return its type: :bare, :rest, or the integer N.
-   Returns nil otherwise."
+   Returns nil otherwise.
+
+   A QUALIFIED symbol is never a parameter marker, however it is spelled:
+   `#(identity user/%)` reads as a zero-argument function referring to the var
+   `user/%`, and `#(a/%1)` and `#(a/%&)` likewise. Clojure's reader tests the
+   whole symbol, not its name, so a namespace ends the question."
   [sym]
-  (when (symbol? sym)
+  (when (and (symbol? sym) (nil? (namespace sym)))
     (let [n (name sym)]
       (cond
         (= n "%") :bare
@@ -346,9 +351,14 @@
 
 (defn invalid-percent-symbol?
   "Return true if sym looks like a % param but isn't valid.
-   RT3-F13: catches %-1, %foo, %1a, etc. Clojure rejects these."
+   RT3-F13: catches %-1, %foo, %1a, etc. Clojure rejects these.
+
+   Namespace-blind in the same way as `percent-param-type`, and must stay in
+   step with it: guarding only that one turns the arity bug into a false
+   REJECTION of `#(user/%foo)` and `#(a/%-1)`, which Clojure reads as ordinary
+   qualified symbols. The two predicates move together."
   [sym]
-  (when (symbol? sym)
+  (when (and (symbol? sym) (nil? (namespace sym)))
     (let [n (name sym)]
       (and (str/starts-with? n "%")
            (> (count n) 1)
@@ -500,9 +510,16 @@
    loses its type hint and reflects while the `%1` spelling — which never
    reaches this rename — does not. The AST tier has never had the bug: it
    renames in place with `(assoc node :name \"%1\")`, which keeps the
-   enclosing CljMeta chain."
+   enclosing CljMeta chain.
+
+   Namespace-guarded, like `percent-param-type` and `invalid-percent-symbol?`.
+   Without it `#(identity user/%)` renamed the QUALIFIED symbol to `%1` and the
+   function grew a parameter — the same defect as those two predicates, at the
+   one site that rewrites rather than classifies. The AST twin
+   (`normalize-bare-percent-ast`) has always carried the guard, which is why
+   only the CST/eval path diverged once the predicates were fixed."
   [f]
-  (if (and (symbol? f) (= "%" (name f)))
+  (if (and (symbol? f) (= "%" (name f)) (nil? (namespace f)))
     (with-meta (symbol "%1") (meta f))
     f))
 
