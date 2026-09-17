@@ -528,42 +528,48 @@
    not consulted by this resolver; unknown tags fall back to a
    `TaggedLiteral`."
   [tag data loc]
-  #?(:clj (if (record-tag? tag)
-            ;; A dotted tag never reaches the data readers in Clojure, so it
-            ;; does not here either. On failure it falls back to a
-            ;; TaggedLiteral rather than consulting them.
-            (or (record-literal tag data) (tagged-literal tag data))
-            (let [reader (or (get *data-readers* tag)
-                           (get default-data-readers tag))]
-            (if reader
-              (try (reader data)
-                   (catch Exception e
-                     (errors/meme-error
-                       (str "Tagged literal #" tag " reader threw: " (ex-message e))
-                       (assoc loc :cause e))))
-              (tagged-literal tag data))))
-     :cljs (cond
-             ;; #inst — ISO 8601 string → js/Date
-             (= tag 'inst)
-             (try (let [d (js/Date. data)]
-                    (if (js/isNaN (.getTime d))
+  ;; `value` is what a runtime callback gets: CljRaw is a tooling-tier notation
+  ;; wrapper and no data reader can cast it. `data` — still wrapped — is what
+  ;; the unresolved TaggedLiteral fallback keeps, because there the notation
+  ;; survives all the way back out to the printer and there is no callback to
+  ;; confuse. Clojure hands its readers decoded values; so does this.
+  (let [value (forms/unwrap-raw data)]
+    #?(:clj (if (record-tag? tag)
+              ;; A dotted tag never reaches the data readers in Clojure, so it
+              ;; does not here either. On failure it falls back to a
+              ;; TaggedLiteral rather than consulting them.
+              (or (record-literal tag value) (tagged-literal tag data))
+              (let [reader (or (get *data-readers* tag)
+                             (get default-data-readers tag))]
+              (if reader
+                (try (reader value)
+                     (catch Exception e
+                       (errors/meme-error
+                         (str "Tagged literal #" tag " reader threw: " (ex-message e))
+                         (assoc loc :cause e))))
+                (tagged-literal tag data))))
+       :cljs (cond
+               ;; #inst — ISO 8601 string → js/Date
+               (= tag 'inst)
+               (try (let [d (js/Date. value)]
+                      (if (js/isNaN (.getTime d))
+                        (errors/meme-error
+                          (str "Invalid #inst value: " (pr-str value)) loc)
+                        d))
+                    (catch :default e
                       (errors/meme-error
-                        (str "Invalid #inst value: " (pr-str data)) loc)
-                      d))
-                  (catch :default e
-                    (errors/meme-error
-                      (str "Tagged literal #inst reader threw: " (.-message e))
-                      (assoc loc :cause e))))
+                        (str "Tagged literal #inst reader threw: " (.-message e))
+                        (assoc loc :cause e))))
 
-             ;; #uuid — produce cljs.core/UUID via the uuid factory.
-             ;; Matches cljs.core/uuid's permissive behaviour (no strict
-             ;; format check); JVM's UUID/fromString validates strictly.
-             (= tag 'uuid)
-             (try (cljs.core/uuid data)
-                  (catch :default e
-                    (errors/meme-error
-                      (str "Tagged literal #uuid reader threw: " (.-message e))
-                      (assoc loc :cause e))))
+               ;; #uuid — produce cljs.core/UUID via the uuid factory.
+               ;; Matches cljs.core/uuid's permissive behaviour (no strict
+               ;; format check); JVM's UUID/fromString validates strictly.
+               (= tag 'uuid)
+               (try (cljs.core/uuid value)
+                    (catch :default e
+                      (errors/meme-error
+                        (str "Tagged literal #uuid reader threw: " (.-message e))
+                        (assoc loc :cause e))))
 
-             :else
-             (tagged-literal tag data))))
+               :else
+               (tagged-literal tag data)))))

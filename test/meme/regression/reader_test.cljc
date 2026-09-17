@@ -1699,3 +1699,37 @@
     (is (= [#{nil false}]
            (eval-rc-forms #?(:clj "#{nil #?@(:clj [false])}"
                              :cljs "#{nil #?@(:cljs [false])}"))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F14): the same defect, end to end.
+;;
+;; `resolve-tagged-literal` is shared by the CST reader and by AST lowering, so
+;; both source paths threw on `#inst "\u0032026-01-01"` — valid Clojure that
+;; reads as a Date. Asserted from source here, at the unit level in
+;; meme.tools.clj.resolve-test, and on the eval path in m1clj-lang.run-test.
+;; ---------------------------------------------------------------------------
+
+(deftest tagged-literal-readers-get-decoded-values
+  (testing "an escaped #inst string resolves, through both reader paths"
+    (doseq [src ["#inst \"\\u0032026-01-01\""
+                 "#inst \"2026-01-01\""]]
+      (is (inst? (first (lang/m1clj->forms src))) src)
+      (is (inst? (first (read-forms-cst src))) src)))
+  (testing "an escaped #uuid string resolves too"
+    (let [src "#uuid \"\\u0035eb8b5c8-0000-0000-0000-000000000000\""]
+      (is (uuid? (first (lang/m1clj->forms src))) src)
+      (is (uuid? (first (read-forms-cst src))) src)))
+  (testing "the two escaped spellings agree with the plain one"
+    (is (= (lang/m1clj->forms "#inst \"2026-01-01\"")
+           (lang/m1clj->forms "#inst \"\\u0032026-01-01\""))))
+  (testing "notation still round-trips — the printer reads the AST, not the value"
+    ;; Hex is a JVM-only literal (CLJS rejects it at read time), so the
+    ;; portable rows use e-notation, which wraps in CljRaw on both platforms.
+    (doseq [src (concat ["#inst \"2026-01-01\"" "#nope 1e3" "#nope [1e3 :x]"]
+                        #?(:clj ["#nope 0xFF" "#nope [1e3 0xFF]"] :cljs []))]
+      (is (= src (lang/format-m1clj src nil)) src)))
+  (testing "an unknown tag keeps its wrapped data on the forms path"
+    (doseq [src (concat ["#nope 1e3"] #?(:clj ["#nope 0xFF"] :cljs []))]
+      (let [tl (first (lang/m1clj->forms src))]
+        (is (tagged-literal? tl) src)
+        (is (forms/raw? (:form tl)) src)))))

@@ -278,6 +278,37 @@
     rec
     rec))
 
+(defn unwrap-raw
+  "Deep-unwrap every CljRaw notation wrapper in `form` to its plain value.
+
+   CljRaw exists so the printer can write `0xFF` back as `0xFF` rather than
+   `255`; it is a tooling-tier wrapper and must never escape into a runtime
+   callback. A data reader registered for `#foo` is handed the value Clojure
+   would hand it, so `#inst \"2026-01-01\"` written with any escape, and
+   `#foo 0xFF` / `#foo 1e3`, reach the reader as a String and a Long/Double —
+   not as a record the callback cannot cast.
+
+   Deep, because the wrapper can sit at any depth of the reader's argument:
+   `#foo [1e3]` and `#foo {:k 0xFF}` both carry one. Records are rebuilt as
+   records (see `rebuild-record`), so a record literal's factory receives
+   decoded field values too."
+  [form]
+  (cond
+    (raw? form) (:value form)
+    (seq? form) (with-meta (apply list (map unwrap-raw form)) (meta form))
+    (vector? form) (with-meta (mapv unwrap-raw form) (meta form))
+    ;; Records — below the CljRaw branch above, above the map? branch below,
+    ;; which would flatten them. Same placement rule as every other walker.
+    (record? form) (rebuild-record form unwrap-raw unwrap-raw
+                                   (select-keys (meta form) [:line :col]))
+    (map? form) (with-meta (into {} (map (fn [[k v]] [(unwrap-raw k) (unwrap-raw v)])) form)
+                           (meta form))
+    (set? form) (with-meta (into #{} (map unwrap-raw) form) (meta form))
+    ;; Portable keyword access (:tag / :form), never host .-tag / .-form —
+    ;; that interop throws under Babashka's GraalVM image.
+    (tagged-literal? form) (tagged-literal (:tag form) (unwrap-raw (:form form)))
+    :else form))
+
 ;; ---------------------------------------------------------------------------
 ;; Shared % parameter utilities
 ;;

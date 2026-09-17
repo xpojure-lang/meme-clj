@@ -628,3 +628,34 @@
 
   (testing "a plain map is untouched"
     (is (= {:a 1 :b 2} (run/run-string "identity({:a 1 :b 2})")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F14): the eval path hands data readers
+;; decoded values. `#inst "\u0032026-01-01"` threw "CljRaw cannot be cast to
+;; CharSequence" — the notation wrapper escaped the tooling tier into a runtime
+;; callback. Unit coverage is in meme.tools.clj.resolve-test; this pins that
+;; run-string, which composes the stages differently, gets it too.
+;; ---------------------------------------------------------------------------
+
+(defrecord EvalDecodedRec [a b])
+
+(deftest tagged-literal-readers-get-decoded-values-on-the-eval-path
+  (testing "an escaped #inst string evaluates to the same Date as the plain one"
+    (is (inst? (run/run-string "identity(#inst \"\\u0032026-01-01\")")))
+    (is (= (run/run-string "identity(#inst \"2026-01-01\")")
+           (run/run-string "identity(#inst \"\\u0032026-01-01\")"))))
+  (testing "#uuid too"
+    (is (uuid? (run/run-string "identity(#uuid \"\\u0035eb8b5c8-0000-0000-0000-000000000000\")"))))
+  (testing "a record literal's factory gets decoded field values"
+    ;; The record branch is a callback too — the map factory is a var call.
+    ;; Defined in this namespace so the dotted tag resolves the same way it
+    ;; would in user source.
+    (is (= [255 1000.0]
+           (run/run-string
+             (str "let([r #m1clj-lang.run-test.EvalDecodedRec{:a 0xFF :b 1e3}]\n"
+                  "  [:a(r) :b(r)])")))))
+  (testing "a registered custom reader gets the decoded value, not the wrapper"
+    (binding [*data-readers* (assoc *data-readers* 'scar/probe (fn [x] [:got x]))]
+      (is (= [:got 255] (run/run-string "identity(#scar/probe 0xFF)")))
+      (is (= [:got [1000.0 \newline]]
+             (run/run-string "identity(#scar/probe [1e3 \\newline])"))))))

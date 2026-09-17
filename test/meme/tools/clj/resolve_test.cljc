@@ -263,3 +263,76 @@
        (testing "an undotted tag still reaches the data readers"
          (is (inst? (resolve/resolve-tagged-literal 'inst "2020-01-01" loc)))
          (is (tagged-literal? (resolve/resolve-tagged-literal 'unknown 1 loc)))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F14): a data reader is a runtime callback
+;; and must be handed decoded values, never CljRaw notation wrappers.
+;;
+;; `#inst "\u0032026-01-01"` reads as a Date in Clojure and threw
+;; "CljRaw cannot be cast to CharSequence" here. CljRaw is how the tooling tier
+;; remembers that `255` was written `0xFF` — it is for the printer, and it has
+;; no business inside a callback. The trigger is every token type the resolver
+;; wraps: escaped strings, e-notation, hex/octal/radix numbers, escaped chars.
+;;
+;; The unresolved TaggedLiteral fallback deliberately keeps the WRAPPED data:
+;; there is no callback to confuse, and the notation still has to reach the
+;; printer so `#nope 0xFF` writes back as `#nope 0xFF`.
+;; ---------------------------------------------------------------------------
+
+(def ^:private tl-loc {:line 1 :col 1})
+
+(deftest resolve-tagged-literal-unwraps-notation-before-the-reader
+  (testing "#inst gets a String, not the wrapper"
+    (let [v (resolve/resolve-tagged-literal
+              'inst (forms/->CljRaw "2026-01-01" "\"\\u0032026-01-01\"") tl-loc)]
+      (is (instance? #?(:clj java.util.Date :cljs js/Date) v))))
+  (testing "#uuid gets a String, not the wrapper"
+    (let [v (resolve/resolve-tagged-literal
+              'uuid (forms/->CljRaw "5eb8b5c8-0000-0000-0000-000000000000"
+                                    "\"\\u0035eb8b5c8-0000-0000-0000-000000000000\"")
+              tl-loc)]
+      (is (instance? #?(:clj java.util.UUID :cljs cljs.core/UUID) v))))
+  (testing "the unwrap is DEEP — the wrapper can sit at any depth of the argument"
+    (let [seen (atom nil)
+          capture (fn [x] (reset! seen x) :ok)]
+      (doseq [[label data expected]
+              [["a bare wrapper"  (forms/->CljRaw 255 "0xFF")                 255]
+               ["inside a vector" [(forms/->CljRaw 1000.0 "1e3") :x]           [1000.0 :x]]
+               ["inside a map"    {:k (forms/->CljRaw 255 "0xFF")}             {:k 255}]
+               ["inside a set"    #{(forms/->CljRaw 255 "0xFF")}               #{255}]
+               ["inside a list"   (list (forms/->CljRaw 255 "0xFF"))           (list 255)]
+               ["nested twice"    [{:k [(forms/->CljRaw 8 "010")]}]            [{:k [8]}]]]]
+        (reset! seen ::never)
+        #?(:clj (binding [*data-readers* (assoc *data-readers* 'probe capture)]
+                  (resolve/resolve-tagged-literal 'probe data tl-loc))
+           :cljs (reset! seen (forms/unwrap-raw data)))
+        (is (= expected @seen) label)
+        (is (not (forms/raw? @seen)) label)))))
+
+(deftest resolve-tagged-literal-fallback-keeps-the-notation
+  (testing "an unknown tag keeps its wrapped data — the printer still needs it"
+    (let [raw (forms/->CljRaw 255 "0xFF")
+          tl  (resolve/resolve-tagged-literal 'nope raw tl-loc)]
+      (is (tagged-literal? tl))
+      (is (forms/raw? (:form tl)))
+      (is (= "0xFF" (:raw (:form tl)))))))
+
+#?(:clj
+   (deftest resolve-tagged-literal-record-factory-gets-decoded-fields
+     ;; The record branch is a callback too — `map->Rec` is a var invocation.
+     (let [tag (symbol (str (ns-name *ns*) ".DecodedFieldRec"))
+           loc tl-loc]
+       (eval `(defrecord ~'DecodedFieldRec [~'a ~'b]))
+       (testing "map factory"
+         (let [r (resolve/resolve-tagged-literal
+                   tag {:a (forms/->CljRaw 255 "0xFF")
+                        :b (forms/->CljRaw 1000.0 "1e3")} loc)]
+           (is (record? r))
+           (is (= 255 (:a r)))
+           (is (= 1000.0 (:b r)))))
+       (testing "positional factory"
+         (let [r (resolve/resolve-tagged-literal
+                   tag [(forms/->CljRaw 255 "0xFF") (forms/->CljRaw 1000.0 "1e3")] loc)]
+           (is (record? r))
+           (is (= 255 (:a r)))
+           (is (= 1000.0 (:b r))))))))
