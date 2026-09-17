@@ -128,8 +128,10 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Fixed
 
-*The 14 findings of the 2026-09-17 review — see
-`doc/remediation-plan-2026-09-17.md` for the batch-by-batch record.*
+*The 14 findings of the 2026-09-17 review. The review and its remediation
+plan were removed from `doc/` once the work landed; both are in git history
+at `2edeeeb`, and the ten batch commits between `b9d1662` and `26794d1` are
+the batch-by-batch record.*
 
 - **The formatter no longer deletes disabled source.** `^#_dead :m x`
   formatted to `^:m x`, and `^:m #_one ^:n #_two x` to `^:m ^:n #_two x`.

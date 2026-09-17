@@ -5,7 +5,8 @@
   **This is a CHARACTERIZATION tier.** It pins what the three guests do
   *today*, including where they are wrong. Every row that asserts buggy
   behaviour carries a `CHARACTERIZATION — F<n>` comment naming the finding
-  from `doc/review-2026-09.md`; the batch that fixes the finding flips the
+  from the 2026-09 review (removed from `doc/` once its remediation landed;
+  in git history at `54c475a`); the batch that fixes the finding flips the
   row in the same commit. A characterization test of a bug is green, so the
   all-tiers-green rule holds. (`meme/snapshot_test` is the same idea applied
   to tokens and forms; commit `f25e6e1` is the precedent for correcting a

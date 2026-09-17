@@ -12,8 +12,9 @@
 
   **This started as a CHARACTERIZATION tier.** It pinned what the CLI did,
   including where that was destructive. Every test asserting buggy behaviour
-  carried a `CHARACTERIZATION — F<n>` comment naming the finding from
-  `doc/review-2026-09.md`, and the batch that fixes the finding flips the
+  carried a `CHARACTERIZATION — F<n>` comment naming the finding from the
+  2026-09 review (removed from `doc/` once its remediation landed; in git
+  history at `54c475a`), and the batch that fixes the finding flips the
   assertion in the same commit. A characterization test of a bug is green,
   so the all-tiers-green rule holds either way.
 
