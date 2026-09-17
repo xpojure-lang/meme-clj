@@ -622,7 +622,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue (review B2): duplicate keys produced by reader-conditional
 ;; MATERIALIZATION must be rejected, matching Clojure (which throws "Duplicate
-;; key") and the literal cst-reader paths (which call first-duplicate). Before
+;; key") and the literal cst-reader paths (which call find-duplicate). Before
 ;; the fix, walk-rc's three collection branches trusted array-map/set to throw
 ;; on collisions — they do not (array-map is last-write-wins; set silently
 ;; dedups) — so invalid input that Clojure rejects was silently accepted. These
@@ -1356,8 +1356,8 @@
 ;; Scar tissue: namespaced maps silently dropped duplicate keys.
 ;; Bug: #:ns{:a 1 :a 2} returned #:ns{:a 2} via array-map last-write-wins,
 ;; while Clojure throws "Duplicate key: :ns/a". The :map branch had a
-;; first-duplicate guard; the :namespaced-map branch did not.
-;; Fix: qualify keys, then run first-duplicate before building the map.
+;; find-duplicate guard; the :namespaced-map branch did not.
+;; Fix: qualify keys, then run find-duplicate before building the map.
 ;; ---------------------------------------------------------------------------
 
 (deftest namespaced-map-duplicate-keys
@@ -1614,3 +1614,88 @@
     ;; parse-operand — `#_#_a b c` is the stacked spelling and is handled by
     ;; its extra-token loop, not by transparency.
     (is (= ['c] (lang/m1clj->forms "#_ #_ a b c")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F6): presence must not be read off the
+;; duplicate's own truthiness.
+;;
+;; `first-duplicate` returned the duplicate ELEMENT and every one of its nine
+;; call sites tested it with `when-let`. A duplicate `nil` or `false` is falsy,
+;; so `when-let` read it as "no duplicate" and the collection was built anyway:
+;; `{nil 1 nil 2}` → `{nil 2}`, `#{false false}` → `#{false}`. Clojure rejects
+;; all of these. `{:a 1 :a 2}` threw correctly the whole time, which is what
+;; isolates falsiness — not duplicate detection — as the defect.
+;;
+;; The nine sites span three files and three distinct pipelines, so all three
+;; are asserted here: AST lowering (m1clj->forms), the CST reader (stages/run)
+;; and reader-conditional materialization (eval-rc-forms). Repairing one leaves
+;; the others live — `find-duplicate` now returns `[element]` or nil, so a
+;; missed call site is an arity/destructuring failure, not a silent hole.
+;; ---------------------------------------------------------------------------
+
+(defn- read-forms-cst
+  "Read via step-parse → step-read (the cst-reader path), bypassing the AST
+   tier that m1clj->forms goes through. The two paths carry independent
+   duplicate checks."
+  [src]
+  (:forms (stages/run src {:grammar grammar/grammar})))
+
+(deftest falsy-duplicates-are-rejected
+  (testing "duplicate nil and false keys/elements throw, matching Clojure"
+    (doseq [src ["{nil 1 nil 2}"
+                 "{false 1 false 2}"
+                 "#{false false}"
+                 "#{nil nil}"
+                 "#:ns{nil 1 nil 2}"
+                 "#:ns{false 1 false 2}"]]
+      (testing (str "AST lowering path — " src)
+        (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                              (lang/m1clj->forms src))
+            src))
+      (testing (str "CST reader path — " src)
+        (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                              (read-forms-cst src))
+            src))))
+  (testing "a truthy duplicate still throws — this never broke, and pins that
+            the fix is about presence, not about duplicate detection"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (lang/m1clj->forms "{:a 1 :a 2}")))
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (read-forms-cst "{:a 1 :a 2}"))))
+  (testing "negative controls: falsy keys that are NOT duplicates still build"
+    (doseq [[src expected] [["{nil 1}"         [{nil 1}]]
+                            ["{false 1}"       [{false 1}]]
+                            ["{nil 1 false 2}" [{nil 1 false 2}]]
+                            ["#{nil false}"    [#{nil false}]]
+                            ["#{nil}"          [#{nil}]]
+                            ["#{false}"        [#{false}]]]]
+      (is (= expected (lang/m1clj->forms src)) src)
+      (is (= expected (read-forms-cst src)) src)))
+  (testing "the error names the falsy key it rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key: nil"
+                          (lang/m1clj->forms "{nil 1 nil 2}")))
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key: false"
+                          (lang/m1clj->forms "#{false false}")))))
+
+(deftest falsy-duplicates-are-rejected-after-materialization
+  ;; The third pipeline: stages/walk-rc rebuilds maps and sets AFTER the
+  ;; platform branch is chosen, and carries its own duplicate check.
+  (testing "a #? key materializing to an existing nil key is rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "{nil 1 #?(:clj nil :cljs :b) 2}"
+                                            :cljs "{nil 1 #?(:cljs nil :clj :b) 2}")))))
+  (testing "a #?@ splice producing a duplicate false element is rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "#{false #?@(:clj [false])}"
+                                            :cljs "#{false #?@(:cljs [false])}")))))
+  (testing "a #?@ splice producing a duplicate nil key in a namespaced map is rejected"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (eval-rc-forms #?(:clj "#:ns{nil 1 #?@(:clj [nil 2])}"
+                                            :cljs "#:ns{nil 1 #?@(:cljs [nil 2])}")))))
+  (testing "negative control: a materialized falsy key that is distinct still builds"
+    (is (= [{nil 1 false 2}]
+           (eval-rc-forms #?(:clj "{nil 1 #?(:clj false :cljs :b) 2}"
+                             :cljs "{nil 1 #?(:cljs false :clj :b) 2}"))))
+    (is (= [#{nil false}]
+           (eval-rc-forms #?(:clj "#{nil #?@(:clj [false])}"
+                             :cljs "#{nil #?@(:cljs [false])}"))))))

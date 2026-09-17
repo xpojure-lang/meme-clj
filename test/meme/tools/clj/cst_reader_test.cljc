@@ -395,3 +395,33 @@
   (testing "the sibling branches were already right"
     (is (true? (:incomplete (ex-data-of "[1 2"))))
     (is (true? (:incomplete (ex-data-of "{:a 1"))))))
+
+;; ---------------------------------------------------------------------------
+;; find-duplicate's presence contract (2026-09-17 review, F6).
+;;
+;; The predecessor returned the duplicate element itself, so callers using
+;; `when-let` could not distinguish "the duplicate is nil/false" from "there is
+;; no duplicate". The vector wrapper is the contract those nine call sites
+;; depend on; assert it directly so a future simplification back to a bare
+;; return fails here and not in six collection branches.
+;; ---------------------------------------------------------------------------
+
+(deftest find-duplicate-returns-presence-not-the-value
+  (testing "a falsy duplicate is reported as present"
+    (is (= [nil]   (cst-reader/find-duplicate [nil nil])))
+    (is (= [false] (cst-reader/find-duplicate [false false])))
+    (is (= [nil]   (cst-reader/find-duplicate [:a nil :b nil]))))
+  (testing "a truthy duplicate is reported the same way"
+    (is (= [:a] (cst-reader/find-duplicate [:a :b :a])))
+    (is (= [1]  (cst-reader/find-duplicate [1 2 1]))))
+  (testing "no duplicate is nil, including among falsy elements"
+    (is (nil? (cst-reader/find-duplicate [])))
+    (is (nil? (cst-reader/find-duplicate [nil])))
+    (is (nil? (cst-reader/find-duplicate [nil false])))
+    (is (nil? (cst-reader/find-duplicate [:a :b]))))
+  (testing "the FIRST duplicate is returned, with its original notation"
+    (is (= [:a] (cst-reader/find-duplicate [:a :b :b :a])))
+    (let [raw (forms/->CljRaw 255 "0xFF")
+          [dup] (cst-reader/find-duplicate [raw 255])]
+      (is (forms/raw? dup) "the notation-carrying element is preserved for the error message")
+      (is (= 255 (cst-reader/canonical-key dup))))))

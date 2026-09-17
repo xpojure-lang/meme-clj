@@ -246,9 +246,9 @@
                           (partition 2 walked)))]
         ;; Reject duplicate keys post-materialization: array-map is
         ;; last-write-wins (it does NOT throw on collisions), so we mirror the
-        ;; literal-map path (cst-reader/first-duplicate) and Clojure's
+        ;; literal-map path (cst-reader/find-duplicate) and Clojure's
         ;; :read-cond :allow, which both reject duplicate keys.
-        (when-let [dup (cst-reader/first-duplicate (take-nth 2 kvs))]
+        (when-let [[dup] (cst-reader/find-duplicate (take-nth 2 kvs))]
           (errors/meme-error (str "Duplicate key: " (pr-str (cst-reader/canonical-key dup)))
                              (select-keys (meta form) [:line :col])))
         [(with-meta (apply array-map kvs) (meta form))]))
@@ -288,7 +288,7 @@
           (select-keys (meta form) [:line :col])))
       ;; Reject duplicate keys after a non-splicing #? key materializes into an
       ;; existing key (array-map is last-write-wins, not throwing).
-      (when-let [dup (cst-reader/first-duplicate (take-nth 2 walked))]
+      (when-let [[dup] (cst-reader/find-duplicate (take-nth 2 walked))]
         (errors/meme-error (str "Duplicate key: " (pr-str (cst-reader/canonical-key dup)))
                            (select-keys (meta form) [:line :col])))
       [(with-meta (apply array-map walked) (meta form))])
@@ -300,7 +300,7 @@
     (let [walked (vec (mapcat #(walk-rc % platform) form))]
       ;; Reject duplicate elements post-materialization ((set …) silently
       ;; dedups), matching cst-reader's literal :set path and Clojure.
-      (when-let [dup (cst-reader/first-duplicate walked)]
+      (when-let [[dup] (cst-reader/find-duplicate walked)]
         (errors/meme-error (str "Duplicate key: " (pr-str (cst-reader/canonical-key dup)))
                            (select-keys (meta form) [:line :col])))
       [(with-meta (set walked) (meta form))])

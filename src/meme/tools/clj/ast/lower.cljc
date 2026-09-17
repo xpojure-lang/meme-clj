@@ -40,9 +40,14 @@
 (defn- canonical-key [k]
   (if (forms/raw? k) (:value k) k))
 
-(defn- first-duplicate [coll]
-  (let [freqs (frequencies (map canonical-key coll))]
-    (first (filter #(> (get freqs (canonical-key %)) 1) coll))))
+(defn- find-duplicate
+  "Return `[element]` for the first duplicate, or nil. Same presence contract
+   as cst-reader/find-duplicate: the vector wrapper keeps a duplicate `nil` or
+   `false` from reading as absence at the `when-let` call sites below."
+  [coll]
+  (let [freqs (frequencies (map canonical-key coll))
+        dups  (filter #(> (get freqs (canonical-key %)) 1) coll)]
+    (when (seq dups) [(first dups)])))
 
 (defn- discard-node? [n]
   (instance? CljDiscard n))
@@ -97,13 +102,13 @@
     (when (odd? (count items))
       (errors/meme-error "Map must contain an even number of forms" (:pos n)))
     (let [ks (take-nth 2 items)]
-      (when-let [dup (first-duplicate ks)]
+      (when-let [[dup] (find-duplicate ks)]
         (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n))))
     (apply array-map items)))
 
 (defn- lower-set [n opts]
   (let [items (lower-children (:children n) opts)]
-    (when-let [dup (first-duplicate items)]
+    (when-let [[dup] (find-duplicate items)]
       (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n)))
     (set items)))
 
@@ -325,7 +330,7 @@
                         (symbol qual-ns (clojure.core/name k))
                         :else k))
         qualified-ks (mapv (comp qualify-key first) pairs)
-        _ (when-let [dup (first-duplicate qualified-ks)]
+        _ (when-let [[dup] (find-duplicate qualified-ks)]
             (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n)))]
     (into (array-map)
           (map (fn [k [_ v]] [k v]) qualified-ks pairs))))

@@ -45,15 +45,24 @@
   [k]
   (if (forms/raw? k) (:value k) k))
 
-(defn first-duplicate
-  "Return the first element of coll whose canonical-key form appears more
-   than once, or nil. Preserves the original element (with notation) for
-   error reporting. Public so the reader-conditional materialization stage
+(defn find-duplicate
+  "Return `[element]` for the first element of coll whose canonical-key form
+   appears more than once, or nil when there is none.
+
+   The vector wrapper is the whole point: presence must not be read off the
+   duplicate's own truthiness. A bare return made `(when-let [dup ...])` treat
+   a duplicate `nil` or `false` as absence, so `{nil 1 nil 2}` and
+   `#{false false}` were silently accepted where Clojure rejects them.
+   Call sites destructure — `(when-let [[dup] (find-duplicate ks)] ...)`.
+
+   Preserves the original element (with notation) for error reporting. Public
+   so the reader-conditional materialization stage
    (meme.tools.clj.stages/walk-rc) can reuse the same duplicate detection the
    literal map/set paths use, keeping cross-notation dups (0xFF vs 255) caught."
   [coll]
-  (let [freqs (frequencies (map canonical-key coll))]
-    (first (filter #(> (get freqs (canonical-key %)) 1) coll))))
+  (let [freqs (frequencies (map canonical-key coll))
+        dups  (filter #(> (get freqs (canonical-key %)) 1) coll)]
+    (when (seq dups) [(first dups)])))
 
 (defn- splicing-rc?
   "Is x an unmaterialized splicing reader conditional (#?@)? Only #?@ can
@@ -254,14 +263,14 @@
             (errors/meme-error "Map must contain an even number of forms"
                                (node-loc node)))
           (let [ks (take-nth 2 items)]
-            (when-let [dup (first-duplicate ks)]
+            (when-let [[dup] (find-duplicate ks)]
               (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (node-loc node))))
           (apply array-map items))))
 
     :set
     (let [_ (check-closed! node "set")
           items (read-children (:children node) opts)]
-      (when-let [dup (first-duplicate items)]
+      (when-let [[dup] (find-duplicate items)]
         (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (node-loc node)))
       (set items))
 
@@ -427,7 +436,7 @@
                               (symbol qual-ns (name k))
                               :else k))
               qualified-ks (mapv (comp qualify-key first) pairs)
-              _ (when-let [dup (first-duplicate qualified-ks)]
+              _ (when-let [[dup] (find-duplicate qualified-ks)]
                   (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (node-loc node)))
               resolved (into (array-map)
                              (map (fn [k [_ v]] [k v]) qualified-ks pairs))]
