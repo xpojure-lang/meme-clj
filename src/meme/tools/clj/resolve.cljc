@@ -181,6 +181,53 @@
 ;; Number resolution
 ;; ---------------------------------------------------------------------------
 
+;; Every pattern below is explicitly anchored. `re-matches` anchors implicitly
+;; on the JVM (`Matcher.matches`), but on ClojureScript it calls `.exec` and
+;; compares the result to the input — and an unanchored JS alternation returns
+;; its FIRST success rather than backtracking for a whole-string match. Without
+;; `^`/`$`, `0xFF` matched only the leading `0` alternative and this very gate
+;; rejected a valid literal, on the one platform it was written to protect.
+
+(def ^:private int-token-re
+  ;; clojure.lang.LispReader/intPat, minus its `0[0-9]+` alternative — that one
+  ;; exists in Clojure only so a leading-zero decimal is CLAIMED by the integer
+  ;; pattern and then rejected, which `leading-zero-decimal-re` below does here.
+  #"^[-+]?(?:0|[1-9][0-9]*|0[xX][0-9A-Fa-f]+|0[0-7]+|[1-9][0-9]?[rR][0-9A-Za-z]+)N?$")
+
+(def ^:private ratio-token-re
+  ;; clojure.lang.LispReader/ratioPat. The denominator carries no sign.
+  #"^[-+]?[0-9]+/[0-9]+$")
+
+(def ^:private float-token-re
+  ;; clojure.lang.LispReader/floatPat.
+  #"^[-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?M?$")
+
+(def ^:private leading-zero-decimal-re
+  ;; `08`, `09`, `0189`: Clojure's intPat claims these and then yields no value,
+  ;; so they never reach floatPat. Without this exclusion `08` would match
+  ;; `float-token-re` and read as 8.
+  #"^[-+]?0[0-9]+N?$")
+
+(defn- valid-number-token?
+  "Does `raw` match Clojure's numeric grammar in full?
+
+   The JVM validated the whole token only as a side effect of
+   `Long/parseLong` and friends rejecting trailing garbage. `js/parseInt` and
+   `js/parseFloat` consume a valid PREFIX and return, so ClojureScript read
+   `1x` as 1, `1.5.5` as 1.5, `0b101` as 0 and `123abc` as 123 — invalid
+   source becoming a successful value instead of a reader error.
+
+   A single gate on both platforms rather than a `:cljs`-only guard: this file
+   already carries one platform asymmetry per numeric form, and a fifth would
+   be the next divergence waiting to happen. The patterns are Clojure's own,
+   applied in Clojure's order."
+  [raw]
+  (boolean
+    (or (re-matches int-token-re raw)
+        (re-matches ratio-token-re raw)
+        (and (re-matches float-token-re raw)
+             (not (re-matches leading-zero-decimal-re raw))))))
+
 (defn resolve-number
   "Resolve a number token to a numeric value. Handles integers, floats,
    hex (0x), octal (0), radix (NNr), ratios, BigInt (N), BigDecimal (M),
@@ -192,6 +239,10 @@
       (= raw "##Inf")  #?(:clj Double/POSITIVE_INFINITY :cljs js/Infinity)
       (= raw "##-Inf") #?(:clj Double/NEGATIVE_INFINITY :cljs (- js/Infinity))
       (= raw "##NaN")  #?(:clj Double/NaN :cljs js/NaN)
+
+      ;; Whole-token validation, before any parsing. See valid-number-token?.
+      (not (valid-number-token? raw))
+      (errors/meme-error (str "Invalid number: " raw) loc)
 
       ;; Fast path: plain decimal integer (most common number type)
       ;; Matches 42, -7, +123 but NOT 0x.., 07 (leading zero), 42N, 3.14, 1/2, etc.

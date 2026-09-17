@@ -2,6 +2,7 @@
   "Unit tests for meme.tools.clj.resolve: value resolution from raw token text."
   (:require [clojure.test :refer [deftest is testing]]
             [meme.tools.clj.forms :as forms]
+            [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.resolve :as resolve]))
 
 ;; ---------------------------------------------------------------------------
@@ -336,3 +337,87 @@
            (is (record? r))
            (is (= 255 (:a r)))
            (is (= 1000.0 (:b r))))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-17 review, F5): the whole numeric token is validated,
+;; on both platforms.
+;;
+;; The JVM validated the token only as a side effect of `Long/parseLong`
+;; refusing trailing garbage. `js/parseInt` and `js/parseFloat` consume a valid
+;; PREFIX and return, so the compiled ClojureScript reader answered `1x` → 1,
+;; `1.5.5` → 1.5, `0b101` → 0 and `123abc` → 123. Invalid source became a
+;; successful value instead of a reader error, silently, on one platform only.
+;;
+;; This is the tier that would have caught it and did not exist: a differential
+;; against clojure.core/read-string on JVM, and the same table asserted on
+;; ClojureScript, where the oracle is "every JVM rejection, plus the literal
+;; kinds ClojureScript does not carry".
+;; ---------------------------------------------------------------------------
+
+(defn- read1-num
+  "Read a single token through the real reader and unwrap the CljRaw notation
+   wrapper that hex/octal/radix/e-notation carry."
+  [src]
+  (let [v (first (clj-parser/clj->forms src))]
+    (if (forms/raw? v) (:value v) v)))
+
+(def ^:private rejected-number-tokens
+  ;; Rejected by clojure.core/read-string, and so by every platform here.
+  ;; The first four are F5 itself — each read as a truncated value on CLJS.
+  ["1x" "1.5.5" "0b101" "123abc"
+   "1e" "1e+" "1..2" "1/2/3" "1_000" "0o17" "12abc" "1e3x"
+   "0x" "0X" "+0x" "0xZZ" "08" "09" "0189" "1r1" "99rZZ" "8r77N" "1/-2"])
+
+(def ^:private portable-number-tokens
+  ;; Accepted on both platforms, with the same value.
+  [["0" 0] ["-0" 0] ["+0" 0] ["42" 42] ["-7" -7] ["+123" 123]
+   ["3.14" 3.14] ["-3.14" -3.14] ["1." 1.0] ["0e3" 0.0] ["08.5" 8.5]
+   ["1e3" 1000.0] ["1E3" 1000.0] ["1e+3" 1000.0] ["1e-3" 0.001] ["1.5e3" 1500.0]])
+
+#?(:clj
+   (def ^:private clj-only-number-tokens
+     ;; Valid Clojure; ClojureScript carries no such literal and rejects them.
+     [["0xFF" 255] ["0XFF" 255] ["-0xFF" -255] ["077" 63] ["-077" -63]
+      ["36rZZ" 1295] ["2r1010" 10] ["8r77" 63]
+      ["42N" 42N] ["-42N" -42N] ["0xFFN" 255N] ["077N" 63N]
+      ["1/2" 1/2] ["-1/2" -1/2] ["+1/2" 1/2] ["3/6" 1/2]
+      ["1M" 1M] ["1.M" 1M] ["1.5M" 1.5M] ["1N" 1N]]))
+
+(deftest invalid-number-tokens-are-rejected-everywhere
+  (doseq [t rejected-number-tokens]
+    (is (thrown? #?(:clj Exception :cljs js/Error) (read1-num t))
+        (str t " must not read as a number"))))
+
+(deftest valid-number-tokens-read-the-same-on-every-platform
+  (doseq [[t expected] portable-number-tokens]
+    (is (= expected (read1-num t)) t)))
+
+#?(:clj
+   (deftest number-tokens-match-clojure-core-read-string
+     (testing "accept/reject and value agree token for token"
+       (doseq [t (concat rejected-number-tokens
+                         (map first portable-number-tokens)
+                         (map first clj-only-number-tokens))]
+         (let [native (try [:ok (read-string t)] (catch Throwable _ [:reject]))
+               ours   (try [:ok (read1-num t)]   (catch Throwable _ [:reject]))]
+           (is (= (first native) (first ours))
+               (str t " — accept/reject parity"))
+           (when (= :ok (first native))
+             (is (= (second native) (second ours)) (str t " — value parity"))))))
+     (testing "the rejection list is a real oracle — Clojure rejects every one"
+       (doseq [t rejected-number-tokens]
+         (is (thrown? Throwable (read-string t))
+             (str t " — the control itself must be rejected by Clojure"))))))
+
+#?(:clj
+   (deftest clj-only-number-tokens-read-on-the-jvm
+     (doseq [[t expected] clj-only-number-tokens]
+       (is (= expected (read1-num t)) t))))
+
+#?(:cljs
+   (deftest clj-only-number-literals-are-rejected-on-cljs
+     ;; Not F5 — these were already rejected, with their own messages. Pinned
+     ;; here so the whole-token gate cannot start swallowing them instead.
+     (doseq [t ["0xFF" "077" "36rZZ" "42N" "1/2" "1.5M"]]
+       (is (thrown? js/Error (read1-num t))
+           (str t " — not a ClojureScript literal")))))

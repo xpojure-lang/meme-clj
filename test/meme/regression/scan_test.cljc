@@ -788,20 +788,30 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: 0x (empty hex body) produced Java error "Zero length BigInteger".
-;; Fix: explicit guard in resolve-number for empty hex body.
+;; The guarantee is that an invalid hex body surfaces as a clean reader error
+;; and never as a leaked host exception.
+;;
+;; The message moved from "Empty hex literal" to "Invalid number: 0x" when
+;; whole-token validation landed (2026-09-17 review, F5) — which is exactly
+;; what clojure.core/read-string says for the same input, so the differential
+;; in meme.tools.clj.resolve-test now covers it. Both halves are asserted:
+;; the message, and the absence of any host-level leak.
 ;; ---------------------------------------------------------------------------
 
 #?(:clj
    (deftest empty-hex-literal-clean-error
-     (testing "0x at EOF — empty hex body"
-       (is (thrown-with-msg? Exception #"Empty hex literal"
-                             (lang/m1clj->forms "0x"))))
-     (testing "0X at EOF — empty hex body (uppercase)"
-       (is (thrown-with-msg? Exception #"Empty hex literal"
-                             (lang/m1clj->forms "0X"))))
-     (testing "+0x at EOF — signed empty hex body"
-       (is (thrown-with-msg? Exception #"Empty hex literal"
-                             (lang/m1clj->forms "+0x"))))))
+     (doseq [src ["0x" "0X" "+0x"]]
+       (testing (str src " at EOF — empty hex body")
+         (let [e (try (lang/m1clj->forms src) nil
+                      (catch Exception e e))]
+           (is (some? e) src)
+           (is (re-find #"Invalid number" (ex-message e)) src)
+           (is (not (re-find #"BigInteger" (ex-message e)))
+               "the host exception must not leak through")
+           (is (re-find (re-pattern (java.util.regex.Pattern/quote
+                                      (str "Invalid number: " src)))
+                        (ex-message e))
+               "and it matches clojure.core/read-string's own wording"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: U+2007 FIGURE SPACE entered symbol names on both platforms.
