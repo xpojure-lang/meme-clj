@@ -16,6 +16,59 @@
 > - the findings it closes,
 > - the gate that keeps it closed.
 
+## Status
+
+| Phase | State | Commits |
+|---|---|---|
+| 0 | Landed: checkpoint (D-1, with T3), gates G1–G5, C1, C2, H8/M20/M21, T1/T2 | `c7519ff` checkpoint, `2143818` G1, `358579f` C1, `e79e8aa` C2, `5e38aec` H8/M20/M21, `da1079e` G5, `c2c5315` G2–G4 |
+| 1–8 | Not started | — |
+
+Corrections measured while executing Phase 0, in the style of the earlier
+plans. Each changes what a later phase has to do.
+
+1. **The build-time trivia assertion (I3) is deferred to Phase 2.** Enabled
+   now, it would throw on inputs whose comments build still drops (H4,
+   G1-1, G1-2), and from Phase 1 on the eval path goes through build, so a
+   valid program with a comment between stacked `#_` markers would stop
+   running. G1 carries the census as a gate until Phase 2 closes those sites;
+   Phase 2 then moves it into build.
+2. **C1 pulled one I3 rule forward.** Once a node's trivia comes from its
+   first token, a comment between `#?`/`#:ns` and the delimiter has no owner.
+   Clojure allows only whitespace there (measured against `read-string`:
+   commas and whitespace yes, comments and discards no), so the Clojure
+   parselets now reject anything else with Clojure's messages. The generic
+   `nud-prefixed-delimited` factory is unchanged.
+3. **C2's single error site covers direct callers too.** The public
+   `expand-syntax-quotes` checks for leftover unquotes, not only
+   `expand-forms`, and the check gained a reader-conditional branch: the
+   JVM's native `ReaderConditional` is neither a map nor a seq, and the walker
+   used to throw before the check ever needed to look inside one.
+4. **G3 is one portable namespace** (`meme.host-differential-test`) with a
+   per-platform oracle, not a JVM table in `resolve_test` plus a `.cljs`
+   namespace: one table, two hosts. Known-bad rows are rules in the table's
+   own terms (H12 is "an uppercase radix in a row the host reads"), not 480
+   literal rows. Where `cljs.tools.reader` itself differs from Clojure —
+   `:a/b/c`, `a/1`, `"\400"`, a comment ended by a lone CR — the toolkit
+   follows Clojure, and those rows are labelled `:follows-clojure`.
+5. **G4 runs every case in one fresh JVM**, each path in its own binding
+   frame, rather than one JVM per case: a leak shows inside the frame and
+   cannot reach the next path.
+6. **Two reviewer harnesses wait for the phase that needs them.** G1's
+   mutation tier replaces the printer mutation fuzz, and G3's table replaces
+   the 60k-token differential. The AST-path differential (`ast/diff.clj`,
+   8.4k inputs × 3 grammars) belongs to Phase 1, which deletes the second
+   reader it compares against; the syntax-quote tables (`sq/`, 151 + 55
+   rows) belong to Phase 3, which moves expansion into lowering. Both are
+   kept outside the repo, in the gitignored `.claude/review-harness-2026-09-26/`.
+7. **Four findings the review did not list**, found by the gates:
+
+   | Id | Finding | Phase |
+   |---|---|---|
+   | G1-1 | m1clj/m2clj → clj drops the comment before a guest `#()` body's closing paren | 2 (with M6: `#(` ownership) |
+   | G1-2 | `(#_x)` has no m1clj spelling while `#_` is a parsed node, so `to-m1clj` drops the discard | 2 (closes by construction when `#_` is trivia) |
+   | G3-1 | ClojureScript rejects octal escapes both hosts accept: `\o101`, `"\101"` | 5 |
+   | G3-2 | ClojureScript refuses hex, octal, radix, `N`, `M` and ratio literals that `cljs.tools.reader` reads | 6, after decision D-8 |
+
 ## Contents
 
 1. [Measured before planning](#measured-before-planning): the load-bearing facts, each checked.
@@ -647,7 +700,8 @@ Lows:
 
 ## Open decisions
 
-Each has a recommendation. Nothing blocks Phase 0 except D-1.
+Each has a recommendation. D-1 is resolved: the diff was checkpointed at
+`c7519ff` with its three corrections.
 
 | # | Decision | Recommendation | Why |
 |---|---|---|---|
@@ -658,6 +712,7 @@ Each has a recommendation. Nothing blocks Phase 0 except D-1.
 | D-5 | Where the toolkit is stricter or looser than Clojure (`#'` on a non-symbol, `#^`, mid-file `#!`, `a::b`): match Clojure? | **Match** | clj-lang's parity claim, and G3's oracle, require it |
 | D-6 | Babashka's `clojure.main/repl` prints its own banner | **Accept, or pass an `:init` that prints the guest banner instead**, whichever bb supports | Measure during Phase 4 |
 | D-7 | The `:parser` option (PRD PL6): remove it, or make it an alias for `:grammar`? | **Remove** | It has never been read (`stages.cljc:97`); an alias adds a second name for one fact (I6) |
+| D-8 | ClojureScript numeric literals the host reads and the toolkit refuses (G3-2): accept all as `cljs.tools.reader` does, or only the exact ones? | **Accept hex, octal and radix, which JS numbers represent exactly; decide `N`, `M` and ratios with the owner** | Hex/octal/radix refusal is a gratuitous divergence (I7). `1N` → 1, `1M` → 1 and `1/2` → 0.5 are what ClojureScript does, but they drop precision or type silently, which the toolkit has so far refused on purpose |
 
 ---
 
