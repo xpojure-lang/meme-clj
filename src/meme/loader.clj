@@ -62,24 +62,43 @@
 ;; Resource lookup
 ;; ---------------------------------------------------------------------------
 
+(def ^:private jvm-host-extensions
+  "The source extensions Clojure's own `load` tries, in its order: RT.load
+   prefers `.clj` to `.cljc`. A `.cljs` source is never loaded on the JVM."
+  [".clj" ".cljc"])
+
 (defn- find-lang-resource
-  "Search the classpath for a file matching any registered lang extension.
-   Returns [resource run-fn classpath-relative-name] or nil. Uses the
+  "Search the classpath for a guest source of `path`. Returns [resource run-fn
+   classpath-relative-name] or nil, for native loading. Uses the
    eagerly-resolved extensions-fn (set at install! time) to avoid calling
    requiring-resolve during load interception, which would cause infinite
    recursion through load → lang-load → find-lang-resource.
+
+   The search goes host extension by host extension, in Clojure's order.
+   Within one, a guest source beats the native one, so `.m1clj` beats `.clj`;
+   across them Clojure's preference holds, so a native `.clj` beats a
+   `.m1cljc`, and a `.m1cljs` — hosted by `.cljs` — is never a candidate.
+   Searching every guest extension first, in registration order, loaded
+   ClojureScript sources on the JVM (M21).
 
    The third element is what `*file*` must be bound to on the require path:
    native `require` reports the classpath-relative name (`probe/part.clj`),
    not the resource URL."
   [path]
   (when-let [ext-fn @extensions-fn]
-    (let [base (if (str/starts-with? path "/") (subs path 1) path)]
-      (some (fn [[ext run-fn]]
-              (let [rel (str base ext)
-                    resource (io/resource rel)]
-                (when resource [resource run-fn rel])))
-            (ext-fn)))))
+    (let [base (if (str/starts-with? path "/") (subs path 1) path)
+          exts (ext-fn)]
+      (loop [[host & more] jvm-host-extensions]
+        (when host
+          (or (some (fn [[ext run-fn ext-host]]
+                      (when (= host ext-host)
+                        (let [rel (str base ext)]
+                          (when-let [resource (io/resource rel)]
+                            [resource run-fn rel]))))
+                    exts)
+              ;; A native source at this tier wins over every later tier.
+              (when-not (io/resource (str base host))
+                (recur more))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; clojure.core/load's own internals

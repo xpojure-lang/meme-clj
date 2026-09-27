@@ -362,3 +362,23 @@
             f        (get resolved ::scar-cmd)]
         (is (= [:first "marker"] (f "src" {}))
             "first-registered handler must win over later registrations")))))
+
+;; The extension table (H8/M21, 2026-09-26 review): a user lang names the host
+;; extension of each of its extensions the same way a built-in does, and the
+;; output paths derive from it.
+(deftest user-lang-host-extensions
+  (registry/register! :hostx {:extension "hx"
+                              :extensions ["hxc" "hxs"]
+                              :host-extensions {"hxc" "cljc" ".hxs" ".cljs"}
+                              :to-clj identity})
+  (let [l (registry/resolve-lang :hostx)]
+    (testing "keys and values are dot-prefixed, like :extensions"
+      (is (= {".hxc" ".cljc" ".hxs" ".cljs"} (:host-extensions l))))
+    (testing "an extension not listed compiles to .clj"
+      (is (= ".clj" (registry/host-extension l ".hx"))))
+    (testing "both directions"
+      (is (= "a/b.cljc" (registry/host-path "a/b.hxc")))
+      (is (= "a/b.clj"  (registry/host-path "a/b.hx")))
+      (is (= "a/b.hxs"  (registry/guest-path l "a/b.cljs"))))
+    (testing "it is metadata, not a command"
+      (is (not (some #{:host-extensions} (registry/command-keys l)))))))

@@ -156,6 +156,29 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   that nothing consumed. A top-level `~x` is still an error; its message is
   now "Unquote (~) has no matching enclosing syntax-quote".
 
+- **`.m1cljc` transpiles to `.cljc` and `.m1cljs` to `.cljs`** (H8). Every
+  guest extension became `.clj`, so a `.m1cljc` holding `#?(…)` turned into a
+  `.clj` that `require` rejects ("Conditional read not allowed"), and `meme
+  build` could not compile it. Each lang map now carries `:host-extensions`,
+  the host extension each guest extension compiles to (unlisted means
+  `.clj`); `transpile`, `to-clj`, `to-m1clj` and `to-m2clj` derive their
+  output paths from it, so `to-m1clj` of a `.cljc` now writes a `.m1cljc`.
+  `build` AOT-compiles `.clj` and `.cljc` outputs and leaves `.cljs` alone,
+  and reads a `.cljc` `ns` form with reader conditionals allowed.
+
+- **A single file passed to `transpile` or `build` lands on its namespace's
+  path** (M20). `transpile src/app/core.m1clj --out out` wrote
+  `out/core.clj` — off the classpath path of `app.core`. A file input now
+  takes its output path from the `ns` it declares (`out/app/core.clj`); a file
+  with no `ns` form keeps its name. A directory input still mirrors the
+  directory.
+
+- **The JVM loader follows Clojure's extension precedence** (M21). It tried
+  every guest extension before native loading, so `require` loaded a
+  ClojureScript `.m1cljs` source on the JVM, and a `.m1cljc` beat a native
+  `.clj`. It now searches host extension by host extension, `.clj` then
+  `.cljc`, guest before native within one: `.m1clj` still beats `.clj`.
+
 *Tier 1 of the 2026-09-17 second-opinion review — the two data-loss findings.*
 
 - **The formatter no longer deletes stacked discards.** `[#_#_ 1 2 3]`

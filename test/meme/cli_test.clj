@@ -2,7 +2,8 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [meme.cli :as cli])
+            [meme.cli :as cli]
+            [meme.registry :as registry])
   (:import [java.io File]))
 
 (deftest lang-file-pred-test
@@ -48,25 +49,27 @@
       (is (false? (clj-file? "foo.cljfoo")))
       (is (false? (clj-file? "clj"))))))
 
-(deftest swap-ext-test
-  (let [swap-ext #'cli/swap-ext]
-    (testing "swaps .m1clj to .clj"
-      (is (= "foo.clj" (swap-ext "foo.m1clj" "m1clj" "clj")))
-      (is (= "path/to/bar.clj" (swap-ext "path/to/bar.m1clj" "m1clj" "clj"))))
-    (testing "swaps registered m1clj extensions to .clj"
-      (is (= "foo.clj" (swap-ext "foo.m1cljc" "m1clj" "clj")))
-      (is (= "foo.clj" (swap-ext "foo.m1cljj" "m1clj" "clj")))
-      (is (= "foo.clj" (swap-ext "foo.m1cljs" "m1clj" "clj")))
-      (is (= "path/to/bar.clj" (swap-ext "path/to/bar.m1cljc" "m1clj" "clj"))))
-    (testing "back-compat: deprecated .meme extensions still swap to .clj"
-      (is (= "foo.clj" (swap-ext "foo.meme" "m1clj" "clj")))
-      (is (= "foo.clj" (swap-ext "foo.memec" "m1clj" "clj")))
-      (is (= "foo.clj" (swap-ext "foo.memej" "m1clj" "clj")))
-      (is (= "foo.clj" (swap-ext "foo.memejs" "m1clj" "clj"))))
-    (testing "swaps .clj variants to .m1clj"
-      (is (= "foo.m1clj" (swap-ext "foo.clj" "clj" "m1clj")))
-      (is (= "foo.m1clj" (swap-ext "foo.cljc" "clj" "m1clj")))
-      (is (= "foo.m1clj" (swap-ext "foo.cljs" "clj" "m1clj"))))))
+(deftest output-paths-follow-the-extension-table
+  ;; Scar (H8, 2026-09-26 review). Every guest extension transpiled to `.clj`,
+  ;; so a `.m1cljc` holding `#?(…)` became a `.clj` that `require` rejects
+  ;; ("Conditional read not allowed") and `build` could not compile — and
+  ;; this test pinned that mapping. Each lang map now names the host
+  ;; extension of each guest extension; both directions derive from it.
+  (testing "guest → host"
+    (doseq [[in out] [["foo.m1clj" "foo.clj"]   ["path/to/bar.m1clj" "path/to/bar.clj"]
+                      ["foo.m1cljc" "foo.cljc"] ["foo.m1cljs" "foo.cljs"] ["foo.m1cljj" "foo.clj"]
+                      ["foo.meme" "foo.clj"]    ["foo.memec" "foo.cljc"]
+                      ["foo.memej" "foo.clj"]   ["foo.memejs" "foo.cljs"]
+                      ["foo.m2clj" "foo.clj"]   ["foo.m2cljc" "foo.cljc"] ["foo.m2cljs" "foo.cljs"]]]
+      (is (= out (registry/host-path in)) in)))
+  (testing "host → guest"
+    (let [m1 (registry/resolve-lang :m1clj)
+          m2 (registry/resolve-lang :m2clj)]
+      (doseq [[lang in out] [[m1 "foo.clj" "foo.m1clj"] [m1 "a/b.cljc" "a/b.m1cljc"] [m1 "foo.cljs" "foo.m1cljs"]
+                             [m2 "foo.clj" "foo.m2clj"] [m2 "foo.cljc" "foo.m2cljc"] [m2 "foo.cljs" "foo.m2cljs"]
+                             ;; No guest extension for this host: the primary one.
+                             [m1 "foo.cljd" "foo.m1clj"]]]
+        (is (= out (registry/guest-path lang in)) in)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: `run` used to call (slurp file) twice — once for exec, once in

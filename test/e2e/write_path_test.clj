@@ -437,17 +437,27 @@
   ;; used to be reported converted one by one, each overwriting the last,
   ;; exiting 0. The batch is now pre-flighted for collisions before the
   ;; first write, in both `process-files` and `transpile-m1clj`.
-  (testing ".clj and .cljc both convert onto the same .m1clj"
+  (testing ".clj and .cljd both convert onto the same .m1clj"
+    ;; m1clj has no extension hosted by `.cljd`, so it takes the primary one
+    ;; and collides with the `.clj` sibling. (`.clj` and `.cljc` used to be
+    ;; this row's collision; since H8 they convert to `.m1clj` and `.m1cljc`.)
     (with-dir [d]
       (put! d "foo.clj"  "(def marker :FROM-CLJ)\n")
-      (put! d "foo.cljc" "(def marker :FROM-CLJC)\n")
+      (put! d "foo.cljd" "(def marker :FROM-CLJD)\n")
       (let [{:keys [err exit]} (bb-meme "to-m1clj" d)]
         (is (= 1 exit) "F15: the batch fails")
         (is (str/includes? err "same output path"))
         (is (str/includes? err "foo.clj"))
-        (is (str/includes? err "foo.cljc") "both colliding inputs are named")
-        (is (= #{"foo.clj" "foo.cljc"} (names d))
+        (is (str/includes? err "foo.cljd") "both colliding inputs are named")
+        (is (= #{"foo.clj" "foo.cljd"} (names d))
             "F15: nothing was written — the failure is before the first spit"))))
+  (testing ".clj and .cljc keep their host extensions, so they do not collide (H8)"
+    (with-dir [d]
+      (put! d "foo.clj"  "(def marker :FROM-CLJ)\n")
+      (put! d "foo.cljc" "(def marker :FROM-CLJC)\n")
+      (let [{:keys [exit]} (bb-meme "to-m1clj" d)]
+        (is (= 0 exit))
+        (is (= #{"foo.clj" "foo.cljc" "foo.m1clj" "foo.m1cljc"} (names d))))))
   (testing "transpile has its own write loop, and its own pre-flight"
     ;; `transpile-m1clj` is a separate loop from `process-files`, so RC3b
     ;; item 4 has two sites. An implementer who pre-flights only

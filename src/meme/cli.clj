@@ -109,17 +109,12 @@
   (let [exts (filter some? (cons (:extension lang-map) (:extensions lang-map)))]
     (fn [path] (boolean (some #(str/ends-with? path %) exts)))))
 
-(defn- swap-ext [path from to]
-  (if (= from "m1clj")
-    ;; guest→clj: strip the registered guest extension, append target.
-    ;; The `from` parameter is historic; the actual extension swap comes
-    ;; from the registry-resolved lang for the file.
-    (if-let [[_ lang] (registry/resolve-by-extension path)]
-      (let [ext (first (filter #(str/ends-with? path %) (:extensions lang)))]
-        (str (subs path 0 (- (count path) (count ext))) "." to))
-      (str/replace path #"\.(m1clj|m2clj|meme)$" (str "." to)))
-    ;; clj→guest: .clj[cdsx]? regex works for Clojure extensions
-    (str/replace path (re-pattern (str "\\." from "[cdsx]?$")) (str "." to))))
+(defn- guest-path-for
+  "Output path of a clj→guest conversion: the lang's extension for the
+   input's host extension (`a.cljc` → `a.m1cljc`), from the lang map's
+   extension table."
+  [lang-name]
+  (fn [path] (registry/guest-path (registry/resolve-lang lang-name) path)))
 
 ;; ---------------------------------------------------------------------------
 ;; Generic file processor
@@ -401,14 +396,14 @@
    directories require separate invocations."
   [opts]
   (file-command opts
-    {:cmd :to-clj, :pred-from-lang? true, :output-fn #(swap-ext % "m1clj" "clj")
+    {:cmd :to-clj, :pred-from-lang? true, :output-fn registry/host-path
      :verb "converted", :usage "Usage: meme to-clj <file|dir> [--lang name] [--stdout]"}))
 
 (defn to-m1clj
   "Convert Clojure files to m1clj and print to stdout or write to .m1clj files."
   [opts]
   (file-command opts
-    {:cmd :to-m1clj, :pred clj-file?, :output-fn #(swap-ext % "clj" "m1clj")
+    {:cmd :to-m1clj, :pred clj-file?, :output-fn (guest-path-for :m1clj)
      :lang-override :m1clj
      :verb "converted", :usage "Usage: meme to-m1clj <file|dir> [--stdout]"}))
 
@@ -416,7 +411,7 @@
   "Convert Clojure files to m2clj and print to stdout or write to .m2clj files."
   [opts]
   (file-command opts
-    {:cmd :to-m2clj, :pred clj-file?, :output-fn #(swap-ext % "clj" "m2clj")
+    {:cmd :to-m2clj, :pred clj-file?, :output-fn (guest-path-for :m2clj)
      :lang-override :m2clj
      :verb "converted", :usage "Usage: meme to-m2clj <file|dir> [--stdout]"}))
 
@@ -472,10 +467,32 @@
     (println (str "Error: --out must be a directory, but " out " is a file"))
     (cli-exit! 1)))
 
+(defn- ns-declared-by
+  "The namespace a Clojure source declares in its first form, or nil. Read
+   with `:read-cond :allow`, so a `.cljc` whose `ns` form holds a reader
+   conditional still names its namespace."
+  [text]
+  (when text
+    (try
+      (binding [*read-eval* false]
+        (let [form (read-string {:read-cond :allow :eof nil} text)]
+          (when (and (seq? form) (= 'ns (first form)) (symbol? (second form)))
+            (second form))))
+      (catch Exception _ nil))))
+
+(defn- ns->path
+  "Classpath-relative path of a namespace, without extension: `my-app.core`
+   → `my_app/core`, as `clojure.core/load` looks it up."
+  [ns-sym sep]
+  (-> (str ns-sym) (str/replace "-" "_") (str/replace "." sep)))
+
 (defn transpile-m1clj
-  "Transpile .m1clj files to .clj in a separate output directory.
-   Preserves relative paths. Output can be added to :paths in deps.edn
-   so that require, load-file, and nREPL all work without runtime patching."
+  "Transpile guest files to Clojure in a separate output directory. Each
+   file gets the host extension its lang map names (`.m1clj` → `.clj`,
+   `.m1cljc` → `.cljc`, `.m1cljs` → `.cljs`). A directory input keeps its
+   relative paths; a file input lands on the path of the namespace it
+   declares. Output can be added to :paths in deps.edn so that require,
+   load-file, and nREPL all work without runtime patching."
   [{:keys [file files out lang]}]
   (validate-out-dir! out)
   (let [inputs (or files (when file [file]))
@@ -494,40 +511,59 @@
         (println "No .m1clj files found.")
         (cli-exit! 1))
       (let [sep java.io.File/separator
-            ;; Hoisted out of the write loop so the whole batch can be
-            ;; pre-flighted for collisions before the first spit. `transpile`
-            ;; has its own loop, separate from `process-files`, so this is a
-            ;; second site for the same defect and not a duplicate of it.
+            file-inputs (into #{} (comp (remove #(.isDirectory (io/file %))) (map canonical)) inputs)
+            ;; Transpile everything before writing anything: a single file's
+            ;; output path comes from the namespace it declares, and the
+            ;; whole batch is pre-flighted for collisions before the first
+            ;; spit. `transpile` has its own loop, separate from
+            ;; `process-files`, so this is a second site for that defect.
+            rendered (into {}
+                           (map (fn [path]
+                                  (let [src (try (slurp path) (catch Exception _ nil))]
+                                    [path (if (nil? src)
+                                            {:error (ex-info (str "Cannot read file: " path) {})}
+                                            (try {:src src :text (to-clj-fn src)}
+                                                 ;; Throwable so a StackOverflowError / AssertionError
+                                                 ;; while transpiling a pathological file is formatted,
+                                                 ;; not dumped.
+                                                 (catch Throwable e {:src src :error e})))])))
+                           expanded)
             out-path-for
             (fn [path]
               (let [abs (canonical path)
+                    host (registry/host-path (.getName (io/file path)))
+                    host-ext (subs host (str/last-index-of host "."))
+                    ns-sym (when (contains? file-inputs abs)
+                             (ns-declared-by (:text (rendered path))))
                     ;; Find the matching root to strip. Use the platform
                     ;; File separator — getCanonicalPath returns `\` on
                     ;; Windows and `/` elsewhere; a hardcoded `/` would
                     ;; never match on Windows and collapse every file to
                     ;; its basename in the flat `out-dir` fallback.
                     root (some #(when (str/starts-with? abs (str % sep)) %) roots)
-                    rel (if root (subs abs (inc (count root))) (.getName (io/file path)))]
-                (str out-dir sep (swap-ext rel "m1clj" "clj"))))
+                    rel (cond
+                          ;; A file named on the command line lands on the
+                          ;; classpath path of its namespace, not on its
+                          ;; basename (M20).
+                          ns-sym (str (ns->path ns-sym sep) host-ext)
+                          root   (registry/host-path (subs abs (inc (count root))))
+                          :else  host)]
+                (str out-dir sep rel)))
             _ (check-output-collisions! expanded out-path-for)
             process-one
             (fn [path]
-              (let [src (try (slurp path) (catch Exception _ nil))]
-                (try
-                  (when (nil? src) (throw (ex-info (str "Cannot read file: " path) {})))
+              (let [{:keys [src text error]} (rendered path)]
+                (if error
+                  (binding [*out* *err*]
+                    (println (str "Error in " path ":"))
+                    (println (errors/format-error error (error-source src)))
+                    :fail)
                   (let [out-path (out-path-for path)
                         out-file (io/file out-path)]
                     (.mkdirs (.getParentFile out-file))
-                    (spit out-file (str (to-clj-fn src) "\n"))
+                    (spit out-file (str text "\n"))
                     (println (str path " → " out-path))
-                    :ok)
-                  ;; Throwable so a StackOverflowError / AssertionError while
-                  ;; transpiling a pathological file is formatted, not dumped.
-                  (catch Throwable e
-                    (binding [*out* *err*]
-                      (println (str "Error in " path ":"))
-                      (println (errors/format-error e (error-source src))))
-                    :fail))))
+                    :ok))))
             results (doall (map process-one expanded))
             total (count results)
             failed (count (filter #{:fail} results))]
@@ -537,12 +573,9 @@
         (when (pos? failed) (cli-exit! 1))))))
 
 (defn- ns-of-clj-file
-  "Read the first `(ns ...)` form from a .clj file, return its symbol."
+  "Read the first `(ns ...)` form from a .clj or .cljc file, return its symbol."
   [^java.io.File f]
-  (with-open [r (java.io.PushbackReader. (java.io.FileReader. f))]
-    (let [form (try (read r) (catch Exception _ nil))]
-      (when (and (seq? form) (= 'ns (first form)) (symbol? (second form)))
-        (second form)))))
+  (ns-declared-by (slurp f)))
 
 (defn build
   "AOT-compile .m1clj sources to JVM bytecode.
@@ -574,8 +607,10 @@
                       (not (or file files)) (assoc :files inputs)))
     (println)
     (let [stage (io/file stage-dir)
+          ;; What the JVM loads: `.clj` and `.cljc`. A `.cljs` output is
+          ;; ClojureScript's to compile, not ours (H8).
           clj-files (filter #(and (.isFile ^java.io.File %)
-                                  (str/ends-with? (.getName ^java.io.File %) ".clj"))
+                                  (re-find #"\.cljc?$" (.getName ^java.io.File %)))
                             (file-seq stage))
           nses (keep ns-of-clj-file clj-files)]
       (when (empty? nses)

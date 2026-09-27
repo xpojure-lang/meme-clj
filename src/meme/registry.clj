@@ -12,6 +12,12 @@
    Plus optional metadata:
      :extension   \".ext\"           — file extension (string or vector)
      :extensions  [\".ext\" \".e\"]  — file extensions (string or vector)
+     :host-extensions {\".extc\" \".cljc\"}
+                                    — the host extension each guest extension
+                                      compiles to; an extension not listed
+                                      compiles to \".clj\". Transpile output
+                                      paths and the loader's search order
+                                      both derive from it.
      :form-shape  registry           — lang-owned decomposer map consumed by
                                        the printer/formatter (see
                                        `m1clj-lang.form-shape`)
@@ -58,17 +64,22 @@
   (swap! string-handlers
          (fn [m] (if (contains? m command) m (assoc m command handler)))))
 
+(defn- dotted [ext] (if (str/starts-with? ext ".") ext (str "." ext)))
+
 (defn- normalize-extensions
   "Normalize :extension/:extensions into a flat vector of dot-prefixed strings.
-   Accepts string or vector for either key. Both keys are merged."
+   Accepts string or vector for either key. Both keys are merged.
+   :host-extensions keys and values are dot-prefixed too."
   [m]
   (let [ext  (:extension m)
         exts (:extensions m)
         raw  (concat (if (sequential? ext) ext (when ext [ext]))
                      (if (sequential? exts) exts (when exts [exts])))
-        normalized (mapv #(if (str/starts-with? % ".") % (str "." %)) raw)]
+        normalized (mapv dotted raw)]
     (-> (dissoc m :extension :extensions)
-        (cond-> (seq normalized) (assoc :extensions normalized)))))
+        (cond-> (seq normalized) (assoc :extensions normalized))
+        (cond-> (:host-extensions m)
+          (update :host-extensions #(into {} (map (fn [[g h]] [(dotted g) (dotted h)])) %))))))
 
 (defn register-builtin!
   "Register a built-in language. Called at ns-load time from each lang's
@@ -149,7 +160,7 @@
    Normalizes :extension/:extensions into :extensions vector.
    Bakes :parser into the :run closure."
   [edn-data]
-  (let [commands (dissoc edn-data :extension :extensions)
+  (let [commands (dissoc edn-data :extension :extensions :host-extensions)
         base (into {} (map (fn [[k v]] [k (resolve-value k v)]) commands))
         run-fn (:run base)
         parser (:parser base)
@@ -158,7 +169,7 @@
                (assoc :run (fn [source opts]
                              (run-fn source (assoc opts :parser parser))))
                parser (dissoc :parser))]
-    (normalize-extensions (merge base (select-keys edn-data [:extension :extensions])))))
+    (normalize-extensions (merge base (select-keys edn-data [:extension :extensions :host-extensions])))))
 
 ;; ---------------------------------------------------------------------------
 ;; EDN loading (for user-defined langs)
@@ -246,6 +257,42 @@
             [n l]))
         @registry))
 
+(defn host-extension
+  "The host extension that `ext`, one of `lang-map`'s extensions, compiles to:
+   its `:host-extensions` entry, else \".clj\"."
+  [lang-map ext]
+  (get (:host-extensions lang-map) ext ".clj"))
+
+(defn- claimed-extension
+  "The longest of `lang-map`'s extensions that `path` ends with."
+  [lang-map path]
+  (->> (:extensions lang-map)
+       (filter #(str/ends-with? path %))
+       (sort-by count >)
+       first))
+
+(defn host-path
+  "`path` with its guest extension replaced by the host extension it compiles
+   to — `app/port.m1cljc` → `app/port.cljc`. nil when no registered lang
+   claims the extension."
+  [path]
+  (when-let [[_ l] (resolve-by-extension path)]
+    (let [ext (claimed-extension l path)]
+      (str (subs path 0 (- (count path) (count ext))) (host-extension l ext)))))
+
+(defn guest-path
+  "`path` with its host extension replaced by `lang-map`'s first extension
+   that compiles to it — `a/b.cljc` → `a/b.m1cljc`. A host extension that no
+   guest extension compiles to takes the lang's primary extension."
+  [lang-map path]
+  (let [dot (str/last-index-of path ".")
+        [base host] (if (and dot (not (str/includes? (subs path dot) "/")))
+                      [(subs path 0 dot) (subs path dot)]
+                      [path nil])
+        exts (:extensions lang-map)]
+    (str base (or (first (filter #(= host (host-extension lang-map %)) exts))
+                  (first exts)))))
+
 (defn registered-langs
   "List all registered user language names (excludes built-ins)."
   []
@@ -257,13 +304,13 @@
   (set (keys @registry)))
 
 (defn ^:no-doc registered-extensions
-  "Return a seq of [dot-extension run-fn] for all langs with :extensions and :run.
-   Internal plumbing — consumed only by `meme.loader` to search the classpath
-   for lang source files. Not part of the public API."
+  "Return a seq of [dot-extension run-fn host-extension] for all langs with
+   :extensions and :run. Internal plumbing — consumed only by `meme.loader`
+   to search the classpath for lang source files. Not part of the public API."
   []
   (mapcat (fn [[_name lang-map]]
             (when-let [run-fn (:run lang-map)]
-              (map (fn [ext] [ext run-fn]) (:extensions lang-map))))
+              (map (fn [ext] [ext run-fn (host-extension lang-map ext)]) (:extensions lang-map))))
           @registry))
 
 (defn builtin-langs
@@ -292,7 +339,7 @@
 
 (def ^:private meta-keys
   "Lang-map keys that are metadata, not invokable commands."
-  #{:extension :extensions :form-shape})
+  #{:extension :extensions :host-extensions :form-shape})
 
 (defn command-keys
   "The invokable command keys of a lang map (keyword keys minus metadata like

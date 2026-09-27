@@ -191,13 +191,14 @@
 
 (deftest to-m1clj-cljc-file-test
   (let [f (tmp-ext "cljc" "(defn foo [x] (+ x 1))")
-        meme-path (str/replace (str f) #"\.cljc$" ".m1clj")
+        ;; .cljc → .m1cljc: the host extension survives (H8, 2026-09-26 review).
+        meme-path (str/replace (str f) #"\.cljc$" ".m1cljc")
         meme-file (io/file meme-path)
         original-content (slurp f)]
     (try
       (let [{:keys [exit]} (bb-meme "to-m1clj" (str f))]
         (is (zero? exit))
-        (is (.exists meme-file) ".m1clj output file should be created")
+        (is (.exists meme-file) ".m1cljc output file should be created")
         (is (= "defn(foo [x] +(x 1))\n" (slurp meme-file)))
         ;; Critical: original .cljc must NOT be overwritten
         (is (= original-content (slurp f)) ".cljc source must not be overwritten"))
@@ -205,13 +206,13 @@
 
 (deftest to-m1clj-cljs-file-test
   (let [f (tmp-ext "cljs" "(defn foo [x] (+ x 1))")
-        meme-path (str/replace (str f) #"\.cljs$" ".m1clj")
+        meme-path (str/replace (str f) #"\.cljs$" ".m1cljs")
         meme-file (io/file meme-path)
         original-content (slurp f)]
     (try
       (let [{:keys [exit]} (bb-meme "to-m1clj" (str f))]
         (is (zero? exit))
-        (is (.exists meme-file) ".m1clj output file should be created")
+        (is (.exists meme-file) ".m1cljs output file should be created")
         (is (= "defn(foo [x] +(x 1))\n" (slurp meme-file)))
         (is (= original-content (slurp f)) ".cljs source must not be overwritten"))
       (finally (.delete meme-file)))))
@@ -586,3 +587,67 @@
   (let [{:keys [out err exit]} (bb-meme-in "ns(e2e.repl.demo)\n`my-var\n" "repl")]
     (is (zero? exit) (str "stderr=" err))
     (is (str/includes? out "e2e.repl.demo/my-var") (str "stdout=" out))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (H8, M20, 2026-09-26 review): the output path of `transpile`
+;; and `build` follows the extension table and the namespace.
+;;
+;; H8: every guest extension transpiled to `.clj`, so `app/port.m1cljc`
+;; holding `#?(…)` became `app/port.clj`, which `require` rejects and `build`
+;; could not compile. M20: a single FILE input was flattened to its basename,
+;; so `src/app/core.m1clj` landed at `out/core.clj`, off the classpath path of
+;; its namespace. A file's classpath path is its `ns`, so that is where a
+;; single file's output goes; a directory input mirrors the directory.
+;; ---------------------------------------------------------------------------
+
+(defn- delete-tree [& dirs]
+  (doseq [d dirs :let [d (io/file d)] :when (.exists d)]
+    (doseq [f (reverse (file-seq d))] (.delete ^File f))))
+
+(deftest transpile-keeps-the-host-extension
+  (let [dir (io/file (System/getProperty "java.io.tmpdir") (str "m1clj-e2e-ext-" (System/nanoTime)))
+        out-dir (str dir "-out")]
+    (try
+      (.mkdirs (io/file dir "app"))
+      (spit (io/file dir "app" "port.m1cljc") "ns(app.port)\ndef(x #?(:clj 1 :cljs 2))\n")
+      (spit (io/file dir "app" "web.m1cljs") "ns(app.web)\ndef(y 3)\n")
+      (let [{:keys [exit out]} (bb-meme "transpile" (str dir) "--out" out-dir)]
+        (is (zero? exit) out)
+        (is (.exists (io/file out-dir "app" "port.cljc")) ".m1cljc → .cljc")
+        (is (.exists (io/file out-dir "app" "web.cljs")) ".m1cljs → .cljs")
+        (is (not (.exists (io/file out-dir "app" "port.clj")))))
+      (finally (delete-tree dir out-dir)))))
+
+(deftest transpile-of-one-file-lands-on-its-namespace-path
+  (let [dir (io/file (System/getProperty "java.io.tmpdir") (str "m1clj-e2e-nspath-" (System/nanoTime)))
+        out-dir (str dir "-out")]
+    (try
+      (.mkdirs (io/file dir "src" "my_app"))
+      (spit (io/file dir "src" "my_app" "core.m1clj") "ns(my-app.core)\ndef(x 1)\n")
+      (spit (io/file dir "script.m1clj") "println(1)\n")
+      (let [{:keys [exit out]} (bb-meme "transpile" (str (io/file dir "src" "my_app" "core.m1clj"))
+                                        (str (io/file dir "script.m1clj")) "--out" out-dir)]
+        (is (zero? exit) out)
+        (is (.exists (io/file out-dir "my_app" "core.clj")) "the ns decides the path")
+        (is (.exists (io/file out-dir "script.clj")) "no ns form: the file name"))
+      (finally (delete-tree dir out-dir)))))
+
+(deftest build-compiles-a-cljc-guest-source
+  (let [src-dir (io/file (System/getProperty "java.io.tmpdir") (str "m1clj-e2e-buildc-" (System/nanoTime)))
+        aot-dir (str src-dir "-aot")]
+    (try
+      (.mkdirs (io/file src-dir "demo"))
+      (spit (io/file src-dir "demo" "port.m1cljc") "ns(demo.port)\ndefn(which [] #?(:clj :jvm :cljs :js))\n")
+      (spit (io/file src-dir "demo" "web.m1cljs") "ns(demo.web)\ndefn(only-js [] js/Date)\n")
+      (let [pb (ProcessBuilder. ^java.util.List
+                 ["bb" "--config" (.getAbsolutePath (io/file "bb.edn"))
+                  "meme" "build" (str src-dir) "--out" aot-dir])
+            _  (.directory pb src-dir)
+            p  (.start pb)
+            out (slurp (.getInputStream p))
+            err (slurp (.getErrorStream p))
+            exit (.waitFor p)]
+        (is (zero? exit) (str out err))
+        (is (str/includes? out "Built 1 namespace") "the .cljs output is not AOT-compiled")
+        (is (.exists (io/file aot-dir "demo" "port__init.class"))))
+      (finally (delete-tree src-dir (io/file src-dir "target") aot-dir)))))

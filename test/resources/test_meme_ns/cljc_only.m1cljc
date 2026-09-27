@@ -1,0 +1,2 @@
+ns(test-meme-ns.cljc-only)
+def(source :m1cljc)

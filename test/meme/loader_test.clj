@@ -26,6 +26,7 @@
              (doseq [ns-sym '[test-meme-ns.greeter test-meme-ns.shadow test-meme-ns.broken test-meme-ns.caller
                               test-meme-ns.rel-loader test-meme-ns.rel-part test-meme-ns.abs-loader
                               test-meme-ns.file-identity test-meme-ns.cyc-a test-meme-ns.cyc-b
+                              test-meme-ns.cljs-sibling test-meme-ns.cljc-sibling test-meme-ns.cljc-only
                               test-native-ns.rel-loader test-native-ns.rel-part
                               test-native-ns.file-identity test-native-ns.cyc-a test-native-ns.cyc-b]]
                (when (find-ns ns-sym)
@@ -66,6 +67,26 @@
     (let [source-var (ns-resolve 'test-meme-ns.shadow 'source)]
       (is (some? source-var) "source should be defined")
       (is (= :m1clj @source-var) ".m1clj file should take precedence over .clj"))))
+
+(deftest extension-precedence-follows-the-host
+  ;; Scar (M21, 2026-09-26 review). The loader searched every registered
+  ;; extension before native loading, in registration order: a ClojureScript
+  ;; `.m1cljs` source was loaded on the JVM, and a `.m1cljc` beat a native
+  ;; `.clj`. Each guest extension now names its host extension in the lang
+  ;; map, and the search goes host extension by host extension in Clojure's
+  ;; own order — `.clj`, then `.cljc` — guest before native within one.
+  (testing "a .m1cljs source is never loaded on the JVM; its .clj sibling is"
+    (require 'test-meme-ns.cljs-sibling :reload)
+    (is (= :clj @(ns-resolve 'test-meme-ns.cljs-sibling 'source))))
+  (testing "a native .clj beats a .m1cljc, as .clj beats .cljc in Clojure"
+    (require 'test-meme-ns.cljc-sibling :reload)
+    (is (= :clj @(ns-resolve 'test-meme-ns.cljc-sibling 'source))))
+  (testing "a .m1cljc with no .clj sibling still loads"
+    (require 'test-meme-ns.cljc-only :reload)
+    (is (= :m1cljc @(ns-resolve 'test-meme-ns.cljc-only 'source))))
+  (testing "a .m1clj still beats a .clj (same host extension, guest first)"
+    (require 'test-meme-ns.shadow :reload)
+    (is (= :m1clj @(ns-resolve 'test-meme-ns.shadow 'source)))))
 
 (deftest m1clj-parse-error-propagates
   (testing "require of a .m1clj file with syntax error throws"

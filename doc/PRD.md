@@ -144,6 +144,8 @@ differ between guests.
 | R42 | A comment written directly before a node spelled with a prefix and a delimiter (`#?(`, `#?@(`, `#:ns{`, `#::{`) is kept by every writer: a node's leading trivia and position come from its first token in source order | Done |
 | R43 | Only whitespace (commas included) may separate `#?` / `#?@` / `#:ns` from its delimiter, as in Clojure; a comment there is an error with Clojure's message | Done |
 | R44 | A `~`/`~@` inside a nested syntax-quote is kept for the enclosing level to consume, in every position (list, vector, map, set), so macro-writing macros and `once-only` compile; an unquote that no backtick consumes is an error | Done |
+| R45 | Each guest extension names the host extension it compiles to (`:host-extensions` in the lang map; unlisted means `.clj`). Transpile/convert output paths and the JVM loader's search order derive from that one table: `.m1cljc` ↔ `.cljc`, `.m1cljs` ↔ `.cljs`, `.clj` before `.cljc`, and no `.cljs`-hosted source on the JVM | Done |
+| R46 | A file passed to `transpile`/`build` lands on the classpath path of the namespace it declares | Done |
 
 ### Printer
 

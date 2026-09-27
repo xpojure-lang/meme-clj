@@ -256,6 +256,8 @@
    special forms."
   {:extension  ".m2clj"
    :extensions [".m2cljc" ".m2cljj" ".m2cljs"]
+   ;; Everything else compiles to .clj.
+   :host-extensions {".m2cljc" ".cljc" ".m2cljs" ".cljs"}
    :format     format-m2clj
    :to-clj     to-clj
    :form-shape form-shape/registry

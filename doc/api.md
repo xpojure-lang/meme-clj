@@ -566,7 +566,7 @@ Unified CLI for the toolkit. JVM/Babashka only.
 | `meme to-m1clj <file\|dir>` | Convert `.clj`/`.cljc`/`.cljs` files to `.m1clj`. Alias: `from-clj`. |
 | `meme to-m2clj <file\|dir>` | Convert `.clj`/`.cljc`/`.cljs` files to `.m2clj` (m2clj guest; bare-paren list syntax). |
 | `meme format <file\|dir>` | Format `.m1clj` files via canonical formatter (in-place by default, `--stdout` to print, `--check` for CI) |
-| `meme transpile <dir\|file...>` | Transpile `.m1clj` to `.clj` in a separate output directory (`--out target/m1clj` by default). Output preserves relative paths — add the output dir to `:paths` in deps.edn for standard `require` without runtime patching. Alias: `compile`. |
+| `meme transpile <dir\|file...>` | Transpile guest files to Clojure in a separate output directory (`--out target/m1clj` by default). Each file gets the host extension its lang map names: `.m1clj` → `.clj`, `.m1cljc` → `.cljc`, `.m1cljs` → `.cljs`. A directory input keeps its relative paths; a file input lands on the path of the namespace it declares. Add the output dir to `:paths` in deps.edn for standard `require` without runtime patching. Alias: `compile`. |
 | `meme build <dir\|file...>` | Transpile then AOT-compile to JVM bytecode. Staging in `target/m1clj` (implementation detail), output `.class` files to `--out target/classes`. Spawns `clojure` with the staging dir on the classpath and runs `clojure.core/compile` per namespace. Stops at bytecode; use your own tools.build for JAR packaging. See `doc/language-reference.md` for `build.clj`-integrated recipes. |
 | `meme inspect [--lang]` | Show lang info and supported commands |
 | `meme version` | Print version |
@@ -659,7 +659,7 @@ Namespace loader for `.m1clj` files. Intercepts `clojure.core/load` and `clojure
 
 **Automatic installation:** `m1clj-lang.run/run-string`, `run-file`, and `m1clj-lang.repl/start` install the loader by default. The CLI (`bb meme run`, `bb meme repl`) goes through these, so the loader is up before any user code runs. Opt out with `:install-loader? false` (e.g. when embedding the toolkit in a host that owns its own `clojure.core/load` interception).
 
-**Precedence:** When both `my/ns.m1clj` and `my/ns.clj` exist on the classpath, `.m1clj` takes priority.
+**Precedence:** the search goes host extension by host extension, in Clojure's own order — `.clj`, then `.cljc` — and within one host extension a guest source beats the native one. So `my/ns.m1clj` beats `my/ns.clj`, a native `my/ns.clj` beats `my/ns.m1cljc` (as `.clj` beats `.cljc` in Clojure), and a `.m1cljs` source — hosted by `.cljs` — is never loaded on the JVM. Each guest extension's host extension comes from its lang map's `:host-extensions`.
 
 **Babashka limitation:** Babashka's SCI interpreter does not dispatch `require` through `clojure.core/load`, so `require` of `.m1clj` namespaces is JVM-only. `load-file` works on both platforms. For Babashka projects that need `require`, use `meme transpile` to precompile `.m1clj` to `.clj`.
 
@@ -741,6 +741,8 @@ Register a user lang. `lang-name` is a keyword. `config` is an EDN-style map —
 
 Both `:extension` (string) and `:extensions` (vector) are accepted. Both are normalized to a single `:extensions` vector. The `:extension` key is removed after normalization.
 
+`:host-extensions` maps an extension to the host extension it compiles to; an extension not listed compiles to `.clj`. Keys and values are dot-prefixed like `:extensions`. Transpile and `to-clj` output paths (`host-path`), `to-<guest>` output paths (`guest-path`) and the loader's search order all derive from it.
+
 ```clojure
 ;; Single extension — prelude file path
 (registry/register! :my-lang {:extension ".ml"
@@ -785,6 +787,16 @@ A sibling lang with different string conventions can install its own handler —
 ```
 
 Given a file path, find the lang whose `:extensions` (plural, normalized) include a match for the file's suffix. Returns `[lang-name lang-map]` or `nil`. Covers both built-in and user-registered langs. Built-in coverage: `.m1clj` / `.m1cljc` / `.m1cljj` / `.m1cljs` (plus soft-deprecated `.meme*` variants), `.m2clj` / `.m2cljc` / `.m2cljj` / `.m2cljs`, and `.clj` / `.cljc`.
+
+### host-extension, host-path, guest-path
+
+```clojure
+(meme.registry/host-extension lang-map ext)   ;=> ".cljc" for ".m1cljc"
+(meme.registry/host-path path)                ;=> "app/port.cljc" for "app/port.m1cljc"
+(meme.registry/guest-path lang-map path)      ;=> "app/port.m1cljc" for "app/port.cljc"
+```
+
+The extension table, read three ways. `host-extension` is the host extension one of a lang's extensions compiles to — its `:host-extensions` entry, else `.clj`. `host-path` replaces a path's guest extension with that host extension, resolving the lang by extension; `nil` when no registered lang claims it. `guest-path` goes the other way for a given lang: the lang's first extension whose host extension matches the path's, or the lang's primary extension when none does.
 
 ### registered-langs
 

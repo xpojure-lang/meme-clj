@@ -72,6 +72,7 @@
    in the future without coupling."
   {:extension  ".clj"
    :extensions [".cljc"]
+   :host-extensions {".cljc" ".cljc"}
    :format     format-clj
    :to-clj     to-clj
    :form-shape form-shape/registry})

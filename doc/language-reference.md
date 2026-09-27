@@ -486,7 +486,7 @@ Files with registered lang extensions take precedence over `.clj` when both exis
 
 ### Precompilation
 
-For environments where runtime loading isn't available (Babashka `require`, nREPL, CI), transpile `.m1clj` to `.clj`:
+For environments where runtime loading isn't available (Babashka `require`, nREPL, CI), transpile `.m1clj` to `.clj` — and `.m1cljc` to `.cljc`, `.m1cljs` to `.cljs`:
 
 ```bash
 bb meme transpile src/                       # default: target/m1clj

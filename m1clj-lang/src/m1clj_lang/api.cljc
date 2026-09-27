@@ -267,6 +267,9 @@
   {:extension ".m1clj"
    :extensions [".m1cljc" ".m1cljj" ".m1cljs"
                 ".meme" ".memec" ".memej" ".memejs"]
+   ;; Everything else compiles to .clj.
+   :host-extensions {".m1cljc" ".cljc" ".m1cljs" ".cljs"
+                     ".memec" ".cljc" ".memejs" ".cljs"}
    :format     format-m1clj
    :to-clj     to-clj
    :form-shape form-shape/registry
