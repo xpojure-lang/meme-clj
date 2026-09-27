@@ -1,0 +1,218 @@
+(ns meme.host-differential-test
+  "G3 — host differential (the 2026-09-26 remediation plan, invariant I8).
+
+   One generated token table, read by the toolkit and by the host's own
+   reader: `clojure.core/read` on the JVM; `cljs.tools.reader` on
+   ClojureScript, with `cljs.reader`'s validated `#inst`/`#uuid` readers —
+   both ship with ClojureScript. The whole table, every run, not a sample:
+   numbers × terminators × case, chars, strings, keywords, symbols,
+   namespaced-map prefixes, tags, regexes and comment terminators.
+
+   Both of the toolkit's readers are checked — the AST path (`clj->forms`)
+   and the CST path the runner uses (`step-read`) — until Phase 1 leaves one.
+
+   Agreement means the same value of the same type, or an error on both
+   sides; the message is not compared. Each row is wrapped in `[` … newline
+   `]`, and every form of the input is read, so a token that ends early
+   shows up as a second form.
+
+   CHARACTERIZATION. The rows that disagree today are named by finding id in
+   `known-bad`, as rules in the table's own terms. A row that disagrees and
+   is not known-bad fails; so does a known-bad row that has started to agree.
+   The phase that fixes a finding deletes its rule."
+  (:require [clojure.test :refer [deftest is testing]]
+            [clojure.string :as str]
+            [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.parser.grammar :as clj-grammar]
+            [meme.tools.clj.stages :as stages]
+            [meme.tools.clj.forms :as forms]
+            #?@(:cljs [[cljs.tools.reader :as ctr]
+                       [cljs.tools.reader.reader-types :as rt]
+                       [cljs.reader :as cljs-reader]])))
+
+;; ---------------------------------------------------------------------------
+;; The table
+;; ---------------------------------------------------------------------------
+
+(def ^:private number-bases
+  ["0" "1" "42" "-1" "+1" "007" "08" "0x1F" "0X1f" "-0x1F" "0xG" "2r101" "2R101" "36rZZ" "36RZZ"
+   "16rff" "16Rff" "37r1" "1r0" "1N" "1M" "0x1FN" "1.5" "1e3" "1E3" "1e+3" "1e-3" "1.5M" "1.5e3M"
+   "1/2" "-1/2" "+1/2" "1/0" "01/2" "1.0e" "1." ".5" "1e" "0x" "1/" "1.5N" "1/2N"])
+
+(def ^:private numbers
+  (distinct (for [b number-bases s ["" "N" "M"]] (str b s))))
+
+(def ^:private terminators
+  "What may follow a number: real terminators, and characters Clojure keeps
+   inside the token."
+  ["" " x" "," "(" ")" "[" "]" "{" "}" "\"" ";" "\\a" "^:m x" "`" "~" "@x"
+   ":b" "!" "a" "#" "'" "%" "|" "." "/" "-" "+" "*" "?" "_" "&" "<" "=" "$"])
+
+(def ^:private singles
+  {:char    ["\\a" "\\A" "\\newline" "\\space" "\\tab" "\\backspace" "\\formfeed" "\\return"
+             "\\u0041" "\\u00e9" "\\uZZZZ" "\\u004" "\\o101" "\\o400" "\\o8" "\\ab" "\\a-b" "\\("
+             "\\)" "\\\\" "\\\"" "\\;" "\\," "\\ " "\\1" "\\12" "\\é" "\\newlinex" "\\x" "\\u"]
+   :string  ["\"\"" "\"a\"" "\"\\n\"" "\"\\t\"" "\"\\r\"" "\"\\b\"" "\"\\f\"" "\"\\\"\"" "\"\\\\\""
+             "\"\\u0041\"" "\"\\u004\"" "\"\\uZZZZ\"" "\"\\101\"" "\"\\1_\"" "\"\\u+123\"" "\"\\x\""
+             "\"\\0\"" "\"\\377\"" "\"\\400\"" "\"a\nb\"" "\"\\a\""]
+   :keyword [":a" ":a/b" ":a.b/c" ":a/1" ":1" ":a:b" ":a/b/c" ":/" ":a/" "::a:" ":" ":a#" ":a'"
+             ":-" ":+1" ":.a" ":a."]
+   :symbol  ["a" "a/b" "a.b" "a.b/c" "/" "a/" "/a" "a::b" ".a" "a." "ns/.m" "a'" "a#" "-" "+" "-a"
+             "+a" "-1a" "a/b/c" "a//" "clojure.core//" "nil/a" "a:b" "a:" "%" "%1" "&" "_" "*a*"
+             "a->b" "<a>" "a?" "a!" "a$b" "a|b" "é" "a/1" "true" "false" "nil" "truex"]
+   :nsmap   ["#:a{:b 1}" "#:a.b{:c 1}" "#:a/b{:c 1}" "#:nil{:b 1}" "#:::a{:b 1}" "#:a{:_/b 1}"
+             "#:a{b 1}" "#:a{:c/b 1}" "#:1{:b 1}" "#:a {:b 1}" "#:a,{:b 1}"]
+   :tag     ["#inst \"2020-01-01\"" "#inst \"2020-01-01T00:00:00\"" "#inst \"2020-01-01T00:00:00Z\""
+             "#inst \"2020-02-30\"" "#inst \"1\"" "#inst 0" "#inst \"2020-01-01T00:00:00.123+02:00\""
+             "#uuid \"00000000-0000-0000-0000-000000000000\"" "#uuid \"x\"" "#nil 1" "#foo 1"
+             "#foo/bar 1" "#_ 1" "## Inf" "##Inf" "##-Inf" "##NaN" "##Foo" "#<Object@1234> 1"]
+   :regex   ["#\"a\"" "#\"(?i)a\"" "#\"\\d+\"" "#\"a\\\"b\"" "#\"[\""]
+   ;; A line comment ends at \n or \r and nowhere else.
+   :comment ["a ;c\nb" "a ;c\rb" "a ;c\r\nb" "a ;c\u2028b" "a ;c\u2029b" "a ;c\u0085b"]})
+
+(def ^:private table
+  (vec (concat (for [n numbers t terminators] {:token (str n t) :number n :term t})
+               (for [[kind toks] singles t toks] {:token t :kind kind}))))
+
+;; ---------------------------------------------------------------------------
+;; Readers
+;; ---------------------------------------------------------------------------
+
+(defn- describe
+  "A value with its type, recursively: `1` and `1N` differ, so do a list and
+   a vector. A regex is compared by its source and flags."
+  [v]
+  (cond
+    #?(:clj (instance? java.util.regex.Pattern v)
+       :cljs (regexp? v))
+    [:regex #?(:clj (str v) :cljs [(.-source v) (.-flags v)])]
+
+    (and (number? v) #?(:clj (Double/isNaN (double v)) :cljs (js/isNaN v))) [:NaN (type v)]
+    (seq? v)    [:seq (mapv describe v)]
+    (vector? v) [:vector (mapv describe v)]
+    (map? v)    [(type v) (into {} (map (fn [[k x]] [(describe k) (describe x)])) v)]
+    (set? v)    [:set (into #{} (map describe) v)]
+    #?@(:cljs [(inst? v) [:inst (.getTime v)]])
+    :else [(type v) v]))
+
+(defn- outcome [read-all]
+  (try [:ok (describe (read-all))]
+       (catch #?(:clj Throwable :cljs :default) _ [:error])))
+
+(defn- wrap [s] (str "[" s "\n]"))
+
+(defn- host [s]
+  (outcome
+    #?(:clj
+       #(binding [*read-eval* false]
+          (let [r (java.io.PushbackReader. (java.io.StringReader. (wrap s)))]
+            (loop [acc []]
+              (let [f (read {:read-cond :preserve :eof ::eof} r)]
+                (if (= ::eof f) acc (recur (conj acc f)))))))
+       :cljs
+       #(binding [ctr/*data-readers* @cljs-reader/*tag-table*]
+          (let [r (rt/string-push-back-reader (wrap s))]
+            (loop [acc []]
+              (let [f (ctr/read {:read-cond :preserve :eof ::eof} r)]
+                (if (= ::eof f) acc (recur (conj acc f))))))))))
+
+(defn- ast-path [s]
+  (outcome #(forms/unwrap-raw (clj-parser/clj->forms (wrap s)))))
+
+(defn- cst-path [s]
+  (outcome #(forms/unwrap-raw
+              (:forms (stages/step-read
+                        (stages/step-parse {:source (wrap s) :opts {:grammar clj-grammar/grammar}}))))))
+
+;; ---------------------------------------------------------------------------
+;; Known-bad
+;; ---------------------------------------------------------------------------
+
+(def ^:private kept-in-token
+  "Characters the host keeps inside a number token and the toolkit's number
+   scanner does not: `1!` is one invalid token to the host, `1` and `!` to the
+   toolkit (M14). ClojureScript's reader, like the toolkit, ends a number at
+   `:`, so `1:b` agrees there."
+  #?(:clj  #{":b" "!" "|" "*" "?" "&" "<" "=" "$"}
+     :cljs #{"!" "|" "*" "?" "&" "<" "=" "$"}))
+
+(def ^:private known-bad-singles
+  (merge
+    {"\\uZZZZ" :M14 "\\a-b" :M14                          ; char tokens end early
+     ":a/1" :PARSE-9 "::a:" :PARSE-9                          ; invalid tokens accepted
+     "#:a/b{:c 1}" :PARSE-9 "#:::a{:b 1}" :PARSE-9
+     "#nil 1" :READ-13 "#<Object@1234> 1" :READ-13           ; invalid tags accepted
+     "#foo 1" :M22 "#foo/bar 1" :M22                          ; unknown tag is not an error
+     "## Inf" :PARSE-8                                        ; valid Clojure rejected
+     "a ;c\u2028b" :H2 "a ;c\u2029b" :H2}                     ; a comment ends at U+2028/2029
+    #?(:clj
+       {"\"\\1_\"" :READ-12 "\"\\u+123\"" :READ-12     ; invalid string escapes accepted
+        "a::b" :PARSE-9 "#:nil{:b 1}" :PARSE-9 "#:1{:b 1}" :PARSE-9}
+       :cljs
+       {;; Octal escapes both hosts accept are rejected (G3-1).
+        "\\o101" :G3-1 "\"\\101\"" :G3-1 "\"\\0\"" :G3-1 "\"\\377\"" :G3-1
+        ;; `#inst` goes through `js/Date.`: local time, and no validation (H13).
+        "#inst \"2020-01-01T00:00:00\"" :H13 "#inst \"2020-02-30\"" :H13
+        "#inst \"1\"" :H13 "#inst 0" :H13
+        ;; An inline flag group is rejected (M23).
+        "#\"(?i)a\"" :M23
+        ;; Not findings: ClojureScript's reader differs from Clojure's here,
+        ;; and the toolkit follows Clojure — it accepts `:a/b/c`, `a/b/c` and
+        ;; `a/1`, rejects the out-of-range octal escape `\400`, and ends a
+        ;; comment at a lone CR.
+        ":a/b/c" :follows-clojure "a/b/c" :follows-clojure "a/1" :follows-clojure
+        "\"\\400\"" :follows-clojure "a ;c\rb" :follows-clojure})))
+
+#?(:cljs
+   (defn- cljs-refusal? [token]
+     (try (clj-parser/clj->forms (wrap token)) false
+          (catch :default e
+            (boolean (re-find #"not supported in ClojureScript" (or (ex-message e) "")))))))
+
+(defn- known-bad
+  "The finding a row is known to disagree under, or nil."
+  [{:keys [token number term]} reads-bare? host-number? toolkit-number?]
+  (cond
+    ;; An uppercase radix, in a row the host reads: a spurious error on the
+    ;; JVM, a wrong value on ClojureScript. (`2R101(` is an error to both.)
+    (and number (str/includes? number "R") (reads-bare? token)) :H12
+    ;; Only where both sides read the bare token as a number: the split needs
+    ;; a number to split off. (`.5` is a symbol to both.)
+    (and number (host-number? number) (toolkit-number? number) (kept-in-token term)) :M14
+    ;; ClojureScript: the toolkit refuses hex, octal, radix, N, M and ratio
+    ;; literals — by name, "… not supported in ClojureScript" — that
+    ;; ClojureScript's reader reads (G3-2).
+    #?@(:cljs [(and number (reads-bare? token) (cljs-refusal? token)) :G3-2])
+    :else (known-bad-singles token)))
+
+;; ---------------------------------------------------------------------------
+;; The gate
+;; ---------------------------------------------------------------------------
+
+(deftest the-toolkit-reads-every-token-as-the-host-does
+  (let [reads-bare? (memoize #(= :ok (first (host %))))
+        ;; [:ok [:vector [[:vector [[type value]]]]]] — the forms read, of
+        ;; which the only one is the row's `[…]` wrapper, holding one number.
+        one-number? (fn [[status [_ forms]]]
+                      (let [[[_ items]] forms]
+                        (and (= :ok status) (= 1 (count forms)) (= 1 (count items))
+                             (number? (second (first items))))))
+        host-number? (memoize #(one-number? (host %)))
+        toolkit-number? (memoize #(one-number? (ast-path %)))
+        rows (for [row table
+                   :let [h (host (:token row))
+                         a (ast-path (:token row))
+                         c (cst-path (:token row))]]
+               (assoc row :agree? (= h a c) :host h :ast a :cst c
+                      :known-bad (known-bad row reads-bare? host-number? toolkit-number?)))
+        unexpected (filter #(and (not (:agree? %)) (not (:known-bad %))) rows)
+        fixed (filter #(and (:agree? %) (:known-bad %)) rows)]
+    (testing "the table is the whole table"
+      (is (< 4000 (count rows))))
+    (testing "every disagreement is a known finding"
+      (doseq [{:keys [token host ast cst]} unexpected]
+        (is false (str (pr-str token) "\n  host: " (pr-str host)
+                       "\n  ast:  " (pr-str ast) "\n  cst:  " (pr-str cst)))))
+    (testing "every known-bad row still disagrees — delete the rule a fix closes"
+      (doseq [{:keys [token known-bad]} fixed]
+        (is false (str (pr-str token) " — " known-bad " now agrees with the host"))))))

@@ -267,6 +267,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `e2e/cli_test` | End-to-end CLI integration tests. JVM only. |
 | `e2e/embedder_registration_test` | End-to-end embedder contract: each guest entry point registers its lang, in a FRESH JVM per case. Subprocess, because the thing under test is a namespace's load-time side effect. JVM only. |
 | `e2e/write_path_test` | End-to-end write path: run the real CLI, read the bytes back, compare bytes and forms. Characterization tier — rows asserting known-bad behavior are tagged by finding id. JVM only. |
+| `e2e/load_parity_test` | G4 gate: a guest file loads like its `.clj` twin under `clojure.core/load` — var `:line`/`:file`, dynamic-var isolation, `*ns*`, result, compile-error line, `*file*`, a raw-thread load — through the loader and through `run-file`, in one fresh JVM; and `bb meme run` starts where `bb x.clj` does. Characterization tier. JVM only. |
 | `m1clj_lang/repl_test` | REPL infrastructure (`input-state`, `read-input`). JVM only. |
 | `m1clj_lang/run_test` | File runner: `run-string`, `run-file`, shebang handling, custom eval-fn |
 | `meme/loader_test` | Namespace loader: `load` interception, classpath `.m1clj` discovery, `install!`/`uninstall!` lifecycle. JVM/Babashka. |
@@ -281,6 +282,8 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/vendor_roundtrip_test` | Vendor roundtrip: real-world Clojure libraries (git submodules in `test/vendor/`) roundtripped per-form through clj→m1clj→clj. JVM only. |
 | `meme/vendor_cross_check_test` | Vendor parity gate: clj-lang's parse output compared against `clojure.core/read-string` on the vendored libraries; baseline 0 divergences. JVM only. |
 | `meme/trivia_conservation_test` | G1 gate: every writer (format, to-clj, to-m1clj, to-m2clj) in every guest conserves comments, `#_` markers and forms — over the vendor corpus and repo sources, and over seeds with trivia inserted at every token boundary. Characterization tier: known losses are rows tagged by finding id. JVM only. |
+| `meme/metadata_conservation_test` | G2 gate: random metadata at random positions (special-form slots included) survives every guest's form printer, and metadata holding `#?`, a syntax-quote or `0xFF` reaches `eval` as the host value (JVM). Characterization tier: known losses are excluded by named predicate and pinned by explicit rows. |
+| `meme/host_differential_test` | G3 gate: one generated token table (numbers × terminators, chars, strings, keywords, symbols, namespaced maps, tags, regexes, comment terminators) read by both toolkit readers and by the host — `clojure.core/read` on the JVM, `cljs.tools.reader` on ClojureScript. Characterization tier: disagreements are rules tagged by finding id. |
 | `meme/tools/parser_test` | Generic Pratt parser engine: grammar-driven scanning, precedence, depth guards. |
 | `meme/tools/lexer_test` | Scanlet builders (wrappers that turn consume-fns into scanlet nodes). |
 | `meme/tools/run_test` | Generic run pipeline (grammar-agnostic): the split-units/prepare-unit loop, error paths, custom eval-fn halt semantics. |

@@ -580,6 +580,23 @@ the batch-by-batch record.*
 
 ### Internal
 
+- **G2, G3, G4: the metadata, host and load gates.** G2
+  (`meme.metadata-conservation-test`) puts random metadata at random
+  positions — a `let` bindings vector, a `defn` name, a quoted form — through
+  every guest's form printer and back, and checks that metadata holding `#?`,
+  a syntax-quote or `0xFF` reaches `eval` as host values. G3
+  (`meme.host-differential-test`) reads one generated table of 4,000+ tokens
+  with both toolkit readers and with the host's own reader, on the JVM and
+  on ClojureScript. G4 (`e2e.load-parity-test`) loads a guest file and its
+  `.clj` twin in a fresh JVM and compares what `clojure.core/load` would
+  have established. All three are characterization tiers: today's
+  disagreements are named by finding id (C3, C6, H2, H3, H7, H12, H13, M11,
+  M12, M14, M22, M23, M24 and the lexical lows) and must flip when fixed.
+  G3 found two ClojureScript divergences the review had not listed: octal
+  escapes (`\o101`, `"\101"`) are rejected (G3-1), and hex, octal, radix,
+  `N`, `M` and ratio literals are refused where ClojureScript's reader reads
+  them (G3-2).
+
 - **G5: no gate passes having tested nothing** (T1, T2). The vendor parity
   gate passed with zero files — an uninitialised submodule in a fresh clone
   or a git worktree — so it was green while checking nothing; a missing or
