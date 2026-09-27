@@ -20,8 +20,9 @@
 
 | Phase | State | Commits |
 |---|---|---|
-| 0 | Landed: checkpoint (D-1, with T3), gates G1–G5, C1, C2, H8/M20/M21, T1/T2; its adversarial review's findings closed (item 8 below) | `c7519ff` checkpoint, `2143818` G1, `358579f` C1, `e79e8aa` C2, `5e38aec` H8/M20/M21, `da1079e` G5, `c2c5315` G2–G4, then the review commit |
-| 1–8 | Not started | — |
+| 0 | Landed: checkpoint (D-1, with T3), gates G1–G5, C1, C2, H8/M20/M21, T1/T2; its adversarial review's findings closed (item 8 below) | `c7519ff` checkpoint, `2143818` G1, `358579f` C1, `e79e8aa` C2, `5e38aec` H8/M20/M21, `da1079e` G5, `c2c5315` G2–G4, `f7ac9e6` review |
+| 1 | Landed: one reader (`cst-reader` deleted; `step-read` is build → lower), P1-1, M5, M8, AST-10, AST-11 (by deletion), AST-12, READ-14, H1 in part, `:read-cond` refused by `clj->forms`; its adversarial review's findings closed (Phase 1 item 8 below) | `d1e7f07` one reader, `4380e4e` review |
+| 2–8 | Not started | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
 plans. Each changes what a later phase has to do.
@@ -114,6 +115,91 @@ plans. Each changes what a later phase has to do.
    not in the review; G1's corpus tier skipped the file because it did not
    read). See Phase 1.
 
+Corrections measured while executing Phase 1.
+
+1. **P1-1 reverses a decision, in tooling mode too.** Reading a map that
+   holds a `#?@` in tooling mode used to throw, for parity with Clojure's
+   `:read-cond :preserve`, and a scar pinned it. That rejection is what kept
+   `meme format`, `to-clj` and `to-m1clj` off valid `.cljc` files. Tooling
+   forms now hold the `CljDeferredMap` the eval path builds, and so does an
+   even-count map (`{:k #?@(…)}`), which used to come back as a plain map
+   with the conditional as a key. Phase 3 splices during lowering in eval
+   mode only; tooling mode has no platform and keeps the record.
+2. **The form printers had never printed a `CljDeferredMap`.** No tooling
+   path produced one, so all three wrote it as a record's fields
+   (`{:items […] :qual-ns nil}`). Each has a branch now.
+3. **G1's corpus tier skipped what it could not read, silently.** Four P1-1
+   files hid there through Phase 0. It now names the files it cannot read
+   (one: a deliberately broken fixture) and fails on any other.
+4. **H1 is closed in part.** `%` in metadata, and in a discard inside the
+   body's calls, counts toward arity on every path. A discard written
+   directly in the `#()` body is dropped by build before arity is counted —
+   the D4 drop — and is pinned known-bad for Phase 2.
+5. **M8 is a token, not a special case.** The end-of-input error node
+   carries a zero-width `:eof` token; every consumer that reads a node's
+   token gets a position without knowing about end of input.
+6. **M5 was worse than reported**, as measured before planning: a single
+   `##NaN` in a set crashed, on every path. Its first fix counted every NaN
+   as one sentinel key and was wrong both ways (item 8, R4).
+7. **L3 re-measured.** Three JVMs per tree on `async.clj`: parse 10.4–12.5
+   ms, `cst-reader` 1.3–2.3 ms, build+lower 4.2–7.2 ms, the same in both
+   trees. One reader costs 3–4 ms per 46 KB, as planned, but that is 20–25%
+   of parse+read, not 12%: the planning run's parse was colder (19.3 ms).
+   Under Babashka the reader went from 3.4 to 13.9 ms against a 105 ms parse,
+   about +15% overall. Against a load it is small: on medley's `core.cljc`
+   (24 KB) the toolkit's whole read takes 12.3 ms, and `Compiler/load` 28.3
+   ms, 1.3 ms of it reading. The parser, not the reader, is the cost — about
+   ten times Clojure's reader. No phase addresses that; it is recorded, not
+   planned.
+8. **Phase 1's adversarial review** found no eval-path regression: about
+   9,150 corpus forms and 25,940 generated inputs read identically in both
+   trees apart from the positions AST-11 and READ-14 change, and 161 of the
+   generated rows moved toward Clojure. It reproduced six findings, fixed in
+   the review commit, each with a regression test measured failing on
+   `d1e7f07`:
+   - **R1 — the formatter paired a map's items straight across a `#?@`**
+     (medium). The splice's width set the value column, and every entry
+     after it put its value in the key column: `m1clj_lang/api.cljc`
+     formatted with 15 lines over 100 columns. P1-1 had made these files
+     formattable. Build groups a map's items with `nodes/map-entries`, in
+     which a splice is an entry of its own; the printers' forms path uses the
+     same function, and only a key/value pair sets the column.
+   - **R2 — `forms->clj` of a syntax-quoted deferred map** printed the
+     record's fields as its entries. The expander quotes it whole, as it
+     quotes a reader conditional in tooling mode. That is Clojure's
+     `:preserve`, and it is not evaluation-faithful: the output evaluates to
+     a map holding `(clojure.core/unquote x)`. Pushing the expansion into each
+     branch would be, except for a `#:ns{…}` whose keys qualify after the
+     splice; Phase 3 decides.
+   - **R3 — materializing a spliced map dropped the user's `:line` and
+     `:file`**: its position rode as `:line`/`:col` metadata, where the user's
+     metadata lands too. It has a key of its own now.
+   - **R4 — the M5 fix counted every NaN as one key, `::nan`**: a set of
+     `##NaN` and that keyword was a duplicate, and `[##NaN]` twice was not.
+     Clojure reads every `##NaN` as one boxed Double and compares keys
+     identity first; the resolver returns one box, and `find-duplicate`
+     compares through hash sets (an array map's lookup never tests
+     identity). On ClojureScript two NaNs are two keys, as in
+     `cljs.tools.reader`.
+   - **R5 — stale text**: `design-decisions.md` and `PRD.md` still called a
+     `#?@` in a map a read-time error; CI named `cst-reader`; test comments
+     described two readers. `reader_test` defined the same helper twice.
+   - **R6 — the CHANGELOG claimed more than the fix**: an error lowering
+     raises inside a discard a prefix operator stepped over
+     (`@#_ #{1 1} z`) is still dropped on every path, because that discard
+     is trivia and never lowered. Phase 2's `lower-trivia-discards!` closes
+     it.
+
+   Also from the review: G1's corpus now comes from the registry's extension
+   table (four guest-extension files it never read) and runs the m2clj
+   writers over the m1clj files (they had never run on the corpus). Three
+   findings predate Phase 1 and move to later phases: duplicate detection
+   looks through notation only at the top level, so `{[\A] 1 [\u0041] 2}`
+   loses a value (Phase 6); a `#?@` nested inside metadata reaches `eval`
+   (C3, Phase 3); and the form printers drop metadata the user writes under a
+   position key, `^{:line 5}`, which G2's generator excludes by design
+   (Phase 7).
+
 ## Contents
 
 1. [Measured before planning](#measured-before-planning): the load-bearing facts, each checked.
@@ -139,7 +225,7 @@ against the working tree on 2026-09-27.
 |---|---|---|---|
 | L1 | There are two complete readers: `m1clj->forms`, `clj->forms` and the vendor parity gate use build→lower; `run`, the REPL and the loader use `cst-reader` | Read `m1clj_lang/api.cljc:84`, `parser/api.cljc:78`, `stages.cljc:121`, `clj/run.clj:244`, `clj/repl.clj:31`, `test_util.clj:276` | **True** |
 | L2 | The reader validated against Clojure (`vendor_cross_check`, 0 divergences) is the AST path, not the eval path | `test_util.clj:276` calls `clj-parser/clj->forms` | **True** |
-| L3 | build→lower is fast enough to be the only reader | core.async `async.clj` (46 KB), 20 runs: parse 19.3 ms, cst-reader 4.2 ms, build+lower 7.0 ms; outputs `=` | **True**: +2.8 ms, about 12% of parse+read |
+| L3 | build→lower is fast enough to be the only reader | core.async `async.clj` (46 KB), 20 runs: parse 19.3 ms, cst-reader 4.2 ms, build+lower 7.0 ms; outputs `=` | **True**: +2.8 ms, about 12% of parse+read (20–25% re-measured in Phase 1; see Status) |
 | L4 | Atoms (numbers, chars, regex, tags, `::kw`) are resolved in `lower`, not `build` | `lower.cljc:87-110, 263-266` | **True**: a branch never lowered is never resolved |
 | L5 | The AST holds metadata as a child node (`CljMeta`), so any lowering recursion visits it | `lower.cljc:272` `lower-meta` lowers `:chain` | **True** |
 | L6 | The parser already has a discard-transparent operand fetch | `parser.cljc:286-313` `parse-operand` with grammar `:transparent-nodes` | **True** |
@@ -608,6 +694,7 @@ rows.
    - `#(#_dead inc(%))` round-trips (the D4 residual).
    - `[#_#_ a #_b c d]` → `[d]`.
    - `#(#_%2 vector(%1))` has arity 2 on every path.
+   - `@#_ #{1 1} z` and `'#_ ::nosuch/k z` are errors, as in Clojure (R6).
 
 ### Phase 3 — Evaluation is a lowering mode
 
@@ -621,6 +708,10 @@ rows.
      this phase decides to return to Clojure's `:preserve`, which rejects
      `{#?@(:clj [:a 1])}` as odd — at the cost of `meme format` refusing a
      file Clojure's `:allow` reads.
+   - Tooling mode's syntax-quote expansion (`forms->clj`) quotes a
+     conditional, or a deferred map, whole (R2). Decide whether to push the
+     expansion into each branch instead, which evaluates as the source does;
+     a `#:ns{…}` whose keys qualify after the splice is the case to solve.
 2. **Feature-key validation happens in build,** because it is syntactic and
    Clojure checks it at read time: a key must be a keyword, and `:else` is
    reserved (M16).
@@ -693,7 +784,9 @@ rows.
 Implement the I7 table:
 - Records: `resolve.cljc:555-565` (H10).
 - Duplicate checks: host constructors, replacing lower's `find-duplicate`
-  (M5 is final here).
+  (M5 is final here). A key compares through its notation at every depth:
+  `{[\A] 1 [\u0041] 2}` and `#{{:a 0xFF} {:a 255}}` are duplicates in
+  Clojure, and today lose an entry (Phase 1 review).
 - ClojureScript regex: `resolve.cljc:448` and `values.cljc:10` (M23).
 - ClojureScript `#inst`: `resolve.cljc:605` (H13).
 - `default-resolve-symbol`: `run.clj:48-52` (M18) and the `__auto__`
@@ -709,6 +802,10 @@ Implement I4 in each printer separately (sovereignty):
 - The metadata wrapper at the two bypassing paths: M11, M12.
 - Flat-only alignment: M9.
 - No truncation: M10.
+- Metadata under a position key: the form printers drop `^{:line 5}` and
+  `^{:file "a"}` because `strip-internal-meta` cannot tell the user's
+  `:line` from the reader's (Phase 1 review). G2 excludes those keys from its
+  generator; the fix includes them.
 - **Verify:** G1 and G2 are fully green.
 
 ### Phase 8 — Docs, tests, CI
