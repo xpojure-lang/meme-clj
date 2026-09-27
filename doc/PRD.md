@@ -139,6 +139,8 @@ differ between guests.
 | R37 | `#_` is transparent to a prefix reader macro's operand: `'#_a b` is `(quote b)`, and the discard text is written back in place | Done |
 | R38 | Requiring any guest entry point (`<lang>-lang.run` / `.repl`) registers the lang, so an embedder gets guest-extension `require` for free | Done |
 | R39 | An anon-fn parameter inside a syntax-quote is gensymmed per anon-fn form, not namespace-qualified, so a syntax-quoted `#()` compiles | Done |
+| R40 | A stacked discard (`#_#_ a b`) keeps every marker and every operand through read→print→read: `CljDiscard` carries the earlier operands in `:stacked`. A comment BETWEEN the markers is not yet kept (see Known limitations) | Done |
+| R41 | A discarded form is READ before it is thrown away, as `clojure.core` reads it: an error inside `#_` is still an error, and an unterminated form inside `#_` is incomplete input rather than a complete unit. Three kinds of discard are not yet read (see Known limitations) | Done |
 
 ### Printer
 
@@ -248,6 +250,21 @@ m1clj rules inside. No opaque regions.
 
 
 ## Known limitations
+
+- **Discards: four gaps remain after the stacked-discard fix.** Each is
+  scheduled in `doc/remediation-plan-2026-09-26.md`, and none of them
+  changes the forms a program reads.
+  - A comment between stacked markers (`#_ ;; c` + newline + `#_ 1 2`) is
+    deleted by the formatter. Comments on the operands are kept. (H4,
+    Phase 2.)
+  - A discard stepped over by a prefix operator is not read, so
+    `'#_{:a 1 :a 2} y` is `(quote y)` rather than a duplicate-key error. (M1,
+    Phase 2.)
+  - A discard directly inside a guest `#()` is read by the runner but not by
+    `m1clj->forms`. (M2, Phases 1–2.)
+  - Errors raised after reading, such as `~@` directly under a syntax-quote,
+    are not raised inside a discard, because discards are dropped before
+    syntax-quote expansion. (Phase 3.)
 
 - **ClojureScript: some value types unsupported.** Ratio literals
   (`1/2`), BigInt (`42N`), and BigDecimal (`42M`) are JVM/Babashka only.

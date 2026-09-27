@@ -81,7 +81,7 @@
                (nodes/->CljSyntaxQuote inner p tr)
                (nodes/->CljUnquote inner p tr)
                (nodes/->CljUnquoteSplicing inner p tr)
-               (nodes/->CljDiscard inner p tr)
+               (nodes/->CljDiscard inner p tr nil)
                (nodes/->CljAnonFn inner 1 p tr [])]]
     (doseq [n cases]
       (testing (str (type n))
@@ -90,6 +90,21 @@
               rebuilt (nodes/rebuild n [inner2])]
           (is (= (type n) (type rebuilt)))
           (is (= [inner2] (nodes/children rebuilt))))))))
+
+(deftest stacked-discard-node-protocol
+  ;; `#_#_ a b` is two discards behind two markers. The earlier operands ride
+  ;; in `:stacked` and must be reachable as children, or a walker rebuilds the
+  ;; node without them and the printer writes the shorter source back out.
+  (let [a (atom-sym "a")
+        b (atom-sym "b")
+        n (nodes/->CljDiscard b p tr [a])]
+    (is (= [a b] (nodes/children n)))
+    (let [a2 (atom-sym "a2")
+          b2 (atom-sym "b2")
+          rebuilt (nodes/rebuild n [a2 b2])]
+      (is (= [a2 b2] (nodes/children rebuilt)))
+      (is (= [a2] (:stacked rebuilt)))
+      (is (= b2 (:form rebuilt))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Compound nodes.
@@ -180,6 +195,18 @@
   (testing "different record types — not ast="
     (is (not (nodes/ast= (nodes/->CljList [(atom-sym "a")] p tr [])
                          (nodes/->CljVector [(atom-sym "a")] p tr []))))))
+
+(deftest ast=-recurses-into-stacked-discard-operands
+  ;; Scar (M3, 2026-09-26 review). `:stacked` holds child nodes but was
+  ;; missing from `child-bearing-keys`, so `ast=` compared it with plain `=`,
+  ;; positions and trivia included: `#_#_ a b` and `#_#_  a b` were unequal.
+  (let [at (fn [n pos] (nodes/->CljSymbol n nil pos []))]
+    (testing "earlier operands at different positions — still ast="
+      (is (nodes/ast= (nodes/->CljDiscard (at "b" p) p tr [(at "a" p)])
+                      (nodes/->CljDiscard (at "b" p2) p2 [] [(at "a" p2)]))))
+    (testing "a different earlier operand — not ast="
+      (is (not (nodes/ast= (nodes/->CljDiscard (at "b" p) p tr [(at "a" p)])
+                           (nodes/->CljDiscard (at "b" p) p tr [(at "z" p)])))))))
 
 (deftest ast=-default-equality-includes-pos
   (testing "= (defrecord default) IS strict about pos/trivia"

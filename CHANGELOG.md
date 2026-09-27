@@ -128,6 +128,36 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Fixed
 
+*Tier 1 of the 2026-09-17 second-opinion review — the two data-loss findings.*
+
+- **The formatter no longer deletes stacked discards.** `[#_#_ 1 2 3]`
+  formatted to `[#_2 3]` in all three guests, losing the first discarded form
+  and any comment written inside it. `meme format` is in-place by default, so
+  the loss went to disk. The parselet had always recorded the stacking on the
+  CST (`:extra-tokens` / `:discarded-forms`), but `ast/build`'s `:discard`
+  branch built `CljDiscard` from `:form` alone and `CljDiscard` had nowhere to
+  put the rest. The node gained a `:stacked` FIELD — a field, not trivia,
+  because these are parsed operands that a walker has to be able to rebuild —
+  and each guest's printer renders N+1 markers followed by the operands in
+  source order. A comment on any operand now survives. A comment *between*
+  the markers (`#_ ;; c` + newline + `#_ 1 2`) is still deleted; it closes
+  with the discard redesign in the 2026-09-26 remediation plan.
+
+- **A discarded form is read before it is thrown away**, as `clojure.core`
+  reads it. Both `cst-reader/read-forms` and `ast/lower/ast->forms` dropped
+  `:discard` nodes *before* anything read their contents. The visible cost was
+  in the REPL: `#_do(` classified as complete, the prompt came back, and the
+  next line — written by the user inside the discard — was read as a top-level
+  form of its own and EVALUATED. `println("discarded")` printed. Errors inside
+  a discard now surface too, so `#_{:a 1 :a 2}` is a duplicate-key error and
+  `#_::nosuch/kw` an invalid-token error, matching Clojure; the `::alias/kw`
+  divergence recorded in `doc/design-decisions.md` is closed by the same
+  change. The drop is by node type, never by a nil return — `nil` is a
+  perfectly good child. Three kinds of discard are still not read: one
+  stepped over by a prefix operator (`'#_{:a 1 :a 2} y`), one directly inside
+  a guest `#()` on the `m1clj->forms` path, and errors raised after reading
+  (`` #_`~@x ``). `doc/PRD.md` lists them under Known limitations.
+
 *The 14 findings of the 2026-09-17 review. The review and its remediation
 plan were removed from `doc/` once the work landed; both are in git history
 at `2edeeeb`, and the ten batch commits between `b9d1662` and `26794d1` are

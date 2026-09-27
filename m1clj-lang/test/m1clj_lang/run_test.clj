@@ -485,25 +485,35 @@
           "an unresolved tag would come back as #f8tag [1 2] — that was the bug"))))
 
 ;; ---------------------------------------------------------------------------
-;; Known divergence, pinned so it cannot change silently: `clojure.core` READS
-;; a discarded form before throwing it away, so `#_::nosuch/kw` throws there.
-;; The toolkit filters `:discard` CST nodes before `read-node` sees them, so it
-;; does not. The gap predates this batch; strict `::alias` resolution is only
-;; what made it observable, since before RC2b nothing inside a discard could
-;; fail. Closing it means reading discarded forms, which changes error behavior
-;; for every construct — that belongs with RC5-discard, not with the resolver.
-;; See doc/design-decisions.md, "Known divergences from Clojure's reader".
+;; DIVERGENCE CLOSED: `clojure.core` READS a discarded form before throwing it
+;; away, so `#_::nosuch/kw` throws there. The toolkit used to filter `:discard`
+;; CST nodes before `read-node` saw them, so it did not — this deftest pinned
+;; the gap under the name `a-discarded-auto-keyword-is-not-validated`, and the
+;; note said closing it "means reading discarded forms, which changes error
+;; behavior for every construct". That is what the discard-read fix does, on
+;; both paths (`cst-reader/read-node` and `ast/lower`), so the row is flipped
+;; here rather than deleted.
+;;
+;; The observable consequence is bigger than one keyword: an unterminated form
+;; inside a discard is now INCOMPLETE input, so the REPL keeps reading instead
+;; of returning to the prompt and evaluating the next line as though it were
+;; not inside the discard.
 ;; ---------------------------------------------------------------------------
 
-(deftest a-discarded-auto-keyword-is-not-validated
+(deftest a-discarded-auto-keyword-is-validated
   (testing "clojure.core rejects it"
     (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
                           (read-string "#_::nosuch/kw 42"))))
-  (testing "the toolkit does not — measured divergence, not an accident"
-    (is (= 42 (run/run-string "#_::nosuch/kw 42" {:install-loader? false}))))
+  (testing "and so does the toolkit — the discard is read, then dropped"
+    (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
+                          (run/run-string "#_::nosuch/kw 42" {:install-loader? false}))))
   (testing "outside a discard the two agree"
     (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
-                          (run/run-string "::nosuch/kw" {:install-loader? false})))))
+                          (run/run-string "::nosuch/kw" {:install-loader? false}))))
+  (testing "a WELL-FORMED discard is still discarded, not evaluated"
+    (is (= 42 (run/run-string "#_::nosuch 42" {:install-loader? false})))
+    (is (= 42 (run/run-string "#_throw(ex-info(\"boom\" {})) 42"
+                              {:install-loader? false})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: a syntax-quoted #() compiles (F6)

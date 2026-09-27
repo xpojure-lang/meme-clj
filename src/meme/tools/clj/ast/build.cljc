@@ -313,7 +313,12 @@
       (nodes/->CljUnquoteSplicing (cst->ast-node (:form node) opts) pos trivia)
 
       :discard
-      (nodes/->CljDiscard (cst->ast-node (:form node) opts) pos trivia)
+      ;; `:discarded-forms` are the operands of the stacked `#_` markers the
+      ;; parselet consumed ahead of `:form` (`#_#_ a b` → stacked [a], form b).
+      ;; Dropping them here deleted the user's source on the way back out
+      ;; through the printer, which `meme format` writes to disk in place.
+      (nodes/->CljDiscard (cst->ast-node (:form node) opts) pos trivia
+                          (mapv #(cst->ast-node % opts) (:discarded-forms node)))
 
       :tagged
       (let [tag-raw (:raw (:token node))

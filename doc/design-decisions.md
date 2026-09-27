@@ -801,16 +801,37 @@ The printer accesses the regex pattern via `.pattern` (JVM) or `.-source` (CLJS)
 
 Programmatically constructed symbols containing whitespace, parentheses, or other syntax-significant characters (e.g., `(symbol "foo bar")`) cannot be faithfully printed and re-parsed. Clojure has no escape syntax for symbols — `pr-str` returns the same as `str` for symbols. This means such symbols print as raw text which re-parses as different forms: `(symbol "foo\nbar")` → `foo\nbar` → two symbols `foo` and `bar`. This matches Clojure's own limitation and affects all Clojure-based syntax tools.
 
-### `::alias/kw` inside `#_` is not validated
+### A discarded form is READ, then thrown away (divergence closed)
 
-`clojure.core/read-string` READS a discarded form before throwing it away, so
-`#_::nosuch/kw 42` throws `Invalid token: ::nosuch/kw`. The toolkit filters
-`:discard` CST nodes before `read-node` ever sees them, so the same input
-yields `42`. The gap has always existed; strict `::alias` resolution (RC2b) is
-what made it observable, because before that nothing inside a discard could
-fail. Closing it means reading discarded forms, which changes error behavior
-for every construct, not just keywords — it belongs with the discard work in
-RC5-discard, not with the resolver.
+`clojure.core/read-string` reads the form behind `#_` with the full reader and
+only then discards it, so `#_::nosuch/kw 42` throws `Invalid token`. The
+toolkit used to filter `:discard` CST nodes before `read-node` ever saw them,
+so the same input yielded `42`. That was recorded here as a known divergence,
+with the note that closing it "changes error behavior for every construct, not
+just keywords".
+
+It is closed. Both paths now read the discarded operands for their errors and
+then drop them: `cst-reader/read-node`'s `:discard` branch yields the
+`no-match` sentinel that `splice-and-filter` already removed, and `ast/lower`
+gained `lower-discard!`. The drop is by node type, never by a nil return —
+`nil` is a perfectly good child.
+
+**The consequence that motivated the change** was not the keyword. An
+unterminated form inside a discard is now INCOMPLETE input. Before, `#_do(`
+classified as complete: the REPL returned to the prompt, and the next line the
+user typed — which belonged inside the discard — was read and evaluated as a
+top-level form of its own. A discard that swallows a line is a formatting
+annoyance; a discard that *executes* it is not.
+
+Errors inside a discard now surface for the constructs both readers walk:
+`#_{:a 1 :a 2}` is a duplicate-key error, as it is in Clojure. Not yet for
+every construct. A discard stepped over by a prefix operator (`'#_{:a 1 :a 2}
+y`) is parked on the operand and never read. A discard directly inside a
+guest `#()` is read by `cst-reader` but filtered out before `ast/lower` sees
+it. And an error raised after reading (`` #_`~@x ``) never fires, because
+discards are dropped before syntax-quote expansion. All three close when a
+discard becomes trivia that carries a form, read by the one reader (the
+2026-09-26 remediation plan, invariants I1 and I2).
 
 ### Inline comments on primitive values — form path vs AST path
 

@@ -165,6 +165,31 @@
       (is (= "" err))
       (is (not (str/includes? out "foo"))))))
 
+(deftest session-does-not-evaluate-inside-an-unfinished-discard
+  ;; Scar tissue. `#_do(` used to classify as :complete, because `read-forms`
+  ;; dropped `:discard` CST nodes before anything read their contents. The
+  ;; prompt came back and the NEXT line — which the user wrote inside the
+  ;; discard — was read as a top-level form of its own and evaluated.
+  ;; "discarded" was printed by a REPL that had been told not to run it.
+  (testing "an unfinished discard continues; the next line does not execute"
+    (let [{:keys [out err]} (session ["#_do(" "println(\"discarded\")"])]
+      (is (not (str/includes? out "discarded"))
+          "the line inside the discard must not be evaluated")
+      (is (str/includes? out "  .. ") "it is a continuation, not a complete unit")
+      (is (= "" err))))
+  (testing "closing the discard discards it — still nothing evaluated"
+    (let [{:keys [out err]} (session ["#_do(" "println(\"discarded\"))"])]
+      (is (not (str/includes? out "discarded")))
+      (is (= "" err))))
+  (testing "the same code OUTSIDE a discard does run — the control"
+    (let [{:keys [out]} (session ["do(" "println(\"live\"))"])]
+      (is (str/includes? out "live"))))
+  (testing "other unfinished shapes inside a discard continue too"
+    (doseq [src ["#_[" "#_{" "#_#_do("]]
+      (let [{:keys [out err]} (session [src])]
+        (is (= "" err) src)
+        (is (str/includes? out "  .. ") src)))))
+
 (deftest session-malformed-reports-immediately
   (testing "a malformed token is an error, not a continuation"
     (doseq [src ["1/" ")"]]

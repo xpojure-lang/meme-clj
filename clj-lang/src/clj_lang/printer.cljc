@@ -152,6 +152,25 @@
 (def ^:private doc-unquote     (render/text "~"))
 (def ^:private doc-unquote-splicing (render/text "~@"))
 
+(defn- discard-doc
+  "Render a `CljDiscard`, stacked markers included.
+
+   Clojure reads `#_#_ a b` as two discards, so the node carries `a` in
+   `:stacked` and `b` in `:form`. Emit one `#_` per discarded operand, then
+   the operands in source order. `to-doc-inner` is threaded in because it is
+   defined below this point in the mutual-recursion block."
+  [node ctx to-doc-inner]
+  (let [stacked (:stacked node)
+        markers (render/text (apply str (repeat (inc (count stacked)) "#_")))]
+    (if (seq stacked)
+      (render/doc-cat
+        markers
+        (reduce (fn [acc f]
+                  (render/doc-cat acc (to-doc-inner f ctx) doc-space))
+                nil stacked)
+        (to-doc-inner (:form node) ctx))
+      (render/doc-cat markers (to-doc-inner (:form node) ctx)))))
+
 ;; ---------------------------------------------------------------------------
 ;; Sequence realization guard
 ;; ---------------------------------------------------------------------------
@@ -535,8 +554,10 @@
           (to-doc-form fn-form ctx))))
 
     (instance? CljDiscard node)
-    ;; #_ form — emit `#_` prefix + recurse.
-    (render/doc-cat (render/text "#_") (to-doc-inner (:form node) ctx))
+    ;; #_ form — emit `#_` prefix + recurse. A stacked discard (`#_#_ a b`)
+    ;; carries its earlier operands in `:stacked`: N+1 markers up front, then
+    ;; the operands in source order.
+    (discard-doc node ctx to-doc-inner)
 
     ;; --- Compound nodes --------------------------------------------------
 

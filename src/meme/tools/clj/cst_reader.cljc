@@ -189,15 +189,12 @@
      :cljs (satisfies? IWithMeta v)))
 
 (defn- read-children
-  "Read a vector of CST child nodes into Clojure forms. Discards are
-  filtered (their target already came through as :form). Splices #?@
-  results and filters no-match sentinels."
+  "Read a vector of CST child nodes into Clojure forms. Discards are read for
+  their errors and then dropped by the `no-match` sentinel their branch
+  returns. Splices #?@ results and filters no-match sentinels."
   [children opts]
   (splice-and-filter
-    (into []
-          (comp (remove #(= :discard (:node %)))
-                (map #(read-node % opts)))
-          children)))
+    (into [] (map #(read-node % opts)) children)))
 
 ;; ---------------------------------------------------------------------------
 ;; Node reading
@@ -353,8 +350,18 @@
       (list 'var form))
 
     :discard
-    ;; Discards at top level — read-forms filters them
-    nil
+    ;; Clojure's reader READS the form behind `#_` with the full reader and
+    ;; only then throws it away, so an error inside a discard is still an
+    ;; error. Filtering the node out BEFORE reading it made `#_do(` look like
+    ;; a complete top-level unit: the REPL returned to the prompt and then
+    ;; evaluated the following line, although that line was inside the
+    ;; discard. Read for effect, then yield the sentinel so
+    ;; `splice-and-filter` drops it — the discard still produces no form.
+    ;; `:discarded-forms` are the operands of a stacked `#_#_ a b`; they are
+    ;; discarded too, and they are validated for the same reason.
+    (do (run! #(read-node % opts) (:discarded-forms node))
+        (read-node (:form node) opts)
+        no-match)
 
     :tagged
     (let [tag-raw (:raw (:token node))
@@ -468,15 +475,12 @@
 
 (defn read-forms
   "Read a vector of CST nodes into a vector of Clojure forms.
-   Filters out discard nodes and no-match sentinels at the top level,
-   and splices #?@ results."
+   Discards are read (so an error inside one is still an error) and then
+   dropped along with the no-match sentinels, and #?@ results are spliced."
   ([cst] (read-forms cst nil))
   ([cst opts]
    (let [forms (splice-and-filter
-                 (into []
-                       (comp (remove #(= :discard (:node %)))
-                             (map #(read-node % opts)))
-                       cst))]
+                 (into [] (map #(read-node % opts)) cst))]
      (if-let [trailing (:trivia/after (meta cst))]
        (let [ws (apply str (map :raw trailing))]
          (with-meta forms {:trailing-ws ws}))

@@ -242,11 +242,13 @@
    ["((#_a #_b) x)"       "()(x)"              "()(x)"              "((#_a #_b) x)"]
    ["{:k (#_a #_b)}"      "{:k ()}"            "{:k ()}"            "{:k (#_a #_b)}"]
    ["#_a (f x)"           "#_a\n\nf(x)"        "#_a\n\nf(x)"        "#_a\n\n(f x)"]
-   ;; Out of scope: the CST carries the stacking (parselets.cljc:126) but
-   ;; ast/build.cljc:287-288 drops it and CljDiscard has no field for it, so
-   ;; the INNER operand is still lost in every guest. The outer one now
-   ;; survives, which is why this row moved at all.
-   ["#_#_a b c"           "#_b\n\nc"           "#_b\n\nc"           "#_b\n\nc"]
+   ;; Stacked discards. `CljDiscard` now carries the earlier operands in
+   ;; `:stacked`, so every marker and every discarded form survives the AST
+   ;; round trip in all three guests. Before that the inner operand — and any
+   ;; comment inside it — was deleted, and `meme format` wrote the loss to disk.
+   ["#_#_a b c"           "#_#_a b\n\nc"       "#_#_a b\n\nc"       "#_#_a b\n\nc"]
+   ["[#_#_ 1 2 3]"        "[#_#_1 2 3]"        "[#_#_1 2 3]"        "[#_#_1 2 3]"]
+   ["[#_#_#_ 1 2 3 4]"    "[#_#_#_1 2 3 4]"    "[#_#_#_1 2 3 4]"    "[#_#_#_1 2 3 4]"]
    ;; `#()` from CLOJURE source: the clj parser hands the anon-fn a single
    ;; list child, so the discard lives inside that CljList and the printers
    ;; recover it. From *guest* source the discard never enters the AST at

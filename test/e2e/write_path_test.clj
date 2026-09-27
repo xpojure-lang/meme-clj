@@ -719,6 +719,15 @@
       (let [f (put! d "a.m1clj" "; a\nprintln(1)\n")]
         (is (= 0 (:exit (bb-meme "format" f))))
         (is (str/includes? (txt f) "; a")))))
+  (testing "a STACKED discard keeps both operands on disk"
+    ;; `#_#_ a b` is two discards. The AST carried only the second, so
+    ;; `meme format` — in place by default — wrote the first one out of the
+    ;; user's file. Asserted on the bytes, because that is where the loss was.
+    (with-dir [d]
+      (let [f (put! d "a.m1clj" "def(xs [#_#_ 1 2 3])\n")]
+        (is (= 0 (:exit (bb-meme "format" f))))
+        (is (= "def( xs [#_#_1 2 3])\n" (txt f)))
+        (is (= 0 (:exit (bb-meme "format" f "--check"))) "and --check agrees"))))
   (testing "a discard-only file is a fixed point, not an empty file"
     ;; It used to reach `format-*`'s no-forms branch because the printer
     ;; filtered the discard out and left no children. It is now printed.

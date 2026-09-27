@@ -1115,3 +1115,48 @@
     (is (= "^{:a 1} x" (lang/format-m1clj "^{:a 1} x" {})))
     (is (= "^::auto x" (lang/format-m1clj "^::auto x" {})))
     (is (= "^String x" (lang/format-m1clj "^String x" {})))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: a STACKED discard (`#_#_ a b`) keeps every operand.
+;;
+;; Clojure reads `#_#_ a b` as `#_a #_b` — two discards, two forms. The
+;; parselet consumed the whole run into ONE `:discard` CST node, parking the
+;; earlier operands under `:discarded-forms`; `ast/build` then built
+;; `CljDiscard` from `:form` alone and the earlier operands were gone. So
+;; `[#_#_ 1 2 3]` formatted to `[#_2 3]`: the first discarded form, and any
+;; comment written inside it, deleted. `meme format` is in-place by default,
+;; so that loss went to disk.
+;;
+;; The fix is a `:stacked` FIELD on the node, not trivia — these are parsed
+;; operands, and a walker that rebuilds the node has to be able to reach them.
+;; All three guests own the rendering; each has its own copy.
+;; ---------------------------------------------------------------------------
+
+(deftest stacked-discards-survive-formatting
+  (testing "every marker and every operand comes back, in all three guests"
+    (doseq [[guest fmt] [["m1clj" #(lang/clj->m1clj %)]
+                         ["m2clj" #(m2/clj->m2clj %)]
+                         ["clj"   #(clj-lang/format-clj % {:style "flat"})]]]
+      (testing guest
+        (is (= "[#_#_1 2 3]" (fmt "[#_#_ 1 2 3]")))
+        (is (= "[#_#_#_1 2 3 4]" (fmt "[#_#_#_ 1 2 3 4]")))
+        (is (= "#_#_a b\n\nc" (fmt "#_#_a b c")))
+        (is (= "[1 #_2 3]" (fmt "[1 #_2 3]")) "a lone discard is unchanged"))))
+
+  (testing "a comment on an earlier operand is not deleted"
+    ;; The comment leads `1`, the operand HEAD dropped. A comment in front of
+    ;; the LAST operand survived even before the fix, so it proves nothing.
+    (doseq [[guest fmt] [["m1clj" #(lang/clj->m1clj %)]
+                         ["m2clj" #(m2/clj->m2clj %)]
+                         ["clj"   #(clj-lang/format-clj % {:style "flat"})]]]
+      (is (str/includes? (fmt "[#_#_ ;; keep me\n 1 2 3]") "keep me") guest)))
+
+  (testing "the form is preserved — only the discarded text is at stake"
+    (doseq [src ["[#_#_ 1 2 3]" "[#_#_#_ 1 2 3 4]" "#_#_a b c" "{:a 1 #_#_ :b 2 :c 3}"]]
+      (is (= (lang/m1clj->forms src) (lang/m1clj->forms (lang/clj->m1clj src)))
+          (str "forms changed: " src))))
+
+  (testing "formatting is idempotent"
+    (doseq [src ["[#_#_ 1 2 3]" "[#_#_#_ 1 2 3 4]" "#_#_a b c" "{:a 1 #_#_ :b 2 :c 3}"]]
+      (let [once (lang/format-m1clj src {})]
+        (is (= once (lang/format-m1clj once {})) (str "not idempotent: " src))))))

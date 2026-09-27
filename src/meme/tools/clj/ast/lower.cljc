@@ -52,10 +52,32 @@
 (defn- discard-node? [n]
   (instance? CljDiscard n))
 
+(defn- lower-discard!
+  "Lower a `CljDiscard`'s operands for their ERRORS, then throw the values away.
+
+   Clojure's reader reads the form behind `#_` with the full reader and only
+   then discards it, so `#_{:a 1 :a 2}` is a duplicate-key error even though
+   the map never becomes a value. Skipping the node entirely — which both
+   this path and `cst-reader` used to do — let a malformed discard through
+   silently, and on the eval path it also made `#_do(` look complete to the
+   REPL. `:stacked` holds the earlier operands of a stacked `#_#_ a b`; they
+   are discarded too, and validated for the same reason."
+  [n opts]
+  (run! #(ast->form % opts) (:stacked n))
+  (ast->form (:form n) opts)
+  nil)
+
 (defn- lower-children
-  "Lower a vec of AST children to forms, filtering CljDiscard."
+  "Lower a vec of AST children to forms. Discards are lowered for their errors
+   and then dropped — see `lower-discard!`. The drop is by node type, not by
+   a nil return: `nil` is a perfectly good child and must survive."
   [children opts]
-  (mapv #(ast->form % opts) (remove discard-node? children)))
+  (persistent!
+    (reduce (fn [acc c]
+              (if (discard-node? c)
+                (do (lower-discard! c opts) acc)
+                (conj! acc (ast->form c opts))))
+            (transient []) children)))
 
 ;; ---------------------------------------------------------------------------
 ;; Per-record lowering bodies — kept as plain defns so the dispatch stays
@@ -427,13 +449,13 @@
 (defn ast->forms
   "Lower a CljRoot to a vector of Clojure forms.
 
-  Mirrors `cst-reader/read-forms`: filters discard nodes at top level,
-  attaches :trailing-ws metadata when the root carries trailing trivia."
+  Mirrors `cst-reader/read-forms`: discards are lowered for their errors and
+  then dropped, and :trailing-ws metadata is attached when the root carries
+  trailing trivia."
   ([root] (ast->forms root nil))
   ([root opts]
    (let [children (:children root)
-         non-discard (remove discard-node? children)
-         forms (mapv #(ast->form % opts) non-discard)]
+         forms (lower-children children opts)]
      (if-let [trailing (seq (:trailing-trivia root))]
        (let [ws (apply str (map :raw trailing))]
          (with-meta forms {:trailing-ws ws}))

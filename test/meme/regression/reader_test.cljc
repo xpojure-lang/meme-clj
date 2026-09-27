@@ -1788,3 +1788,64 @@
        (doseq [src ["#(%foo)" "#(%-1)" "#(%1a)" "#(%01)"]]
          (is (thrown? Exception (read-string src))
              (str src " — the control itself must be rejected by Clojure"))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue: a discarded form is READ before it is thrown away.
+;;
+;; `read-forms` / `read-children` / `ast->forms` all dropped `:discard` nodes
+;; with a `remove` BEFORE anything read their contents. Two consequences:
+;;
+;;   1. The REPL. `#_do(` classified as :complete, so the prompt came back and
+;;      the next line — which belonged inside the discard — was read and
+;;      EVALUATED as a top-level form. `println("discarded")` printed.
+;;   2. Errors inside a discard vanished. `#_{:a 1 :a 2}` and `#_::nosuch/kw`
+;;      are errors in clojure.core; they were silently accepted here.
+;;
+;; The fix reads the operands for their errors, then drops them — on BOTH
+;; paths, because the cst-reader path and the AST-lowering path each carried
+;; their own filter. Dropping is by node type, never by a nil return: `nil` is
+;; a perfectly good child and must survive.
+;; ---------------------------------------------------------------------------
+
+(defn- incomplete-ex-data
+  "`:incomplete` from the ex-data of reading `src` with `read-fn`, or ::no-throw.
+   `:incomplete` is the flag the REPL's `input-state` dispatches on, so that is
+   what this asserts — the message text is incidental."
+  [read-fn src]
+  (try (read-fn src) ::no-throw
+       (catch #?(:clj Throwable :cljs :default) e
+         (:incomplete (ex-data e)))))
+
+(deftest an-unterminated-form-inside-a-discard-is-incomplete
+  (testing "incomplete input inside #_ is flagged :incomplete, so the REPL keeps reading"
+    (doseq [src ["#_do(" "#_[" "#_{" "#_\"unterminated" "#_#_do( x"]]
+      (is (true? (incomplete-ex-data lang/m1clj->forms src)) src)
+      (is (true? (incomplete-ex-data read-forms-cst src)) src)))
+  (testing "a COMPLETE discard is still complete, and still discards"
+    (doseq [[src expected] [["#_do(println(1))" []]
+                            ["#_a"              []]
+                            ["#_1 2"            [2]]
+                            ["[1 #_2 3]"        [[1 3]]]
+                            ["#_#_ 1 2 3"       [3]]]]
+      (is (= expected (lang/m1clj->forms src)) src)
+      (is (= expected (read-forms-cst src)) src))))
+
+(deftest errors-inside-a-discard-are-still-errors
+  (testing "duplicate keys inside a discard throw, matching clojure.core"
+    (doseq [src ["#_{:a 1 :a 2} 5" "[#_{:a 1 :a 2} 5]" "#_#{:a :a} 5"]]
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                            (lang/m1clj->forms src))
+          src)
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                            (read-forms-cst src))
+          src)))
+  #?(:clj
+     (testing "differential: clojure.core rejects the same inputs"
+       (doseq [src ["#_{:a 1 :a 2} 5" "[#_{:a 1 :a 2} 5]" "#_#{:a :a} 5"]]
+         (is (thrown? Exception (read-string src))
+             (str src " — the control itself must be rejected by Clojure")))))
+  (testing "nil survives as a child — the drop is by node type, not by nil return"
+    (is (= [[nil 1 nil]] (lang/m1clj->forms "[nil 1 nil]")))
+    (is (= [[nil 1 nil]] (read-forms-cst "[nil 1 nil]")))
+    (is (= [[nil nil]]   (lang/m1clj->forms "[nil #_x nil]")))
+    (is (= [nil]         (lang/m1clj->forms "#_x nil")))))

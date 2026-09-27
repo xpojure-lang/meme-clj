@@ -146,10 +146,15 @@
   (-children [_] [body])
   (-rebuild [n [c]] (assoc n :body c)))
 
-(defrecord CljDiscard [form pos trivia]
+(defrecord CljDiscard [form pos trivia stacked]
+  ;; `stacked` holds the EARLIER operands of a stacked discard (`#_#_ a b`),
+  ;; in source order, with `form` as the last one. Clojure reads `#_#_ a b` as
+  ;; `#_a #_b`, so the node covers N+1 discarded forms behind N+1 `#_` markers.
+  ;; The forms have to be fields, not trivia: they are parsed operands, and a
+  ;; formatter that could not see them deleted them on the way back out.
   AstNode
-  (-children [_] [form])
-  (-rebuild [n [c]] (assoc n :form c)))
+  (-children [_] (conj (vec stacked) form))
+  (-rebuild [n cs] (assoc n :stacked (vec (butlast cs)) :form (last cs))))
 
 ;; ---------------------------------------------------------------------------
 ;; Compound nodes.
@@ -204,7 +209,7 @@
 (def ^:private child-bearing-keys
   "Fields holding child AST nodes. Compared recursively via `ast=`
   rather than directly so children's own notation fields don't leak in."
-  #{:children :pairs :form :body :chain :target :inner})
+  #{:children :pairs :form :body :chain :target :inner :stacked})
 
 (defn ast=
   "Structural equality ignoring notation (pos, trivia, raw source spelling).
