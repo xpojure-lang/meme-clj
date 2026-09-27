@@ -414,6 +414,58 @@
      node opts)))
 
 ;; ---------------------------------------------------------------------------
+;; Trivia census (I3)
+;;
+;; The lossless tier's promise, stated as a check: the trivia a writer writes
+;; back — every comment, shebang and BOM, and every `#_` marker — is the same
+;; in the CST and in the AST. A token two CST nodes share (the clj `#(` body
+;; list's) is one token. Off by default; the JVM test tier turns it on with
+;; the `meme.trivia-census` system property, so every source the suite reads
+;; is checked.
+;; ---------------------------------------------------------------------------
+
+(def ^:private census-types #{:comment :shebang :bom})
+
+(def ^:private census?
+  #?(:clj (Boolean/getBoolean "meme.trivia-census") :cljs false))
+
+(defn- cst-census [cst]
+  (let [seen (volatile! #{})]
+    (letfn [(walk [x]
+              (cond
+                (map? x) (do (when (and (:offset x) (string? (:raw x))
+                                        (or (census-types (:type x)) (= :discard (:type x))))
+                               (vswap! seen conj [(:offset x) (:type x)]))
+                             (run! walk (vals x)))
+                (sequential? x) (run! walk x)
+                :else nil))]
+      (walk cst)
+      (walk (meta cst)))
+    {:kept (into #{} (remove #(= :discard (second %))) @seen)
+     :discards (count (filter #(= :discard (second %)) @seen))}))
+
+(defn- ast-census [root]
+  (let [kept (volatile! #{}) discards (volatile! 0)]
+    (letfn [(walk [n]
+              (when (nodes/ast-node? n)
+                (doseq [t (concat (:trivia n) (:close-trivia n) (:trailing-trivia n))]
+                  (cond
+                    (census-types (:type t)) (vswap! kept conj [(:offset t) (:type t)])
+                    (= :discard (:type t)) (do (vswap! discards inc) (walk (:node t)))))
+                (run! walk (nodes/children n))))]
+      (walk root))
+    {:kept @kept :discards @discards}))
+
+(defn- check-census! [cst root]
+  (let [c (cst-census cst) a (ast-census root)]
+    (when (not= c a)
+      (throw (ex-info "Trivia census mismatch: build lost or invented trivia"
+                      {:type :m1clj/trivia-census
+                       :lost (sort (remove (:kept a) (:kept c)))
+                       :invented (sort (remove (:kept c) (:kept a)))
+                       :cst-discards (:discards c) :ast-discards (:discards a)})))))
+
+;; ---------------------------------------------------------------------------
 ;; Public API
 ;; ---------------------------------------------------------------------------
 
@@ -450,5 +502,7 @@
          ;; The discards after the last form, then the trivia after them.
          trailing (-> (discard-entries (meta cst) opts)
                       (into (discard-entries {pratt/skipped-key discards} opts))
-                      (into (:trivia/after (meta cst))))]
-     (nodes/->CljRoot children trailing nil))))
+                      (into (:trivia/after (meta cst))))
+         root (nodes/->CljRoot children trailing nil)]
+     (when census? (check-census! cst root))
+     root)))

@@ -490,3 +490,18 @@
       (catch #?(:clj clojure.lang.ExceptionInfo :cljs js/Error) e
         (is (= :meme.tools.clj.ast.lower/root-lowered-as-form
                (:type (ex-data e))))))))
+
+;; I3's census, checked on itself: it passes an intact build and names what a
+;; broken one lost. The JVM test tier runs it on every read the suite makes
+;; (the `meme.trivia-census` property in deps.edn's `:test` alias).
+(deftest the-trivia-census-names-what-build-lost
+  (let [cst (pratt/parse "[a ;c\n #_x b]" grammar/grammar)
+        root (ast-build/cst->ast cst)
+        check #'meme.tools.clj.ast.build/check-census!]
+    (is (nil? (check cst root)))
+    (let [broken (update-in root [:children 0 :children 1] assoc :trivia [])
+          d (try (check cst broken) nil
+                 (catch #?(:clj Exception :cljs :default) e (ex-data e)))]
+      (is (= :m1clj/trivia-census (:type d)))
+      (is (= [[3 :comment]] (vec (:lost d))))
+      (is (= [1 0] [(:cst-discards d) (:ast-discards d)])))))

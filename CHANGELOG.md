@@ -725,6 +725,11 @@ the batch-by-batch record.*
   `.meme` files, and runs the m2clj writers over the m1clj files, which
   never ran on the corpus before.
 
+- **Build checks its own trivia** (I3): with the `meme.trivia-census`
+  system property set, `cst->ast` asserts that every comment, shebang, BOM
+  and `#_` marker in the CST is in the AST. The JVM test tier sets it, so
+  every source the suite reads is checked; it found nothing after Phase 2.
+
 - **G1's mutation tier has no known-bad rows left** after Phase 2 (H4, G1-1,
   G1-2, C4, C5, M6 and D4 closed), and G6's M1, H5 and D4 rules are deleted.
 
