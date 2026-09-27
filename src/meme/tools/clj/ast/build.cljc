@@ -16,8 +16,7 @@
             [meme.tools.parser :as pratt]))
 
 ;; ---------------------------------------------------------------------------
-;; Sentinels — kept compatible with cst-reader so that read-forms helpers
-;; like splice-and-filter can be reused during the migration.
+;; Sentinel — a top-level shebang atom builds no node.
 ;; ---------------------------------------------------------------------------
 
 (def ^:private no-match ::no-match)
@@ -75,7 +74,7 @@
       "nil"   (nodes/->CljNil pos trivia)
       "true"  (nodes/->CljBool true pos trivia)
       "false" (nodes/->CljBool false pos trivia)
-      ;; Symbol validity, matching Clojure (mirrors cst-reader/read-atom):
+      ;; Symbol validity, matching Clojure's LispReader:
       ;; leading `/` only as the bare `/`; trailing `:` never; trailing `/`
       ;; only as `/` or the `ns//` division form (foo//, clojure.core//).
       (do
@@ -196,9 +195,21 @@
   "Drop CljDiscard nodes from a children vec. read-children intentionally
    retains discards (tooling sees them), but collection parity checks must
    ignore them — a `#_` is not a form, so `{:a 1 #_:b :c 2}` is even, matching
-   cst-reader and clojure.core/read-string."
+   clojure.core/read-string."
   [items]
   (filterv #(not (instance? meme.tools.clj.ast.nodes.CljDiscard %)) items))
+
+(defn- odd-entries?
+  "Does a map literal's `items` hold an odd number of forms? Never, while one
+   of them is a `#?@`: its entry count is unknown until a platform is chosen,
+   and evaluation splices it and checks the parity then (P1-1). Clojure's
+   `:allow` reader does the same; `:preserve` rejects `{#?@(:clj [:a 1])}`,
+   which would make `meme format` refuse a file `meme run` reads."
+  [items]
+  (let [forms (without-discards items)]
+    (and (odd? (count forms))
+         (not-any? #(and (instance? meme.tools.clj.ast.nodes.CljReaderCond %) (:splicing? %))
+                   forms))))
 
 ;; ---------------------------------------------------------------------------
 ;; Main walker
@@ -288,7 +299,7 @@
             ;; Count only real forms — discards retained in `items` (and in
             ;; :pairs, for tooling) must not flip parity. lower-map re-filters
             ;; discards before building the runtime map.
-            (when (odd? (count (without-discards items)))
+            (when (odd-entries? items)
               (errors/meme-error "Map must contain an even number of forms" pos))
             (nodes/->CljMap (vec (partition-all 2 items)) pos trivia
                             (trivia-from (:close node)))))
@@ -365,7 +376,7 @@
           (let [body-children (read-children (:children node)
                                              (assoc opts ::in-anon-fn true))
                 ;; Discards inside `#()` are eliminated for the body
-                ;; computation (matches cst-reader). Keeping them would
+                ;; computation. Keeping them would
                 ;; let `#(#_x)` parse as a no-op body, which Clojure rejects.
                 effective (filterv #(not (instance?
                                            meme.tools.clj.ast.nodes.CljDiscard %))
@@ -392,7 +403,7 @@
             (when (and (str/blank? ns-name) (not auto-resolve?))
               (errors/meme-error "Namespaced map must specify a namespace" pos))
             (let [items (read-children (:children node) opts)]
-              (when (odd? (count (without-discards items)))
+              (when (odd-entries? items)
                 (errors/meme-error "Namespaced map must contain even number of forms" pos))
               (let [inner-map (nodes/->CljMap
                                 (vec (partition-all 2 items))
@@ -420,12 +431,30 @@
 ;; Public API
 ;; ---------------------------------------------------------------------------
 
+(defn- guard-deprecated-opts!
+  "Every read passes through here, so the reader's one retired option is
+   refused here: reader conditionals are always preserved as records, and a
+   `:read-cond` that silently did nothing would look honoured."
+  [opts]
+  (when (contains? opts :read-cond)
+    (throw (ex-info
+             (str "The :read-cond option is no longer supported. The toolkit "
+                  "reader always preserves reader conditionals as "
+                  "CljReaderConditional records. To evaluate them for a platform, compose "
+                  "meme.tools.clj.stages/step-evaluate-reader-conditionals after "
+                  "reading, or use a guest's run-string / run-file.")
+             {:type  :m1clj/deprecated-opt
+              :opt   :read-cond
+              :value (:read-cond opts)}))))
+
 (defn cst->ast
   "Top-level: walk a vector of CST nodes (the parser's output) and produce
   a CljRoot AST. Trailing trivia from the CST root metadata becomes
-  `:trailing-trivia` on the root."
+  `:trailing-trivia` on the root. Throws `:m1clj/deprecated-opt` on the
+  retired `:read-cond` option."
   ([cst] (cst->ast cst nil))
   ([cst opts]
+   (guard-deprecated-opts! opts)
    (let [children (splice-and-filter
                     (mapv #(cst->ast-node % opts) cst))
          trailing (vec (:trivia/after (meta cst)))]

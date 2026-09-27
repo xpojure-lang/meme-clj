@@ -33,7 +33,7 @@ Everything else (`form-shape.cljc`, `formatter/{flat,canon}.cljc`, the rest of `
 
 The bare-paren rule is encoded across two layers:
 
-- **CST** — `:bare-list` is a distinct node type produced by the m2clj parser. The form-layer `cst-reader` lowers it to `(quote (children))`.
+- **CST** — `:bare-list` is a distinct node type produced by the m2clj parser. `ast.build` lifts it to `CljQuote{notation: :bare}`, which `ast.lower` lowers to `(quote (children))`.
 - **AST** — `meme.tools.clj.ast.build` lifts `:bare-list` to `CljQuote{form: CljList, notation: :bare}`. The `:notation` field on `CljQuote` (added with m2clj) preserves the user's source choice — `:tick` for `'x` sugar, `:bare` for m2clj's bare paren, `:call` for an explicit `(quote x)`. The printer dispatches on `:notation` to reconstruct the original surface, preserving syntactic transparency.
 
 ## Files

@@ -94,16 +94,19 @@
 ;;
 ;; `{:x 1 #?@(:clj [:a 1 :b 2])}` has an odd item count at read time (the
 ;; unmaterialized CljReaderConditional is one item), so it can't be built
-;; as a Clojure map yet. The cst-reader emits this record instead; the
-;; eval path's step-evaluate-reader-conditionals splices the conditional,
-;; re-checks parity, qualifies keys (for namespaced maps), and builds the
-;; final map. Mirrors Clojure's `:read-cond :allow`, which materializes
-;; during read then validates. `qual-ns` is the namespace string for
-;; `#:ns{…}` / `#::alias{…}` maps (nil/blank for plain maps).
+;; as a Clojure map yet. `ast.lower` builds this record for any map literal
+;; holding a `#?@`; the eval path's step-evaluate-reader-conditionals
+;; splices the conditional, re-checks parity, qualifies keys (for
+;; namespaced maps), and builds the final map. Mirrors Clojure's
+;; `:read-cond :allow`, which materializes during read then validates.
+;; `qual-ns` is the namespace string for `#:ns{…}` / `#::alias{…}` maps
+;; (nil/blank for plain maps).
 ;;
-;; This record never escapes the eval pipeline: walk-rc always lowers it
-;; to a real map. The AST/tooling path (ast.build/ast.lower) never produces
-;; it — it keeps rejecting #?@-in-map to match `:read-cond :preserve`.
+;; Tooling-mode forms (`m1clj->forms`, `clj->forms`) hold it too, and the
+;; form printers write it back as `{…}` / `#:ns{…}`. Clojure's
+;; `:read-cond :preserve` rejects `{#?@(:clj [:a 1])}` as odd instead; with
+;; one reader for tooling and eval alike, that would make the formatter
+;; refuse files `meme run` reads (P1-1).
 ;; ---------------------------------------------------------------------------
 
 (defrecord CljDeferredMap [items qual-ns])
@@ -447,7 +450,7 @@
 
 (defn walk-anon-fn-body-deep
   "Like walk-anon-fn-body but does NOT treat a nested (fn ...) as a boundary —
-   seqs always recurse. Used by cst-reader's #() lowering: nested #() is already
+   seqs always recurse. Written for the form-level #() lowering: nested #() is already
    rejected, so any (fn ...) inside an #() body is a USER fn whose % belongs to
    the enclosing #() (Clojure's #() scoping), matching the AST tier. Keep this
    distinct from walk-anon-fn-body, which the printer's restore/arity paths rely

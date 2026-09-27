@@ -105,9 +105,16 @@
          (tokens-for "#{}"))))
 
 (deftest token-snapshot-prefix-operators
-  (is (= [{:type :deref :raw "@" :line 1 :col 1}] (tokens-for "@")))
-  (is (= [{:type :meta :raw "^" :line 1 :col 1}] (tokens-for "^")))
-  (is (= [{:type :quote :raw "'" :line 1 :col 1}] (tokens-for "'")))
+  ;; A prefix at end of input: the parser's error node carries a zero-width
+  ;; :eof token, so the error has a position (M8). `^` fails twice, once for
+  ;; its metadata and once for its target.
+  (is (= [{:type :deref :raw "@" :line 1 :col 1}
+          {:type :eof :raw "" :line 1 :col 2}] (tokens-for "@")))
+  (is (= [{:type :meta :raw "^" :line 1 :col 1}
+          {:type :eof :raw "" :line 1 :col 2}
+          {:type :eof :raw "" :line 1 :col 2}] (tokens-for "^")))
+  (is (= [{:type :quote :raw "'" :line 1 :col 1}
+          {:type :eof :raw "" :line 1 :col 2}] (tokens-for "'")))
   (is (= [{:type :unquote :raw "~" :line 1 :col 1}
           {:type :symbol :raw "x" :line 1 :col 2}]
          (tokens-for "~x")))
@@ -131,7 +138,8 @@
          (tokens-for "#(inc(%))"))))
 
 (deftest token-snapshot-tagged-literal
-  (is (= [{:type :hashtag-symbol :raw "#inst" :line 1 :col 1}]
+  (is (= [{:type :hashtag-symbol :raw "#inst" :line 1 :col 1}
+          {:type :eof :raw "" :line 1 :col 6}]
          (tokens-for "#inst"))))
 
 (deftest token-snapshot-reader-cond

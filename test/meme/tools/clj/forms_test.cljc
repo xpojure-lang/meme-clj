@@ -149,8 +149,9 @@
   (testing "nested (fn ...) body is not walked"
     (is (= #{1} (forms/find-percent-params '(+ %1 (fn [x] %2)))))))
 
-;; Scar tissue (review B7): the -deep variant powers cst-reader's #() lowering,
-;; where a nested (fn …) is a user fn whose % belongs to the enclosing #().
+;; Scar tissue (review B7): the -deep variant powered the eval path's former
+;; form-level #() lowering, where a nested (fn …) is a user fn whose % belongs
+;; to the enclosing #().
 (deftest find-percent-params-deep-walks-nested-fn
   (testing "deep walker collects % inside a nested (fn ...) — Clojure #() scoping"
     (is (= #{1 2} (forms/find-percent-params-deep '(+ %1 (fn [x] %2))))))

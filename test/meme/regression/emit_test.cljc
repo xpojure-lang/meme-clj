@@ -6,6 +6,7 @@
             [m1clj-lang.api :as lang]
             [m2clj-lang.api :as m2]
             [clj-lang.api :as clj-lang]
+            [clj-lang.formatter.flat :as clj-flat]
             [m1clj-lang.formatter.flat :as fmt-flat]
             [m1clj-lang.formatter.canon :as fmt-canon]
             [meme.tools.clj.values :as values]
@@ -1188,3 +1189,23 @@
   (testing "the node's position is the prefix, not the delimiter"
     (let [node (-> (lang/clj->ast "[1\n  #?(:clj 2)]") :children first :children second)]
       (is (= {:line 2 :col 3} (:pos node))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (Phase 1 of the 2026-09-26 remediation): a CljDeferredMap — a
+;; map literal holding a `#?@` — printed as the record's own fields,
+;; `{:items [...] :qual-ns nil}`, in every guest's form printer. Only the eval
+;; path's reader built one, and nothing printed its forms; with one reader
+;; the tooling path builds it too (P1-1).
+;; ---------------------------------------------------------------------------
+
+(deftest a-deferred-map-prints-as-written
+  (let [rc        (forms/make-reader-conditional (list :clj [:a 1]) true)
+        plain     (forms/->CljDeferredMap [rc] nil)
+        qualified (forms/->CljDeferredMap [rc :c 2] "a")]
+    (doseq [[guest print] [["m1clj"      lang/forms->m1clj]
+                           ["m1clj :clj" lang/forms->clj]
+                           ["m2clj"      m2/forms->m2clj]
+                           ["m2clj :clj" m2/forms->clj]
+                           ["clj"        clj-flat/format-forms]]]
+      (is (= "{#?@(:clj [:a 1])}" (print [plain])) guest)
+      (is (= "#:a{#?@(:clj [:a 1]) :c 2}" (print [qualified])) guest))))

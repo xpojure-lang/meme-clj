@@ -188,7 +188,7 @@
   "Bridge: extract CljRoot's children as a vec, with its :trailing-trivia
   threaded as `:trailing-ws` metadata on the vec — matching the shape
   the formatter's join-with-trailing-comments expects from
-  cst-reader/read-forms."
+  `ast.lower/ast->forms`."
   [root]
   (let [children (vec (:children root))
         trailing (seq (:trailing-trivia root))]

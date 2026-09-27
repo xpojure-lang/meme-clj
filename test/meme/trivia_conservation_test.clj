@@ -150,13 +150,24 @@
 (def ^:private clj-corpus-dirs ["test/vendor" "src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"])
 (def ^:private m1clj-corpus-dirs ["test/examples" "test/resources" "examples"])
 
+(def ^:private corpus-unreadable
+  "Corpus files the toolkit cannot read, each with the reason. A file that
+   stops reading fails the test, and so does one of these that reads: an
+   unreadable file is one no writer is checked on. Four files hid there
+   through Phase 0 — malli's `transform.cljc`, both guests' `api.cljc` and an
+   example test — all a map holding `#?@` that build rejected (P1-1)."
+  {"test/resources/test_meme_ns/broken.m1clj" "a deliberately unclosed call, for the loader's error tests"})
+
+(defn- readable? [guest src]
+  (try ((get-in guests [guest :->forms]) src) true (catch Throwable _ false)))
+
 (defn- corpus-problems
   "{[writer file] problem} over every corpus file its guest can read."
   [files guest]
   (into {}
         (for [f files
               :let [src (slurp f)]
-              :when (try ((get-in guests [guest :->forms]) src) true (catch Throwable _ false))
+              :when (readable? guest src)
               [id from to _ write] writers
               :when (= from guest)
               :let [p (problem src from to #(write % 80) false)]
@@ -177,6 +188,10 @@
       (is (some #(str/starts-with? % "test/vendor/") clj-files)
           "test/vendor is empty — run `git submodule update --init`")
       (is (seq m1clj-files)))
+    (testing "every corpus file is read, or listed as unreadable"
+      (is (= (set (keys corpus-unreadable))
+             (set (concat (remove #(readable? :clj (slurp %)) clj-files)
+                          (remove #(readable? :m1clj (slurp %)) m1clj-files))))))
     (testing "no writer loses trivia outside the known-bad rows"
       (doseq [[[id f] p] (sort-by key unexpected)]
         (is (nil? p) (str id " " f " — " (pr-str (dissoc p :out))))))

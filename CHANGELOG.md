@@ -40,10 +40,9 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   dispatches on notation to reconstruct the original surface, preserving
   syntactic transparency across all three guests.
 
-- **`:bare-list` CST node + form-layer cst-reader handling.** The
-  parser's bare-paren branch produces a `:bare-list` CST node which the
-  cst-reader and AST builder both lower to `(quote (…))`. New bare-paren
-  branch in `meme.tools.clj.cst-reader`.
+- **`:bare-list` CST node.** The parser's bare-paren branch produces a
+  `:bare-list` CST node, which the AST builder lifts to
+  `CljQuote{notation: :bare}` and lowering turns into `(quote (…))`.
 
 - **AST tier (`meme.tools.clj.ast.*`).** A lossless representation between
   CST and plain Clojure forms. Notation, position, and trivia live on
@@ -109,6 +108,40 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Changed
 
+- **One reader** (Phase 1 of the 2026-09-26 remediation). The runner, the
+  REPL and the loader read through their own reader,
+  `meme.tools.clj.cst-reader`, while `m1clj->forms`, `clj->forms` and the
+  formatter read through the AST; the dominant bug class of four review
+  cycles was the two disagreeing. `stages/step-read` is now build → lower and
+  `cst-reader` is deleted. What changes where the two disagreed, each time
+  toward Clojure:
+  - `#()` arity counts a `%` inside metadata and inside a discard within the
+    body's calls, on the eval path too (H1). A discard written directly in
+    the `#()` body is still dropped before arity is counted (Phase 2).
+  - A syntax-quote inside `#()` keeps its position on the eval path.
+  - Errors on `#?(`/`#:ns{` forms point at the prefix, not the delimiter, on
+    the eval path too (the C1 rule).
+  - An error inside a discard that a prefix operator stepped over
+    (`@#_ (f 'x) z` in m1clj) is an error on the eval path too.
+
+- **A map literal holding a `#?@` reads everywhere as a `CljDeferredMap`**
+  (P1-1). Build rejected `{#?@(:clj [:a 1])}` as an odd map, so `meme
+  format`, `to-clj` and `to-m1clj` refused valid `.cljc` files — malli's
+  `transform.cljc`, this repo's own `m1clj_lang/api.cljc` — that `meme run`
+  read. Build no longer checks the parity of such a map, and tooling-mode
+  forms (`m1clj->forms`, `clj->forms`) hold the `CljDeferredMap` the eval path
+  already built; evaluation splices it and then checks it. **Announced
+  change:** tooling-mode reading used to reject these maps, for parity with
+  Clojure's `:read-cond :preserve`, and a map holding a `#?@` with an even
+  count (`{:k #?@(…)}`) used to come back as a plain map with the conditional
+  inside. The form printers write the record back as `{…}` / `#:ns{…}`; they
+  used to print its fields. A `#?@` inside metadata (`^{:a #?@(…)} y`) is now
+  refused on every path, as the eval path already did (AST-12).
+
+- **`clj->forms` and `clj->ast` refuse the retired `:read-cond` option**,
+  as `m1clj->forms` and `step-read` did. The check sits in
+  `ast.build/cst->ast`, where every read passes.
+
 - **Only whitespace may separate `#?` / `#?@` / `#:ns` from its delimiter**,
   as in Clojure. `#? (:clj 1)` and `#:a ,{:b 1}` still read. A comment there —
   `#? ;c` + newline + `(:clj 1)` — is now "read-cond body must be a list" or
@@ -134,6 +167,23 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   that is a different, documented seam at the language-agnostic tier.
 
 ### Fixed
+
+*Phase 1 of the 2026-09-26 remediation — where the one reader disagreed with
+Clojure.*
+
+- **`##NaN` in a set or as a map key reads** (M5). Duplicate detection
+  counted keys and looked each up again, and NaN is not equal to itself, so
+  even a single `##NaN` threw a NullPointerException, on every path. Clojure
+  reads `#{##NaN}` and rejects `#{##NaN ##NaN}` as a duplicate key; so does
+  the toolkit now.
+- **Metadata is read before its target** (AST-10), as Clojure's reader does,
+  outermost marker first: `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate `:a`,
+  and `^42 {:b 1 :b 2}` a metadata error. The target's error came first.
+- **An error at end of input has a position** (M8). The parser's error node
+  had no token, so the eval path printed none and the AST path said
+  `(line 1, col 1)`; the node now carries a zero-width `:eof` token.
+- **A map a `#?@` was spliced into carries no reader position** (READ-14);
+  its user metadata stays.
 
 *Phase 0 of the 2026-09-26 remediation (`doc/remediation-plan-2026-09-26.md`).*
 
@@ -588,6 +638,14 @@ the batch-by-batch record.*
   directories require separate invocations.
 
 ### Internal
+
+- **`cst_reader_test` and `ast/equivalence_test` become
+  `ast/lower_test`**, driving parse → build → lower directly, in `bb
+  test-portable` too. The oracle-pinned rows of the equivalence test moved
+  with it; its reader-against-reader comparisons had nothing left to
+  compare. G3 reads its table through the one reader. G1's corpus tier
+  lists the files it cannot read instead of skipping them silently: four
+  hid there through Phase 0, all P1-1.
 
 - **G2, G3, G4: the metadata, host and load gates.** G2
   (`meme.metadata-conservation-test`) puts random metadata at random

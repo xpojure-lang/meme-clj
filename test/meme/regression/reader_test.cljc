@@ -4,7 +4,7 @@
   (:require [clojure.test :refer [deftest is testing]]
 
             [m1clj-lang.api :as lang]
-            [meme.tools.clj.cst-reader :as cst-reader]
+            [meme.tools.clj.ast.build :as ast-build]
             [m1clj-lang.formatter.flat :as fmt-flat]
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.expander :as expander]
@@ -168,27 +168,29 @@
                             (lang/m1clj->forms input))))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue: CST reader's depth guard must cap at max-parse-depth, not
+;; Scar tissue: the reader's depth guard must cap at max-parse-depth, not
 ;; max-parse-depth+1. Bug: `(> depth forms/max-parse-depth)` allowed one extra
 ;; level vs. the parser's effective cap, diverging the two limits. Fix: `>=`.
-;; Isolated from the parser by seeding ::depth directly so the boundary is
-;; observable on a trivial CST.
+;; Found in the eval path's former reader (`cst-reader`); asserted here on
+;; build, the one reader's depth guard since Phase 1 of the 2026-09-26
+;; remediation. Isolated from the parser by seeding ::depth directly so the
+;; boundary is observable on a trivial CST.
 ;; ---------------------------------------------------------------------------
 
-(deftest cst-reader-depth-boundary-matches-parse-depth
-  (let [atom-node {:node :atom :token {:type :symbol :raw "x" :line 1 :col 1}}]
+(deftest reader-depth-boundary-matches-parse-depth
+  (let [atom-node {:node :atom :token {:type :symbol :raw "x" :line 1 :col 1 :offset 0}}]
     (testing "reading with depth = max-parse-depth - 1 succeeds"
-      (is (= 'x (cst-reader/read-node atom-node
-                  {:meme.tools.clj.cst-reader/depth (dec forms/max-parse-depth)}))))
+      (is (= "x" (:name (ast-build/cst->ast-node atom-node
+                          {:meme.tools.clj.ast.build/depth (dec forms/max-parse-depth)})))))
     (testing "reading with depth = max-parse-depth throws with a clean error"
       (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
                             #"depth"
-                            (cst-reader/read-node atom-node
-                              {:meme.tools.clj.cst-reader/depth forms/max-parse-depth}))))))
+                            (ast-build/cst->ast-node atom-node
+                              {:meme.tools.clj.ast.build/depth forms/max-parse-depth}))))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue: clj->forms depth guard must match cst-reader at exactly
-;; max-parse-depth. Bug: the sibling fix in cst_reader.cljc (4.0.0) tightened
+;; Scar tissue: clj->forms depth guard must match the reader's at exactly
+;; max-parse-depth. Bug: the sibling fix in the reader (4.0.0) tightened
 ;; `>` to `>=`, but api.cljc/check-depth retained `>`, letting Clojure source
 ;; at exactly max-parse-depth levels through while meme source at the same
 ;; depth was rejected — a divergence between entry points that contradicted
@@ -573,9 +575,8 @@
 ;; which materializes during read then validates. Matches the oracle:
 ;;   (read-string {:read-cond :allow} "{:x 1 #?@(:clj [:a 1 :b 2])}")
 ;;   => {:x 1, :a 1, :b 2}
-;; The AST/tooling path (m1clj->forms) keeps rejecting — `:read-cond
-;; :preserve` parity (a ReaderConditional inside a map isn't representable
-;; as a Clojure map). See map-splice-tooling-path-still-rejects below.
+;; Reading holds such a map as a CljDeferredMap on every path — see
+;; map-splice-tooling-path-defers below.
 ;; ---------------------------------------------------------------------------
 
 (deftest splice-reader-conditional-in-map
@@ -624,7 +625,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue (review B2): duplicate keys produced by reader-conditional
 ;; MATERIALIZATION must be rejected, matching Clojure (which throws "Duplicate
-;; key") and the literal cst-reader paths (which call find-duplicate). Before
+;; key") and the literal map/set paths (which call find-duplicate). Before
 ;; the fix, walk-rc's three collection branches trusted array-map/set to throw
 ;; on collisions — they do not (array-map is last-write-wins; set silently
 ;; dedups) — so invalid input that Clojure rejects was silently accepted. These
@@ -682,11 +683,18 @@
            (eval-rc-forms #?(:clj "#{1 #?@(:clj [2 3])}"
                              :cljs "#{1 #?@(:cljs [2 3])}"))))))
 
-(deftest map-splice-tooling-path-still-rejects
-  (testing "the AST/tooling path (m1clj->forms) rejects #?@ in a map — :read-cond :preserve parity"
-    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"even number of forms"
-                          (lang/m1clj->forms #?(:clj "{:x 1 #?@(:clj [:a 1 :b 2])}"
-                                                :cljs "{:x 1 #?@(:cljs [:a 1 :b 2])}"))))))
+(deftest map-splice-tooling-path-defers
+  ;; This pinned the opposite until Phase 1 of the 2026-09-26 remediation:
+  ;; the tooling path rejected `{:x 1 #?@(…)}` as odd, for parity with
+  ;; Clojure's `:read-cond :preserve`. With one reader for tooling and eval,
+  ;; that rejection reached `meme format` and `to-m1clj` on valid `.cljc`
+  ;; files (P1-1), so tooling now defers exactly as evaluation does.
+  (testing "the tooling path (m1clj->forms) defers #?@ in a map, and prints it back"
+    (let [src "{:x 1 #?@(:clj [:a 1 :b 2])}"
+          [form] (lang/m1clj->forms src)]
+      (is (forms/deferred-map? form))
+      (is (= src (lang/forms->m1clj [form])))
+      (is (= src (lang/forms->clj [form]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; D4: bare #::{...} resolves to the current namespace WHERE a live
@@ -728,9 +736,9 @@
 ;; Scar tissue: reader token-validation parity with clojure.core/read-string.
 ;; The native reader diverged on trailing-punctuation symbols, char-literal
 ;; greediness, the `_` unqualify directive, and `ns//` division keywords.
-;; Each case below matches the read-string oracle. Covers both reader
-;; pipelines: m1clj->forms (AST: ast.build/ast.lower) and stages/run (the
-;; eval-path cst-reader).
+;; Each case below matches the read-string oracle. Asserted through both
+;; entry points, m1clj->forms and stages/run — two readers until Phase 1 of
+;; the 2026-09-26 remediation, one reader composed two ways since.
 ;; ---------------------------------------------------------------------------
 
 (defn- cst-read [src]
@@ -742,7 +750,7 @@
       (is (thrown? #?(:clj Exception :cljs js/Error) (lang/m1clj->forms bad))
           (str "AST path should reject " bad))
       (is (thrown? #?(:clj Exception :cljs js/Error) (cst-read bad))
-          (str "cst-reader path should reject " bad))))
+          (str "stages/run should reject " bad))))
   (testing "`/`, `foo//`, `clojure.core//` division forms stay valid"
     (is (= '[/]              (lang/m1clj->forms "/")))
     (is (= '[foo//]          (lang/m1clj->forms "foo//")))
@@ -775,8 +783,8 @@
 ;; honor the `_`-unqualify directive) symmetrically with keyword keys, matching
 ;; Clojure. Before the fix all three lowering paths qualified keyword keys only,
 ;; silently dropping the namespace from symbol keys. Both pipelines were wrong
-;; in lockstep, so the AST/forms equivalence test could not catch it — see also
-;; equivalence_test/namespaced-map-symbol-keys-oracle which pins the value.
+;; in lockstep, so the test comparing the two readers could not catch it — see
+;; also ast/lower_test/namespaced-map-symbol-keys-oracle which pins the value.
 (deftest namespaced-map-symbol-keys-qualified
   (testing "bare symbol key is qualified with the map's namespace (AST + eval paths)"
     (is (= '[{p/x 1}] (lang/m1clj->forms "#:p{x 1}")))
@@ -1232,7 +1240,16 @@
   (testing "step-read directly also guards"
     (is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
                           #"no longer supported"
-                          (stages/step-read {:cst [] :opts {:read-cond :preserve}})))))
+                          (stages/step-read {:cst [] :opts {:read-cond :preserve}}))))
+  ;; Phase 1 of the 2026-09-26 remediation: the native parser's entry points
+  ;; silently ignored the option. The guard now sits in `ast.build/cst->ast`,
+  ;; which every read passes through.
+  (testing "the native Clojure parser guards too"
+    (doseq [read [clj-parser/clj->forms clj-parser/clj->ast]]
+      (is (= :m1clj/deprecated-opt
+             (try (read "x" {:read-cond :allow}) nil
+                  (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
+                    (:type (ex-data e)))))))))
 
 (deftest reader-conditional-odd-count
   (testing "#?(:clj 1 :cljs) — eval-rc errors on odd count"
@@ -1385,17 +1402,17 @@
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: F4 — record sentinels destroyed by the anon-fn walker.
 ;;
-;; The corruption site is `step-read` (the CST reader's #() lowering), which
-;; is the FIRST stage of the eval pipeline — not, as first diagnosed, a later
-;; stage. The AST tier (`m1clj->forms`) never had the bug, so the two paths
-;; disagreed on the same input. Every assertion below reads through the CST
-;; path and pins it against the AST path, because agreement between the twins
-;; is the actual invariant.
+;; The corruption site was `step-read` (the eval path's own reader, and its
+;; #() lowering), which is the FIRST stage of the eval pipeline — not, as
+;; first diagnosed, a later stage. The AST tier (`m1clj->forms`) never had the
+;; bug, so the two paths disagreed on the same input. Since Phase 1 of the
+;; 2026-09-26 remediation `step-read` IS the AST tier; the assertions still
+;; read through both entry points.
 ;; ---------------------------------------------------------------------------
 
 (defn- cst-read
-  "Read via step-parse → step-read — the eval pipeline's front half, and the
-   twin of lang/m1clj->forms (which goes through the AST tier instead)."
+  "Read via step-parse → step-read — the eval pipeline's front half; the same
+   reader as lang/m1clj->forms, composed through the stages."
   [src]
   (:forms (-> {:source src :opts (grammar/with-grammar {})}
               stages/step-parse
@@ -1450,10 +1467,11 @@
           "the interior is still walked — bare % is renamed"))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue: F4 — the two `^meta` decoders (cst-reader and ast/lower) share
-;; the same `cond`, and a defrecord satisfies `map?`, so each record sentinel
-;; fell into the `(map? m) m` clause and had its OWN FIELDS merged in as
-;; metadata. Both decoders are asserted here because they are twins.
+;; Scar tissue: F4 — the two `^meta` decoders (the eval path's former reader
+;; and ast/lower) shared the same `cond`, and a defrecord satisfies `map?`, so
+;; each record sentinel fell into the `(map? m) m` clause and had its OWN
+;; FIELDS merged in as metadata. One decoder remains; both entry points are
+;; still asserted.
 ;; ---------------------------------------------------------------------------
 
 (deftest meta-decoder-rejects-record-sentinels
@@ -1639,9 +1657,9 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- read-forms-cst
-  "Read via step-parse → step-read (the cst-reader path), bypassing the AST
-   tier that m1clj->forms goes through. The two paths carry independent
-   duplicate checks."
+  "Read via step-parse → step-read, the stages composition of the reader.
+   A reader of its own, with its own duplicate checks, until Phase 1 of the
+   2026-09-26 remediation."
   [src]
   (:forms (stages/run src {:grammar grammar/grammar})))
 
@@ -1657,7 +1675,7 @@
         (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
                               (lang/m1clj->forms src))
             src))
-      (testing (str "CST reader path — " src)
+      (testing (str "stages path — " src)
         (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
                               (read-forms-cst src))
             src))))
@@ -1805,8 +1823,8 @@
 ;;      are errors in clojure.core; they were silently accepted here.
 ;;
 ;; The fix reads the operands for their errors, then drops them — on BOTH
-;; paths, because the cst-reader path and the AST-lowering path each carried
-;; their own filter. Dropping is by node type, never by a nil return: `nil` is
+;; paths, because each of the two readers of the time carried its own
+;; filter. Dropping is by node type, never by a nil return: `nil` is
 ;; a perfectly good child and must survive.
 ;; ---------------------------------------------------------------------------
 
@@ -1885,3 +1903,89 @@
            (is (some? (read-string {:read-cond :allow} src)) src))
          (doseq [src ["#? ;c\n(:clj 1)" "#:a ;c\n{:b 1}"]]
            (is (thrown? Exception (read-string {:read-cond :allow} src)) src))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 1 of the 2026-09-26 remediation: one reader. Re-running the review's
+;; differential harness over the two readers found 2,119 divergences in 47
+;; classes. Each scar below is a class where the AST path — build → lower,
+;; about to be the only reader — was the one that disagreed with Clojure.
+;; ---------------------------------------------------------------------------
+
+;; P1-1. A map literal holding a `#?@` has an entry count no reader knows
+;; until a platform is chosen. Build rejected `{#?@(:clj [:a 1])}` as odd, so
+;; `meme format`, `to-clj` and `to-m1clj` refused valid `.cljc` files —
+;; malli's `transform.cljc`, and this repo's own `m1clj_lang/api.cljc` and
+;; `m2clj_lang/api.cljc` — while `meme run` read them. Build no longer checks
+;; the parity of such a map, and lower builds the CljDeferredMap the eval
+;; path's reader built, which evaluation splices and then checks.
+(deftest a-map-holding-a-splice-waits-for-the-platform
+  (let [src "{#?@(:clj [:a 1] :cljs [:a 2])}"]
+    (testing "reading does not reject it: its entry count is not known yet"
+      (doseq [s [src "{#?@(:clj [:a 1]) :b}" "#:a{#?@(:clj [:b 1] :cljs [:b 2])}" "{:k #?@(:clj [x] :cljs [0])}"]]
+        (is (forms/deferred-map? (first (lang/m1clj->forms s))) s)
+        (is (forms/deferred-map? (first (clj-parser/clj->forms s))) s)))
+    (testing "the source-driven writers keep it"
+      (is (= src (lang/format-m1clj src nil)))
+      (is (= src (lang/m1clj->clj src)))
+      (is (= src (lang/clj->m1clj src))))
+    (testing "evaluation splices it and then checks it, as before"
+      (is (= [{:a 1}] (eval-rc-forms #?(:clj "{#?@(:clj [:a 1])}" :cljs "{#?@(:cljs [:a 1])}"))))
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"even number of forms"
+                            (eval-rc-forms #?(:clj "{#?@(:clj [:a 1]) :b}" :cljs "{#?@(:cljs [:a 1]) :b}")))))))
+
+;; READ-14. The deferred map carries its position so a post-splice error can
+;; point at it; the map it becomes carried that position as metadata, which
+;; no map Clojure reads has.
+(deftest a-spliced-map-carries-no-reader-position
+  (is (nil? (meta (first (eval-rc-forms #?(:clj "{#?@(:clj [:a 1])}" :cljs "{#?@(:cljs [:a 1])}"))))))
+  (is (= {:m true} (meta (first (eval-rc-forms #?(:clj "^:m {#?@(:clj [:a 1])}" :cljs "^:m {#?@(:cljs [:a 1])}")))))
+      "user metadata stays"))
+
+;; AST-12. A `#?@` inside a metadata map cannot be spliced — the eval path's
+;; walker does not reach metadata (C3) — so the eval reader refused it, and
+;; the AST path accepted it and handed the conditional on as a map value.
+;; One reader, one answer: refused, until Phase 3 lowers metadata.
+(deftest a-splice-in-metadata-is-refused-on-every-path
+  (doseq [read [lang/m1clj->forms clj-parser/clj->forms #(eval-rc-forms %)]]
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"not supported inside metadata"
+                          (read "^{:a #?@(:clj [1])} y")))))
+
+;; M8. The parser's end-of-input error node had no token, so the AST path put
+;; every such error at `(line 1, col 1)` and the eval path gave no position.
+(deftest end-of-input-errors-point-at-the-end-of-input
+  (doseq [[src line col] [["'" 1 2] ["x '" 1 4] ["\n\n  @" 3 4] ["#_" 1 3]]]
+    (let [d (try (lang/m1clj->forms src) nil
+                 (catch #?(:clj Exception :cljs :default) e (ex-data e)))]
+      (is (= [line col true] [(:line d) (:col d) (:incomplete d)]) (pr-str src)))))
+
+;; AST-10. Clojure reads the metadata before the target and checks it as it
+;; goes, outermost marker first: `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate
+;; `:a`, and `^42 {:b 1 :b 2}` a metadata error. Lower lowered the target
+;; first, so both reported the target's duplicate `:b`.
+(deftest metadata-is-read-before-its-target
+  (doseq [[src msg] [["^{:a 1 :a 2} {:b 1 :b 2}"          #"Duplicate key: :a"]
+                     ["^{:a 1 :a 2} ^{:b 1 :b 2} x"        #"Duplicate key: :a"]
+                     ["^42 {:b 1 :b 2}"                    #"Metadata must be"]]]
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) msg (lang/m1clj->forms src)) src))
+  (testing "the outer marker still wins a conflict, as in Clojure"
+    (is (= {:k 1} (meta (first (lang/m1clj->forms "^{:k 1} ^{:k 2} x")))))))
+
+;; M5. `find-duplicate` counted keys with `frequencies` and looked each one up
+;; again; `##NaN` is not equal to itself, so the lookup missed and `(> nil 1)`
+;; threw — for a single `##NaN`, too. Clojure reads one and rejects two as a
+;; duplicate key.
+(deftest nan-is-a-key-like-any-other
+  (doseq [read [lang/m1clj->forms clj-parser/clj->forms]]
+    (is (= 1 (count (first (read "#{##NaN}")))))
+    (is (= 1 (count (first (read "{##NaN 1}")))))
+    (is (= 2 (count (first (read "#{##NaN 1}")))))
+    (doseq [src ["#{##NaN ##NaN}" "{##NaN 1 ##NaN 2}"]]
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key" (read src)) src))))
+
+;; AST-11 ran the other way: inside `#()` the eval path's reader dropped a
+;; syntax-quote's position, which the AST path keeps. With one reader the
+;; eval path keeps it too.
+(deftest a-syntax-quote-inside-anon-fn-keeps-its-position
+  (let [[[_ _ body]] (eval-rc-forms "#(f `x)")]
+    (is (forms/syntax-quote? (last body)))
+    (is (= {:line 1 :col 5} (select-keys (meta (last body)) [:line :col])))))

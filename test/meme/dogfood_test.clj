@@ -47,8 +47,8 @@
 ;; conditionals, platform-specific dispatch), relax these to a tolerance band
 ;; and document the specific failing forms in a comment.
 
-(deftest dogfood-per-form-cst-reader
-  (let [{:keys [total succeeded failed read-errors]} (tu/roundtrip-file-forms "src/meme/tools/clj/cst_reader.cljc")]
+(deftest dogfood-per-form-lower
+  (let [{:keys [total succeeded failed read-errors]} (tu/roundtrip-file-forms "src/meme/tools/clj/ast/lower.cljc")]
     (is (= total (count succeeded))
         (str "all forms roundtrip; failures: "
              (str/join ", " (map :name failed))))
@@ -155,7 +155,7 @@
 (deftest dogfood-semantic-equivalence
   (doseq [path ["m1clj-lang/src/m1clj_lang/api.cljc" "m1clj-lang/src/m1clj_lang/run.clj"
                 "m1clj-lang/src/m1clj_lang/repl.clj" "test/meme/test_runner.clj"
-                "src/meme/tools/clj/cst_reader.cljc"
+                "src/meme/tools/clj/ast/lower.cljc"
                 "m1clj-lang/src/m1clj_lang/printer.cljc"
                 "src/meme/tools/clj/resolve.cljc"
                 "src/meme/tools/clj/stages.cljc"

@@ -547,9 +547,11 @@ rows.
    - **AST-11** is the other way round: the AST path keeps a syntax-quote's
      position inside `#()` and the CST path drops it (772 of the 2,119).
      Deleting the CST path closes it; a scar pins the AST side.
-   - **H1** (`%` inside a discard counts toward `#()` arity) and the
-     positions of prefixed-delimiter nodes (C1's first-token rule) are right
-     on the AST path already.
+   - **H1** (`%` inside metadata, or inside a discard within the body's
+     calls, counts toward `#()` arity) and the positions of prefixed-delimiter
+     nodes (C1's first-token rule) are right on the AST path already. A
+     discard written directly in the `#()` body is not: build drops it before
+     arity is counted — the drop that is D4 — so that case waits for Phase 2.
 2. **`step-read` becomes** `(ast-lower/ast->forms (cst->ast cst opts) opts)`.
    - The runner and REPL keep composing the eval stages for now; Phase 3
      replaces them.
@@ -564,9 +566,10 @@ rows.
    - Update the CLAUDE.md namespace and test tables.
 4. `clj->forms` starts throwing `deprecated-opt` on `:read-cond`, like its
    siblings.
-5. **Verify:** H1 (both halves) and READ-14 flip. `vendor_cross_check` stays
-   at 0 divergences. Every divergence class the harness found is accounted
-   for by a row above. Re-measure L3.
+5. **Verify:** READ-14 flips, and H1 for `%` in metadata and in discards
+   within calls. `vendor_cross_check` stays at 0 divergences. Every
+   divergence class the harness found is accounted for by a row above.
+   Re-measure L3.
 
 ### Phase 2 — Discards are transparent; every token has one owner
 

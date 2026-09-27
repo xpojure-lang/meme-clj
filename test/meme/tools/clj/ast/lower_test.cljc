@@ -1,14 +1,18 @@
-(ns meme.tools.clj.cst-reader-test
-  "Isolated unit tests for meme.tools.clj.cst-reader.
+(ns meme.tools.clj.ast.lower-test
+  "Unit tests for the reader: meme.tools.parser/parse → ast.build/cst->ast →
+   ast.lower/ast->forms, driven directly, below the stages pipeline and the
+   guest APIs. Integration-level behaviour is covered elsewhere (stages_test,
+   reader/*_test); here we assert that lowering produces the right Clojure
+   values, preserves the right metadata, and raises errors with position info
+   for malformed input.
 
-   These tests drive the CST reader directly via meme.tools.parser/parse →
-   cst-reader/read-forms, bypassing the higher-level stages pipeline and the
-   m1clj-lang.api wrappers. Integration-level behavior is covered elsewhere
-   (stages_test, reader/*_test) — here we assert that read-forms produces the
-   right Clojure values, preserves the right metadata, and raises errors with
-   position info for malformed input."
+   Until Phase 1 of the 2026-09-26 remediation the eval path had its own
+   reader, `meme.tools.clj.cst-reader`, tested here by `cst_reader_test`;
+   `ast/equivalence_test` compared the two. Both are gone, and their cases
+   live on below against the one reader."
   (:require [clojure.test :refer [deftest is testing]]
-            [meme.tools.clj.cst-reader :as cst-reader]
+            [meme.tools.clj.ast.build :as ast-build]
+            [meme.tools.clj.ast.lower :as ast-lower]
             [meme.tools.clj.forms :as forms]
             [m1clj-lang.grammar :as grammar]
             [meme.tools.clj.parser.grammar :as clj-grammar]
@@ -19,10 +23,19 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- read-src
-  "Parse source and run cst-reader/read-forms on the resulting CST. Returns
-   the vector of forms."
+  "Parse m1clj source and lower it. Returns the vector of forms."
   ([src] (read-src src nil))
-  ([src opts] (cst-reader/read-forms (pratt/parse src grammar/grammar) opts)))
+  ([src opts]
+   (-> (pratt/parse src grammar/grammar)
+       (ast-build/cst->ast opts)
+       (ast-lower/ast->forms opts))))
+
+(defn- read-clj-src
+  "Read source through the native Clojure grammar."
+  [src]
+  (-> (pratt/parse src clj-grammar/grammar)
+      (ast-build/cst->ast nil)
+      (ast-lower/ast->forms nil)))
 
 (defn- read1
   "Read the single top-level form from src."
@@ -161,10 +174,20 @@
     (is (some? d))))
 
 (deftest read-set-just-builds-a-set
-  (testing "after the AST cutover the form path is plain — order lives on AST"
+  (testing "the form path is plain — source order lives on the AST"
     (let [s (read1 "#{3 1 2}")]
       (is (= #{1 2 3} s))
       (is (nil? (:m1clj/insertion-order (meta s)))))))
+
+(deftest a-discard-does-not-count-toward-map-parity
+  ;; A `#_` is not a form, so it must not flip the even-count check. Build used
+  ;; to count retained discards and throw a spurious "even number of forms".
+  (doseq [[src expected] [["{:a 1 #_:b :c 2}"      {:a 1 :c 2}]
+                          ["{:a #_:x 1 :b 2}"      {:a 1 :b 2}]
+                          ["{#_:x :a 1 :b 2}"      {:a 1 :b 2}]
+                          ["#:foo{:a 1 #_:b :c 2}" {:foo/a 1 :foo/c 2}]
+                          ["#:foo{:a #_:x 1 :b 2}" {:foo/a 1 :foo/b 2}]]]
+    (is (= expected (read1 src)) src)))
 
 ;; ---------------------------------------------------------------------------
 ;; Reader-sugar forms: quote, deref, var-quote
@@ -211,16 +234,15 @@
 
 (deftest read-meta-chain-merges
   (testing "multiple ^ annotations merge into the form's metadata map"
-    (let [form (read1 "^:a ^:b x")]
-      (is (true? (:a (meta form))))
-      (is (true? (:b (meta form)))))))
+    (let [form (read1 "^:a ^:b ^:c x")]
+      (is (= {:a true :b true :c true} (meta form))))))
 
 (deftest read-meta-on-non-metadatable-error
   (let [d (ex-data-of "^:private 42")]
     (is (some? d))))
 
 ;; ---------------------------------------------------------------------------
-;; Syntax-quote AST: records survive read-forms
+;; Syntax-quote: records survive lowering
 ;; ---------------------------------------------------------------------------
 
 (deftest read-syntax-quote-preserves-record
@@ -256,27 +278,33 @@
 
 (deftest read-splicing-reader-conditional-preserves-record
   (testing "#?@ carries :splicing? true"
-    (let [form (first (read1 "[1 #?@(:clj [2 3])]"))]
-      ;; The first elt is 1; the record is the second — but vectors read
-      ;; verbatim, so read1 here returns the vector. Just grab index 1.
-      (is (= 1 form)))
     (let [v (read1 "[1 #?@(:clj [2 3])]")]
       (is (vector? v))
       (is (forms/clj-reader-conditional? (nth v 1)))
       (is (true? (forms/rc-splicing? (nth v 1)))))))
+
+(deftest a-map-holding-a-splice-lowers-to-a-deferred-map
+  (testing "its entries wait on the platform: a CljDeferredMap, positioned"
+    (let [m (read1 "{:x 1 #?@(:clj [:a 1])}")]
+      (is (forms/deferred-map? m))
+      (is (= 3 (count (:items m))))
+      (is (nil? (:qual-ns m)))
+      (is (= {:line 1 :col 1} (select-keys (meta m) [:line :col])))))
+  (testing "a namespaced one carries the namespace its keys will take"
+    (is (= "foo" (:qual-ns (read1 "#:foo{#?@(:clj [:a 1])}"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Anonymous functions
 ;; ---------------------------------------------------------------------------
 
 (deftest read-anon-fn-single-body
-  (let [form (read1 "#(+ %1 %2)")]
+  (let [form (read1 "#(+(%1 %2))")]
     (is (= 'fn (first form)))
     (is (vector? (nth form 1)))
     (is (= 2 (count (nth form 1))))))
 
 (deftest read-anon-fn-rest-arg
-  (let [form (read1 "#(apply + %&)")
+  (let [form (read1 "#(apply(+ %&))")
         params (nth form 1)]
     (is (= '& (nth params (- (count params) 2))))))
 
@@ -285,8 +313,17 @@
     (is (some? d))))
 
 (deftest read-anon-fn-nested-error
-  (let [d (ex-data-of "#(+ #(* %1 2) 1)")]
+  (let [d (ex-data-of "#(+(#(*(%1 2)) 1))")]
     (is (some? d))))
+
+;; Scar tissue (review B7): a % inside a user (fn …) nested in an #() belongs
+;; to the OUTER #() (Clojure's #() scoping). The eval path's reader
+;; mis-scoped it, leaving % unbound, while there were two readers.
+(deftest anon-fn-percent-binds-across-a-nested-user-fn
+  (is (= '[(fn [%1] (reduce (fn [_ p] (parser %1)) xs))]
+         (read-src "#(reduce(fn([_ p] parser(%)) xs))")))
+  (is (= '[(fn [%1] (mapv (fn [x] (vector %1 x)) coll))]
+         (read-src "#(mapv(fn([x] vector(% x)) coll))"))))
 
 ;; ---------------------------------------------------------------------------
 ;; Namespaced maps
@@ -302,12 +339,25 @@
   (let [d (ex-data-of "#:user{:a}")]
     (is (some? d))))
 
+;; Scar tissue (review B6): symbol keys in a namespaced map were qualified by
+;; NEITHER of the two readers, so a test that only compared them agreed on a
+;; WRONG value. Pinned to Clojure's value.
+(deftest namespaced-map-symbol-keys-oracle
+  (testing "bare symbol keys are qualified with the map namespace"
+    (is (= '{my.ns/a 1 my.ns/b 2} (read1 "#:my.ns{a 1 b 2}"))))
+  (testing "`_` namespace unqualifies a symbol key"
+    (is (= '{a 1} (read1 "#:my.ns{_/a 1}"))))
+  (testing "already-qualified symbol key is preserved"
+    (is (= '{q/x 1} (read1 "#:my.ns{q/x 1}")))))
+
 ;; ---------------------------------------------------------------------------
 ;; Discards and shebang
 ;; ---------------------------------------------------------------------------
 
 (deftest read-discard-drops-form
-  (is (= ['a] (read-src "#_ 1 a"))))
+  (is (= ['a] (read-src "#_ 1 a")))
+  (is (= [1 3] (read1 "[1 #_2 3]")))
+  (is (= '(f x) (read1 "f(#_arg x)"))))
 
 (deftest read-shebang-dropped
   (testing "a #! line at top level is filtered, not emitted"
@@ -353,46 +403,34 @@
     (is (string? (:trailing-ws (meta result))))))
 
 ;; ---------------------------------------------------------------------------
-;; The `:list` branch (F11)
+;; The native grammar's `:list` (F11)
 ;;
-;; It was literally `:list (list)` — the one delimited branch that read no
-;; children and called no `check-closed!`. Under m1clj's grammar the node is
-;; produced only by `nud-empty-or-error`, and only once it has already found
-;; the `)`, so it is always empty and always closed; that is why returning an
-;; empty list looked right. Under the NATIVE Clojure grammar `:list` is every
-;; list, so both halves of the omission bite at once.
+;; Under m1clj's grammar the `:list` node is produced only by
+;; `nud-empty-or-error`, and only once it has already found the `)`, so it is
+;; always empty and always closed. Under the NATIVE Clojure grammar `:list` is
+;; every list: the eval path's reader once dropped its children (`(+ 1 2)` read
+;; as `()`) and classified an unclosed `(` as complete.
 ;; ---------------------------------------------------------------------------
 
-(defn- read-clj-src
-  "Read source through the native Clojure grammar — the path that reaches the
-   `:list` branch for a non-empty list."
-  [src]
-  (cst-reader/read-forms (pratt/parse src clj-grammar/grammar) nil))
-
 (deftest list-branch-reads-its-children
-  (testing "the children are no longer dropped"
+  (testing "the children are read"
     (is (= ['(+ 1 2)] (read-clj-src "(+ 1 2)")))
     (is (= ['(a)] (read-clj-src "(a)")))
     (is (= ['(a (b c))] (read-clj-src "(a (b c))"))))
-  (testing "an empty list is still an empty list"
+  (testing "an empty list is an empty list"
     (is (= ['()] (read-clj-src "()")))
     (is (= ['()] (read-src "()"))))
-  (testing "the m1clj path, which only ever sees `()`, is unchanged"
-    (is (= ['()] (read-src "()")))
+  (testing "the m1clj path, which only ever sees `()`, agrees"
     (is (= ['(f x)] (read-src "f(x)")))))
 
 (deftest list-branch-checks-for-a-closing-delimiter
   (testing "an unclosed list is :incomplete, not a silently empty one"
-    ;; Native grammar only. Under m1clj `(+ 1 2` is a bare-paren ERROR, which
-    ;; is why the missing check never showed there — and why the m2clj REPL,
-    ;; whose bare parens are valid, classified a lone `(` as :complete and
-    ;; evaluated an empty list.
     (let [data (try (read-clj-src "(+ 1 2") nil
                     (catch #?(:clj Throwable :cljs :default) e (ex-data e)))]
       (is (true? (:incomplete data))
           "the REPL reads :incomplete as 'keep reading', not as an error")
       (is (integer? (:line data)))))
-  (testing "the sibling branches were already right"
+  (testing "the sibling branches"
     (is (true? (:incomplete (ex-data-of "[1 2"))))
     (is (true? (:incomplete (ex-data-of "{:a 1"))))))
 
@@ -401,27 +439,50 @@
 ;;
 ;; The predecessor returned the duplicate element itself, so callers using
 ;; `when-let` could not distinguish "the duplicate is nil/false" from "there is
-;; no duplicate". The vector wrapper is the contract those nine call sites
-;; depend on; assert it directly so a future simplification back to a bare
-;; return fails here and not in six collection branches.
+;; no duplicate". The vector wrapper is the contract its call sites depend on;
+;; assert it directly so a future simplification back to a bare return fails
+;; here and not in every collection branch.
 ;; ---------------------------------------------------------------------------
 
 (deftest find-duplicate-returns-presence-not-the-value
   (testing "a falsy duplicate is reported as present"
-    (is (= [nil]   (cst-reader/find-duplicate [nil nil])))
-    (is (= [false] (cst-reader/find-duplicate [false false])))
-    (is (= [nil]   (cst-reader/find-duplicate [:a nil :b nil]))))
+    (is (= [nil]   (ast-lower/find-duplicate [nil nil])))
+    (is (= [false] (ast-lower/find-duplicate [false false])))
+    (is (= [nil]   (ast-lower/find-duplicate [:a nil :b nil]))))
   (testing "a truthy duplicate is reported the same way"
-    (is (= [:a] (cst-reader/find-duplicate [:a :b :a])))
-    (is (= [1]  (cst-reader/find-duplicate [1 2 1]))))
+    (is (= [:a] (ast-lower/find-duplicate [:a :b :a])))
+    (is (= [1]  (ast-lower/find-duplicate [1 2 1]))))
   (testing "no duplicate is nil, including among falsy elements"
-    (is (nil? (cst-reader/find-duplicate [])))
-    (is (nil? (cst-reader/find-duplicate [nil])))
-    (is (nil? (cst-reader/find-duplicate [nil false])))
-    (is (nil? (cst-reader/find-duplicate [:a :b]))))
+    (is (nil? (ast-lower/find-duplicate [])))
+    (is (nil? (ast-lower/find-duplicate [nil])))
+    (is (nil? (ast-lower/find-duplicate [nil false])))
+    (is (nil? (ast-lower/find-duplicate [:a :b]))))
+  (testing "every NaN is one key (M5)"
+    (is (nil? (ast-lower/find-duplicate [##NaN])))
+    (is (some? (ast-lower/find-duplicate [##NaN 1 ##NaN]))))
   (testing "the FIRST duplicate is returned, with its original notation"
-    (is (= [:a] (cst-reader/find-duplicate [:a :b :b :a])))
+    (is (= [:a] (ast-lower/find-duplicate [:a :b :b :a])))
     (let [raw (forms/->CljRaw 255 "0xFF")
-          [dup] (cst-reader/find-duplicate [raw 255])]
+          [dup] (ast-lower/find-duplicate [raw 255])]
       (is (forms/raw? dup) "the notation-carrying element is preserved for the error message")
-      (is (= 255 (cst-reader/canonical-key dup))))))
+      (is (= 255 (ast-lower/canonical-key dup))))))
+
+;; ---------------------------------------------------------------------------
+;; ast->form on a CljRoot is a category error — it's a multi-form container,
+;; not a form. The Lowerable arm rejects it with a typed ex-info so callers
+;; get a clear pointer to ast->forms instead of a cryptic protocol-dispatch
+;; failure.
+;; ---------------------------------------------------------------------------
+
+(deftest ast-form-on-root-throws
+  (let [root (-> (pratt/parse "1 2 3" grammar/grammar) (ast-build/cst->ast nil))]
+    (is (thrown-with-msg?
+         #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core/ExceptionInfo)
+         #"ast->forms"
+         (ast-lower/ast->form root)))
+    (try
+      (ast-lower/ast->form root)
+      (is false "expected throw")
+      (catch #?(:clj clojure.lang.ExceptionInfo :cljs js/Error) e
+        (is (= :meme.tools.clj.ast.lower/root-lowered-as-form
+               (:type (ex-data e))))))))

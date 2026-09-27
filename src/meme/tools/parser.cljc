@@ -191,6 +191,14 @@
     (vreset! (:trivia-acc engine) [])
     tok))
 
+(defn- eof-token
+  "A zero-width token at the end of input, so the error node for input that
+   ends too soon carries a position (M8). It takes no trivia: pending trivia
+   belongs to the root's trailing trivia, as it would with no error."
+  [engine]
+  (let [offset (cursor engine)]
+    (assoc (pos-at engine offset) :type :eof :raw "" :offset offset)))
+
 (defn make-trivia-token!
   "Produce a trivia token covering [start, cursor). Does NOT drain trivia-acc.
    Used by trivia consumers — the token is pushed onto trivia-acc by skip-trivia!."
@@ -481,7 +489,7 @@
   [engine min-bp]
   (skip-trivia! engine)
   (if (eof? engine)
-    (cst :error {:message "Unexpected end of input"})
+    (cst :error {:message "Unexpected end of input" :token (eof-token engine)})
     (let [max-depth (:max-depth (:spec engine))
           d (vswap! (:depth engine) inc)]
       (if (and max-depth (> d max-depth))

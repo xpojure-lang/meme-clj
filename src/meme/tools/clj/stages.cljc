@@ -25,7 +25,8 @@
    Stages are independent.  Compose in any order respecting dependencies.
    Skip step-read for tooling that works with CST directly."
   (:require [clojure.string :as str]
-            [meme.tools.clj.cst-reader :as cst-reader]
+            [meme.tools.clj.ast.build :as ast-build]
+            [meme.tools.clj.ast.lower :as ast-lower]
             [meme.tools.clj.errors :as errors]
             [meme.tools.clj.expander :as expander]
             [meme.tools.clj.forms :as forms]
@@ -98,8 +99,8 @@
       (assoc ctx :cst (pratt/parse source spec)))))
 
 (defn step-read
-  "Lower CST to Clojure forms via the CST reader.
-   Reads :cst, writes :forms.
+  "Lower CST to Clojure forms: CST → AST (`ast.build`) → forms (`ast.lower`),
+   the one reader every path uses. Reads :cst, writes :forms.
 
    Reader conditionals are always preserved as CljReaderConditional records;
    the historical :read-cond opt is no longer accepted and throws
@@ -107,18 +108,8 @@
    compose step-evaluate-reader-conditionals after this stage."
   [ctx]
   (check-contract! :step-read ctx)
-  (when (contains? (:opts ctx) :read-cond)
-    (throw (ex-info
-             (str "The :read-cond option is no longer supported. The toolkit "
-                  "reader always preserves reader conditionals as "
-                  "CljReaderConditional records. To evaluate them for a platform, compose "
-                  "meme.tools.clj.stages/step-evaluate-reader-conditionals after "
-                  "step-read, or use m1clj-lang.run/run-string / run-file.")
-             {:type    :m1clj/deprecated-opt
-              :opt     :read-cond
-              :value   (get-in ctx [:opts :read-cond])
-              :stage   :step-read})))
-  (assoc ctx :forms (cst-reader/read-forms (:cst ctx) (:opts ctx))))
+  (let [opts (:opts ctx)]
+    (assoc ctx :forms (ast-lower/ast->forms (ast-build/cst->ast (:cst ctx) opts) opts))))
 
 ;; ---------------------------------------------------------------------------
 ;; step-evaluate-reader-conditionals — pick the platform branch of #?, splice #?@
@@ -223,7 +214,9 @@
     ;; Deferred map (#?@ splice in a map / namespaced-map literal) — must be
     ;; tested BEFORE map?, since a defrecord satisfies map?. Materialize the
     ;; splice, re-check parity now that the entry count is known, qualify
-    ;; keys (namespaced maps), then build the real map.
+    ;; keys (namespaced maps), then build the real map. The deferred map's
+    ;; position is for these errors; the map keeps only user metadata, as
+    ;; any map Clojure reads does (READ-14).
     (forms/deferred-map? form)
     (let [walked (vec (mapcat #(walk-rc % platform) (:items form)))
           qual-ns (:qual-ns form)]
@@ -234,7 +227,8 @@
                   walked
                   ;; #:ns{…} / #::alias{…}: qualify bare keys with qual-ns,
                   ;; `_`-namespaced keys are explicitly unqualified, and
-                  ;; already-namespaced keys are left untouched (cst-reader parity).
+                  ;; already-namespaced keys are left untouched, as when
+                  ;; `ast.lower` qualifies a map with no splice in it.
                   (mapcat (fn [[k v]]
                             [(cond
                                (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
@@ -246,12 +240,12 @@
                           (partition 2 walked)))]
         ;; Reject duplicate keys post-materialization: array-map is
         ;; last-write-wins (it does NOT throw on collisions), so we mirror the
-        ;; literal-map path (cst-reader/find-duplicate) and Clojure's
+        ;; literal-map path (ast.lower/find-duplicate) and Clojure's
         ;; :read-cond :allow, which both reject duplicate keys.
-        (when-let [[dup] (cst-reader/find-duplicate (take-nth 2 kvs))]
-          (errors/meme-error (str "Duplicate key: " (pr-str (cst-reader/canonical-key dup)))
+        (when-let [[dup] (ast-lower/find-duplicate (take-nth 2 kvs))]
+          (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
                              (select-keys (meta form) [:line :col])))
-        [(with-meta (apply array-map kvs) (meta form))]))
+        [(with-meta (apply array-map kvs) (not-empty (forms/strip-internal-meta (meta form))))]))
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
     (seq? form)
@@ -288,8 +282,8 @@
           (select-keys (meta form) [:line :col])))
       ;; Reject duplicate keys after a non-splicing #? key materializes into an
       ;; existing key (array-map is last-write-wins, not throwing).
-      (when-let [[dup] (cst-reader/find-duplicate (take-nth 2 walked))]
-        (errors/meme-error (str "Duplicate key: " (pr-str (cst-reader/canonical-key dup)))
+      (when-let [[dup] (ast-lower/find-duplicate (take-nth 2 walked))]
+        (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
                            (select-keys (meta form) [:line :col])))
       [(with-meta (apply array-map walked) (meta form))])
 
@@ -299,9 +293,9 @@
     ;; metadata in the form path; lossless ordering lives on AST nodes.
     (let [walked (vec (mapcat #(walk-rc % platform) form))]
       ;; Reject duplicate elements post-materialization ((set …) silently
-      ;; dedups), matching cst-reader's literal :set path and Clojure.
-      (when-let [[dup] (cst-reader/find-duplicate walked)]
-        (errors/meme-error (str "Duplicate key: " (pr-str (cst-reader/canonical-key dup)))
+      ;; dedups), matching the literal set path and Clojure.
+      (when-let [[dup] (ast-lower/find-duplicate walked)]
+        (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
                            (select-keys (meta form) [:line :col])))
       [(with-meta (set walked) (meta form))])
 

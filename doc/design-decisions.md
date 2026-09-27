@@ -26,7 +26,7 @@ Everything else is Clojure.
 The reader has two core stages; eval paths compose two additional stages:
 
 1. **step-parse** (`meme.tools.parser` with `m1clj-lang.grammar`) — unified scanlet-parselet Pratt parser. Reads directly from a source string. Scanning (character dispatch), trivia classification, and structural parsing are all defined in the grammar spec. Produces a lossless CST. Grammar is a map of characters to scanlet/parselet functions.
-2. **step-read** (`meme.tools.clj.cst-reader`) — lowers CST to Clojure forms. No `read-string` delegation — all values resolved natively via `meme.tools.clj.resolve`. Reader conditionals are preserved as reader-conditional records (native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript).
+2. **step-read** (`meme.tools.clj.ast.build` → `meme.tools.clj.ast.lower`) — lowers CST to Clojure forms through the AST, the one reader every path uses. No `read-string` delegation — all values resolved natively via `meme.tools.clj.resolve`. Reader conditionals are preserved as reader-conditional records (native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript).
 3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes `#?` / `#?@` for the target platform. Runs on eval paths only; tooling sees records.
 4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — syntax-quote AST nodes → plain Clojure forms. Only needed before eval.
 
@@ -323,7 +323,7 @@ behavior to the host platform without depending on its reader.
 The codebase is split into four platform tiers:
 
 - **Generic tools** (`meme.tools.{parser, lexer, render}`) — portable `.cljc`, runs on JVM, Babashka, and ClojureScript. Language-agnostic library surface: Pratt parser engine, scanlet builders, Wadler-Lindig Doc layout.
-- **Clojure-surface commons** (`meme.tools.clj.{lex, errors, forms, resolve, expander, cst-reader, stages, values}`) — portable `.cljc`. Shared across any Clojure-flavored frontend: lexical conventions, Clojure atom resolution, CST reader, stages, the `Clj*` AST records.
+- **Clojure-surface commons** (`meme.tools.clj.{lex, errors, forms, resolve, expander, stages, values}`, with the reader in `meme.tools.clj.ast.{build, lower}`) — portable `.cljc`. Shared across any Clojure-flavored frontend: lexical conventions, Clojure atom resolution, CST reader, stages, the `Clj*` AST records.
 - **Core translation** (`m1clj-lang.{api, grammar, lexlets, parselets, form-shape, printer, formatter.flat, formatter.canon}`, `m2clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}`, `clj-lang.{api, form-shape, printer, formatter.flat, formatter.canon}`) — portable `.cljc`. Each guest's syntactic identity: grammar spec, scanlet/parselet glue, semantic decomposition, Doc-tree builder, formatters. Pure functions with no eval or I/O dependency. clj-lang owns its own printer and form-shape; it reuses the toolkit's native Clojure parser for parsing.
 - **Runtime** (`meme.tools.{repl, run}`, `meme.tools.clj.{repl, run}`, `m1clj-lang.{repl, run}`, `m2clj-lang.{repl, run}`, `meme.{registry, loader, cli}`) — `.clj`, JVM/Babashka only. Require `eval` and `read-line`/`slurp`. The lang-level `run`/`repl` files are thin shims that inject grammar and delegate to `meme.tools.clj.{run, repl}`.
 - **Test infrastructure** (test-runner, dogfood-test, vendor-roundtrip-test) — `.clj`, JVM only.
@@ -810,11 +810,10 @@ so the same input yielded `42`. That was recorded here as a known divergence,
 with the note that closing it "changes error behavior for every construct, not
 just keywords".
 
-It is closed. Both paths now read the discarded operands for their errors and
-then drop them: `cst-reader/read-node`'s `:discard` branch yields the
-`no-match` sentinel that `splice-and-filter` already removed, and `ast/lower`
-gained `lower-discard!`. The drop is by node type, never by a nil return —
-`nil` is a perfectly good child.
+It is closed. The reader reads the discarded operands for their errors and
+then drops them: `ast/lower` gained `lower-discard!`, and so did the eval
+path's own reader while there were two. The drop is by node type, never by a
+nil return — `nil` is a perfectly good child.
 
 **The consequence that motivated the change** was not the keyword. An
 unterminated form inside a discard is now INCOMPLETE input. Before, `#_do(`
@@ -823,15 +822,14 @@ user typed — which belonged inside the discard — was read and evaluated as a
 top-level form of its own. A discard that swallows a line is a formatting
 annoyance; a discard that *executes* it is not.
 
-Errors inside a discard now surface for the constructs both readers walk:
+Errors inside a discard now surface for the constructs the reader walks:
 `#_{:a 1 :a 2}` is a duplicate-key error, as it is in Clojure. Not yet for
 every construct. A discard stepped over by a prefix operator (`'#_{:a 1 :a 2}
-y`) is parked on the operand and never read. A discard directly inside a
-guest `#()` is read by `cst-reader` but filtered out before `ast/lower` sees
-it. And an error raised after reading (`` #_`~@x ``) never fires, because
-discards are dropped before syntax-quote expansion. All three close when a
-discard becomes trivia that carries a form, read by the one reader (the
-2026-09-26 remediation plan, invariants I1 and I2).
+y`) is built — so a parse error in it surfaces — but never lowered. A discard
+directly inside a guest `#()` is filtered out before `ast/lower` sees it. And
+an error raised after reading (`` #_`~@x ``) never fires, because discards are
+dropped before syntax-quote expansion. All three close when a discard becomes
+trivia that carries a form (the 2026-09-26 remediation plan, invariant I2).
 
 ### Inline comments on primitive values — form path vs AST path
 
@@ -885,11 +883,11 @@ Exactly four hex digits follow `\u`. Any trailing alphanumeric character on a `\
 
 ### Scanner: structural vs semantic validation
 
-The scanner layer (lexical scanlets in `meme.tools.clj.lex`, wrapped by `m1clj-lang.lexlets` for m1clj's grammar) is a structural scanner — it partitions input into tokens without knowing Clojure's semantic rules. Semantic validation is split between the resolver (`meme.tools.clj.resolve`) and the CST reader (`meme.tools.clj.cst-reader`):
+The scanner layer (lexical scanlets in `meme.tools.clj.lex`, wrapped by `m1clj-lang.lexlets` for m1clj's grammar) is a structural scanner — it partitions input into tokens without knowing Clojure's semantic rules. Semantic validation is split between the resolver (`meme.tools.clj.resolve`) and the reader (`meme.tools.clj.ast.build` → `meme.tools.clj.ast.lower`):
 
 - **Reserved dispatch chars** (`#<`, `#=`, `#%`): The scanner classifies `#=foo` as `:tagged-literal` (structurally, it IS `#` + symbol). Whether `=` is a reserved dispatch character is a semantic rule enforced downstream.
 - **Unterminated strings/regex**: The scanner returns the EOF position without signaling error, but the resolver (`resolve-string`, `resolve-regex`) detects the missing closing delimiter and throws with `:incomplete true` — enabling the REPL to prompt for continuation.
-- **Invalid keywords** (bare `:`, trailing `:foo:`, triple `:::foo`): The scanner greedily consumes `symbol-char?` characters; the CST reader validates keyword structure and rejects malformed forms.
+- **Invalid keywords** (bare `:`, trailing `:foo:`, triple `:::foo`): The scanner greedily consumes `symbol-char?` characters; `ast.build` validates keyword structure and rejects malformed forms.
 - **`:invalid` token error messages**: The pipeline carries `:raw` content from `:invalid` tokens into parser errors for actionable diagnostics.
 
 
@@ -903,9 +901,9 @@ McCarthy's original syntax was different: `car[x]` used square brackets for appl
 
 The infrastructure exists: the unified Pratt parser takes a grammar spec, trivia classification is part of the grammar, and the lang registry supports guest languages. `clj-lang` already proves the multi-guest model. A `.mcj` lang would supply its own grammar (square-bracket application, semicolon separators, arrow conditionals) and its own scanlets/parselets, reusing the same parser engine (`meme.tools.parser`) and scanlet builders (`meme.tools.lexer`).
 
-### Generic CST reader
+### Generic reader
 
-`meme.tools.clj.cst-reader` lowers a Clojure-surface CST to Clojure forms. The pattern is general — every language that uses the Pratt parser needs CST → host-language lowering. The generic parts (tree walking, trivia extraction, discard filtering) could be extracted with language-specific value resolution and node handlers plugged in. The current shape is already shared between m1clj and `clj-lang`; further extraction would benefit a future non-Clojure host.
+`meme.tools.clj.ast.build` and `meme.tools.clj.ast.lower` read a Clojure-surface CST to Clojure forms through the AST. The pattern is general — every language that uses the Pratt parser needs CST → host-language lowering. The generic parts (tree walking, trivia extraction, discard filtering) could be extracted with language-specific value resolution and node handlers plugged in. The current shape is already shared between m1clj, m2clj and `clj-lang`; further extraction would benefit a future non-Clojure host.
 
 ### Completed: Data-driven scanner (unified scanlet-parselet architecture)
 

@@ -1,17 +1,20 @@
 (ns meme.tools.clj.ast.lower
-  "Lower an AST to plain Clojure forms.
+  "Lower an AST to plain Clojure forms. With `ast.build`, this is the reader:
+   every path from source to forms — `m1clj->forms`, `clj->forms`,
+   `stages/step-read`, and so the runner, the REPL and the loader — goes
+   source → CST → AST → here.
 
    Produces eval-ready forms — no notation metadata. Sugar, comments,
    set source order, and namespaced-map prefixes live only in the AST
    tier; tooling that needs them should consume the AST directly via
    `m1clj-lang.api/m1clj->ast`. The form path is intentionally lossy.
 
-   Resolution that cst-reader did at read time happens here:
+   Resolved here, not in build:
    - `::keyword` resolution via `:resolve-keyword` opt
    - tagged literal resolution via host data-readers
    - anon-fn percent-param normalization
    - namespaced-map key qualification
-   - duplicate-key / odd-count map / nested anon-fn validation"
+   - duplicate-key / odd-count map validation"
   (:require [clojure.string :as str]
             [meme.tools.clj.ast.nodes :as nodes
              #?@(:cljs [:refer [CljSymbol CljAnonFn CljDiscard]])]
@@ -37,17 +40,46 @@
   #?(:clj (instance? clojure.lang.IObj v)
      :cljs (satisfies? IWithMeta v)))
 
-(defn- canonical-key [k]
+(defn canonical-key
+  "Unwrap CljRaw (hex numbers, unicode-escaped chars, etc.) to its :value so
+   duplicate-key detection compares resolved Clojure values, not notation.
+   Plain values pass through unchanged. Public so duplicate-key error
+   messages (here and in the reader-conditional stage) show the resolved
+   value rather than the CljRaw wrapper record."
+  [k]
   (if (forms/raw? k) (:value k) k))
 
-(defn- find-duplicate
-  "Return `[element]` for the first duplicate, or nil. Same presence contract
-   as cst-reader/find-duplicate: the vector wrapper keeps a duplicate `nil` or
-   `false` from reading as absence at the `when-let` call sites below."
+(defn- nan? [x]
+  #?(:clj  (and (instance? Double x) (Double/isNaN x))
+     :cljs (and (number? x) (js/isNaN x))))
+
+(defn find-duplicate
+  "Return `[element]` for the first element of coll whose canonical-key form
+   appears more than once, or nil when there is none.
+
+   The vector wrapper is the whole point: presence must not be read off the
+   duplicate's own truthiness. A bare return made `(when-let [dup ...])` treat
+   a duplicate `nil` or `false` as absence, so `{nil 1 nil 2}` and
+   `#{false false}` were silently accepted where Clojure rejects them.
+   Call sites destructure — `(when-let [[dup] (find-duplicate ks)] ...)`.
+
+   Every NaN counts as one key. NaN is not equal to itself, so counting keys
+   and looking each one up again missed it, and `(> nil 1)` threw — for a
+   single `##NaN` too (M5). Clojure reads `#{##NaN}` and rejects
+   `#{##NaN ##NaN}` as a duplicate key.
+
+   Preserves the original element (with notation) for error reporting. Public
+   so the reader-conditional stage (`meme.tools.clj.stages`) checks the maps
+   and sets it materializes the same way, cross-notation dups (0xFF vs 255)
+   included."
   [coll]
-  (let [freqs (frequencies (map canonical-key coll))
-        dups  (filter #(> (get freqs (canonical-key %)) 1) coll)]
+  (let [dup-key (fn [x] (let [k (canonical-key x)] (if (nan? k) ::nan k)))
+        freqs (frequencies (map dup-key coll))
+        dups  (filter #(> (get freqs (dup-key %)) 1) coll)]
     (when (seq dups) [(first dups)])))
+
+(defn- splicing-rc? [x]
+  (and (forms/clj-reader-conditional? x) (forms/rc-splicing? x)))
 
 (defn- discard-node? [n]
   (instance? CljDiscard n))
@@ -58,9 +90,9 @@
    Clojure's reader reads the form behind `#_` with the full reader and only
    then discards it, so `#_{:a 1 :a 2}` is a duplicate-key error even though
    the map never becomes a value. Skipping the node entirely — which both
-   this path and `cst-reader` used to do — let a malformed discard through
-   silently, and on the eval path it also made `#_do(` look complete to the
-   REPL. `:stacked` holds the earlier operands of a stacked `#_#_ a b`; they
+   readers used to do, while there were two — let a malformed discard
+   through silently, and on the eval path it also made `#_do(` look complete
+   to the REPL. `:stacked` holds the earlier operands of a stacked `#_#_ a b`; they
    are discarded too, and validated for the same reason."
   [n opts]
   (run! #(ast->form % opts) (:stacked n))
@@ -119,14 +151,26 @@
 (defn- lower-vector [n opts]
   (vec (lower-children (:children n) opts)))
 
+(defn- deferred-map
+  "A map literal holding a `#?@`: its entries depend on the platform, so it
+   stays a CljDeferredMap until `step-evaluate-reader-conditionals` splices
+   it and checks parity, duplicates and — with `qual-ns` — qualification.
+   Its position rides as metadata for those errors; the map it becomes does
+   not keep it (READ-14)."
+  [items qual-ns pos]
+  (with-meta (forms/->CljDeferredMap items qual-ns) pos))
+
 (defn- lower-map [n opts]
   (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
-    (when (odd? (count items))
-      (errors/meme-error "Map must contain an even number of forms" (:pos n)))
-    (let [ks (take-nth 2 items)]
-      (when-let [[dup] (find-duplicate ks)]
-        (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n))))
-    (apply array-map items)))
+    (if (some splicing-rc? items)
+      (deferred-map items nil (:pos n))
+      (do
+        (when (odd? (count items))
+          (errors/meme-error "Map must contain an even number of forms" (:pos n)))
+        (let [ks (take-nth 2 items)]
+          (when-let [[dup] (find-duplicate ks)]
+            (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n))))
+        (apply array-map items)))))
 
 (defn- lower-set [n opts]
   (let [items (lower-children (:children n) opts)]
@@ -149,10 +193,9 @@
     (list 'var inner)))
 
 (defn- lower-syntax-quote [n opts]
-  ;; Carries its position, like the two unquote lowerings below, so the AST
-  ;; path and the form path agree (meme.tools.clj.ast.equivalence-test) and
-  ;; the expander has a fallback `loc` for anything inside the syntax-quote
-  ;; that has no position of its own.
+  ;; Carries its position, like the two unquote lowerings below, so the
+  ;; expander has a fallback `loc` for anything inside the syntax-quote that
+  ;; has no position of its own.
   (with-meta (forms/->CljSyntaxQuote (ast->form (:form n) opts))
     (or (:pos n) {})))
 
@@ -269,70 +312,59 @@
   (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
     (forms/make-reader-conditional (apply list items) (:splicing? n))))
 
+(defn- meta-entry
+  "The metadata map one `^` marker's lowered value `m` contributes."
+  [m pos]
+  ;; CljRaw only preserves source notation for the printer; in metadata
+  ;; position what matters is the value it wraps, so `^"A" x` is the
+  ;; ^tag "A" and `^0xFF x` is still rejected.
+  (let [m (if (forms/raw? m) (:value m) m)]
+    (cond
+      (keyword? m) {m true}
+      (symbol? m) {:tag m}
+      (string? m) {:tag m}
+      ;; Clojure 1.12: `^[long] f` is {:param-tags [long]}. Relaxes a
+      ;; validation to match the reader; Clojure checks neither the target's
+      ;; type nor the vector's contents.
+      (vector? m) {:param-tags m}
+      ;; Record sentinels satisfy map?, so every sentinel clause MUST sit
+      ;; above the (map? m) clause — otherwise the record's own fields are
+      ;; merged in as metadata. A deferred auto-keyword is still a keyword, so
+      ;; it takes the keyword shorthand and stays a sentinel for the printer
+      ;; and the expander.
+      (forms/deferred-auto-keyword? m) {m true}
+      ;; A `#?@` inside a metadata map cannot be spliced: the stage that
+      ;; splices does not walk metadata (C3). Refused rather than merged as
+      ;; the record's own fields (AST-12).
+      (forms/deferred-map? m)
+      (errors/meme-error "#?@ splicing is not supported inside metadata" pos)
+      (map? m)    m
+      :else
+      (errors/meme-error
+        (str "Metadata must be a keyword, symbol, string, or map — got " (pr-str m))
+        pos))))
+
 (defn- lower-meta [n opts]
-  (let [target (ast->form (:target n) opts)
-        chain (mapv #(ast->form % opts) (:chain n))]
+  ;; Clojure's reader reads each marker's metadata and checks it before it
+  ;; reads what follows, outermost marker first, and reads the target last
+  ;; (AST-10): `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate `:a`. `:chain` runs
+  ;; innermost first, so it is lowered in reverse. The entries still merge in
+  ;; chain order: on a conflict the outer marker wins, as in Clojure.
+  (let [entries (reverse (map #(meta-entry (ast->form % opts) (:pos n))
+                              (reverse (:chain n))))
+        target (ast->form (:target n) opts)]
     (when-not (metadatable? target)
       (errors/meme-error
         (str "Metadata cannot be applied to " (pr-str target))
         (:pos n)))
-    (let [entries (mapv (fn [m]
-                          ;; CljRaw only preserves source notation for the
-                          ;; printer; in metadata position what matters is
-                          ;; the value it wraps, so `^"A" x` is the
-                          ;; ^tag "A" and `^0xFF x` is still rejected.
-                          (let [m (if (forms/raw? m) (:value m) m)]
-                            (cond
-                              (keyword? m) {m true}
-                              (symbol? m) {:tag m}
-                              (string? m) {:tag m}
-                              ;; Clojure 1.12: `^[long] f` is
-                              ;; {:param-tags [long]}. Relaxes a validation to
-                              ;; match the reader; Clojure checks neither the
-                              ;; target's type nor the vector's contents.
-                              (vector? m) {:param-tags m}
-                              ;; Record sentinels satisfy map?, so every
-                              ;; sentinel clause MUST sit above the (map? m)
-                              ;; clause — otherwise the record's own fields
-                              ;; are merged in as metadata. A deferred
-                              ;; auto-keyword is still a keyword, so it takes
-                              ;; the keyword shorthand and stays a sentinel
-                              ;; for the printer and the expander.
-                              (forms/deferred-auto-keyword? m) {m true}
-                              ;; A `#?@` splice inside a metadata map cannot
-                              ;; be materialized here; the AST tier does not
-                              ;; build CljDeferredMap at all, so this is the
-                              ;; belt-and-braces twin of the cst-reader clause.
-                              (forms/deferred-map? m)
-                              (errors/meme-error
-                                "#?@ splicing is not supported inside metadata"
-                                (:pos n))
-                              (map? m)    m
-                              :else
-                              (errors/meme-error
-                                (str "Metadata must be a keyword, symbol, string, or map — got "
-                                     (pr-str m))
-                                (:pos n)))))
-                        chain)
-          merged-meta (reduce merge entries)]
-      (vary-meta target merge merged-meta))))
+    (vary-meta target merge (reduce merge entries))))
 
-(defn- lower-namespaced-map [n opts]
-  (let [{:keys [ns auto-resolve? inner]} n
-        ;; #::alias resolves the alias to its target namespace; bare #::{}
-        ;; resolves to the current ns — both only when a live :resolve-keyword
-        ;; is present. #:ns uses the literal namespace. Without a resolver the
-        ;; prefix stays unqualified. Mirrors the cst-reader twin so build→lower
-        ;; and step-read agree (see ast/equivalence_test).
-        qual-ns (cond
-                  (and auto-resolve? (not (str/blank? ns)))
-                  (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
-                  (and auto-resolve? (:resolve-keyword opts))
-                  (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
-                  :else ns)
-        items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs inner)))
-        _ (when (odd? (count items))
-            (errors/meme-error "Namespaced map must contain even number of forms" (:pos n)))
+(defn- lower-qualified-map
+  "`items` of a `#:ns{…}` with no `#?@` among them, as a map whose bare keys
+   carry `qual-ns`."
+  [items qual-ns pos]
+  (let [_ (when (odd? (count items))
+            (errors/meme-error "Namespaced map must contain even number of forms" pos))
         pairs (partition 2 items)
         qualify-key (fn [k]
                       (cond
@@ -353,9 +385,26 @@
                         :else k))
         qualified-ks (mapv (comp qualify-key first) pairs)
         _ (when-let [[dup] (find-duplicate qualified-ks)]
-            (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n)))]
+            (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) pos))]
     (into (array-map)
           (map (fn [k [_ v]] [k v]) qualified-ks pairs))))
+
+(defn- lower-namespaced-map [n opts]
+  (let [{:keys [ns auto-resolve? inner]} n
+        ;; #::alias resolves the alias to its target namespace; bare #::{}
+        ;; resolves to the current ns — both only when a live :resolve-keyword
+        ;; is present. #:ns uses the literal namespace. Without a resolver the
+        ;; prefix stays unqualified.
+        qual-ns (cond
+                  (and auto-resolve? (not (str/blank? ns)))
+                  (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
+                  (and auto-resolve? (:resolve-keyword opts))
+                  (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
+                  :else ns)
+        items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs inner)))]
+    (if (some splicing-rc? items)
+      (deferred-map items qual-ns (:pos n))
+      (lower-qualified-map items qual-ns (:pos n)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Protocol wiring — single extend-protocol form using reader-conditional
@@ -449,9 +498,8 @@
 (defn ast->forms
   "Lower a CljRoot to a vector of Clojure forms.
 
-  Mirrors `cst-reader/read-forms`: discards are lowered for their errors and
-  then dropped, and :trailing-ws metadata is attached when the root carries
-  trailing trivia."
+  Discards are lowered for their errors and then dropped, and :trailing-ws
+  metadata is attached when the root carries trailing trivia."
   ([root] (ast->forms root nil))
   ([root opts]
    (let [children (:children root)

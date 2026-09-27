@@ -218,7 +218,7 @@ intentionally lossy.
 
 The codebase has four layers:
 - **`meme.tools.{parser, lexer, render}`** — Generic, language-agnostic infrastructure: Pratt parser engine, scanlet builders, Wadler-Lindig Doc layout.
-- **`meme.tools.clj.*`** — Clojure-surface commons shared across any Clojure-flavored frontend: lexical conventions, atom resolution, CST reader, AST nodes/build/lower, stages, syntax-quote expander, value serialization, run/repl harnesses, native-Clojure parser.
+- **`meme.tools.clj.*`** — Clojure-surface commons shared across any Clojure-flavored frontend: lexical conventions, atom resolution, the reader (CST → AST → forms), AST nodes/build/lower, stages, syntax-quote expander, value serialization, run/repl harnesses, native-Clojure parser.
 - **`m1clj-lang.*`** — m1clj language: grammar, parselets, lexlets shim, form-shape, printer, formatters; plus thin `run`/`repl` shims that inject m1clj's grammar and delegate to `meme.tools.clj.{run,repl}`. **`clj-lang.*`** is the sibling guest registering the native Clojure surface.
 - **`meme.*`** — Shared runtime infrastructure (`meme.registry`, `meme.loader`) and app tier (`meme.cli`).
 
@@ -233,7 +233,7 @@ The pipeline has composable stages (composed by `meme.tools.clj.stages`), each a
    scanlet-parselet Pratt parser → lossless CST. Scanning (character dispatch, trivia)
    and parsing (structure) are both defined in the grammar spec. Reads directly from
    source string. Requires `:grammar` in `:opts` — no implicit default.
-3. **step-read** (`meme.tools.clj.cst-reader`) — lowers CST to Clojure forms. Value
+3. **step-read** (`meme.tools.clj.ast.build` → `meme.tools.clj.ast.lower`) — lowers CST to Clojure forms through the AST; the one reader. Value
    resolution delegated to `meme.tools.clj.resolve`. No `read-string` delegation.
    Reader conditionals preserved as reader-conditional records (native
    `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional`

@@ -8,8 +8,9 @@
    numbers × terminators × case, chars, strings, keywords, symbols,
    namespaced-map prefixes, tags, regexes and comment terminators.
 
-   Both of the toolkit's readers are checked — the AST path (`clj->forms`)
-   and the CST path the runner uses (`step-read`) — until Phase 1 leaves one.
+   The toolkit reads through `clj->forms`. Until Phase 1 the runner's
+   `step-read` was a second reader and this gate read every row through
+   both; it is the same reader now.
 
    Agreement means the same value of the same type, or an error on both
    sides; the message is not compared. Each row is wrapped in `[` … newline
@@ -23,8 +24,6 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [meme.tools.clj.parser.api :as clj-parser]
-            [meme.tools.clj.parser.grammar :as clj-grammar]
-            [meme.tools.clj.stages :as stages]
             [meme.tools.clj.forms :as forms]
             #?@(:cljs [[cljs.tools.reader :as ctr]
                        [cljs.tools.reader.reader-types :as rt]
@@ -116,13 +115,8 @@
               (let [f (ctr/read {:read-cond :preserve :eof ::eof} r)]
                 (if (= ::eof f) acc (recur (conj acc f))))))))))
 
-(defn- ast-path [s]
+(defn- toolkit [s]
   (outcome #(forms/unwrap-raw (clj-parser/clj->forms (wrap s)))))
-
-(defn- cst-path [s]
-  (outcome #(forms/unwrap-raw
-              (:forms (stages/step-read
-                        (stages/step-parse {:source (wrap s) :opts {:grammar clj-grammar/grammar}}))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Known-bad
@@ -198,21 +192,20 @@
                         (and (= :ok status) (= 1 (count forms)) (= 1 (count items))
                              (number? (second (first items))))))
         host-number? (memoize #(one-number? (host %)))
-        toolkit-number? (memoize #(one-number? (ast-path %)))
+        toolkit-number? (memoize #(one-number? (toolkit %)))
         rows (for [row table
                    :let [h (host (:token row))
-                         a (ast-path (:token row))
-                         c (cst-path (:token row))]]
-               (assoc row :agree? (= h a c) :host h :ast a :cst c
+                         t (toolkit (:token row))]]
+               (assoc row :agree? (= h t) :host h :toolkit t
                       :known-bad (known-bad row reads-bare? host-number? toolkit-number?)))
         unexpected (filter #(and (not (:agree? %)) (not (:known-bad %))) rows)
         fixed (filter #(and (:agree? %) (:known-bad %)) rows)]
     (testing "the table is the whole table"
       (is (< 4000 (count rows))))
     (testing "every disagreement is a known finding"
-      (doseq [{:keys [token host ast cst]} unexpected]
-        (is false (str (pr-str token) "\n  host: " (pr-str host)
-                       "\n  ast:  " (pr-str ast) "\n  cst:  " (pr-str cst)))))
+      (doseq [{:keys [token host toolkit]} unexpected]
+        (is false (str (pr-str token) "\n  host:    " (pr-str host)
+                       "\n  toolkit: " (pr-str toolkit)))))
     (testing "every known-bad row still disagrees — delete the rule a fix closes"
       (doseq [{:keys [token known-bad]} fixed]
         (is false (str (pr-str token) " — " known-bad " now agrees with the host"))))))

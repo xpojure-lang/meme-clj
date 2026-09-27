@@ -10,7 +10,7 @@
                         :task (do
                                 (require '[clojure.test]
                                          'meme.tools.clj.resolve-test
-                                         'meme.tools.clj.cst-reader-test
+                                         'meme.tools.clj.ast.lower-test
                                          'meme.tools.clj.forms-test
                                          'm1clj-lang.printer-test
                                          'm2clj-lang.printer-test
@@ -18,7 +18,7 @@
                                 (let [{:keys [fail error]}
                                       (clojure.test/run-tests
                                        'meme.tools.clj.resolve-test
-                                       'meme.tools.clj.cst-reader-test
+                                       'meme.tools.clj.ast.lower-test
                                        'meme.tools.clj.forms-test
                                        'm1clj-lang.printer-test
                                        'm2clj-lang.printer-test

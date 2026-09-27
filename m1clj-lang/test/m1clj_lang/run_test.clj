@@ -491,8 +491,9 @@
 ;; the gap under the name `a-discarded-auto-keyword-is-not-validated`, and the
 ;; note said closing it "means reading discarded forms, which changes error
 ;; behavior for every construct". That is what the discard-read fix does, on
-;; both paths (`cst-reader/read-node` and `ast/lower`), so the row is flipped
-;; here rather than deleted.
+;; both readers of the time (`cst-reader/read-node` and `ast/lower`; one since
+;; Phase 1 of the 2026-09-26 remediation), so the row is flipped here rather
+;; than deleted.
 ;;
 ;; The observable consequence is bigger than one keyword: an unterminated form
 ;; inside a discard is now INCOMPLETE input, so the REPL keeps reading instead
@@ -773,3 +774,24 @@
       (is (thrown-with-msg? Exception #"no matching enclosing syntax-quote"
                             (run/run-string src))
           src))))
+
+;; ---------------------------------------------------------------------------
+;; Scar (H1, 2026-09-26 review; closed in part by Phase 1). The eval path's own
+;; reader built `#()` arity from forms, after discards had become sentinels
+;; and without walking metadata, so a `%` inside metadata was left unbound and
+;; a `%` inside a discard did not count. Clojure counts both. The one reader
+;; builds arity from the AST, where both are children.
+;;
+;; Known-bad, for Phase 2 (I2): a discard written directly in the `#()` body
+;; is dropped by build before arity is counted — the same drop that is D4.
+;; ---------------------------------------------------------------------------
+
+(deftest anon-fn-arity-counts-percent-in-metadata-and-discards
+  (doseq [[m1 clj] [["meta(#(identity(^{:k %} []))(5))" "(meta (#(identity ^{:k %} []) 5))"]
+                    ["#(vector(%1 #_%&))(1 2 3)"        "(#(vector %1 #_%&) 1 2 3)"]
+                    ["#(vector(%1 #_%2))(1 2)"          "(#(vector %1 #_%2) 1 2)"]]]
+    (is (= (load-string clj) (run/run-string m1)) m1))
+  (testing "known-bad (H1 with D4, Phase 2): a discard directly in the body"
+    (is (= [:a] (load-string "(#(do #_%2 (vector %1)) :a :b)")))
+    (is (thrown? clojure.lang.ArityException (run/run-string "#(#_%2 vector(%1))(:a :b)"))
+        "fixed? turn this into an equality with the line above")))

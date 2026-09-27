@@ -761,6 +761,15 @@
                             {:form form})))
           (pairs-doc prefix ")" (vec (partition 2 branches)) ctx))
 
+        ;; A map literal holding a `#?@` — a CljDeferredMap, whose entries
+        ;; wait on the platform. Must be before map?: a defrecord satisfies
+        ;; it, and the generic branch printed the record's own fields,
+        ;; `{:items [...] :qual-ns nil}`. Its items print as written; a
+        ;; `qual-ns` is the namespace its keys will take, hence `#:ns{…}`.
+        (forms/deferred-map? form)
+        (pairs-doc (if (str/blank? (:qual-ns form)) "{" (str "#:" (:qual-ns form) "{"))
+                   "}" (vec (partition-all 2 (:items form))) ctx)
+
         ;; Vector
         (vector? form)
         (collection-doc "[" "]" (vec form) ctx true)

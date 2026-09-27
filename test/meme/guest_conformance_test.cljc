@@ -721,10 +721,9 @@
    rule touch — `'(1 2 3)` renders as `'1(2 3)` in m1clj and as a bare
    `(1 2 3)` in m2clj, and both must keep re-reading to `(quote (1 2 3))`.
 
-   They do NOT reach `meme.tools.clj.cst-reader`, so they say nothing about
-   F11, whose `:list` branch returns a fresh `()` without inspecting
-   `:children`. That defect lives on the form path and its test belongs in
-   `meme/tools/clj/cst_reader_test` per the plan, not here."
+   F11 — the eval path's former reader returned a fresh `()` for every
+   native `:list` without inspecting `:children` — was a form-path defect;
+   its test lives in `meme/tools/clj/ast/lower_test`, not here."
   ;;  clj source          m1clj            m2clj        clj-lang
   [["'()"                "'()"            "'()"        "'()"]
    ["'(1 2 3)"           "'1(2 3)"        "(1 2 3)"    "'(1 2 3)"]

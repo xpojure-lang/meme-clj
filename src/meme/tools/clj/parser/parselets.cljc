@@ -108,8 +108,8 @@
             next-pos (inc (pratt/cursor engine))]
         (if (>= next-pos len)
           ;; bare # at EOF — incomplete, not invalid: the dispatch target is
-          ;; still to come. The "end of input" phrasing is the signal the
-          ;; cst-reader's :error branch sniffs to tag the ex-data :incomplete,
+          ;; still to come. The "end of input" phrasing is the signal
+          ;; ast.build's :error branch sniffs to tag the ex-data :incomplete,
           ;; so the REPL keeps reading the next line instead of rejecting.
           (do (pratt/advance! engine 1)
               (let [tok (pratt/make-token! engine :invalid start)]
@@ -155,8 +155,8 @@
                           (pratt/skip-trivia! engine)
                           (if (pratt/eof? engine)
                             ;; #_ with no following target at EOF — incomplete,
-                            ;; not complete: mirror the bare-# EOF path so the
-                            ;; cst-reader tags ex-data :incomplete and the REPL
+                            ;; not complete: mirror the bare-# EOF path so
+                            ;; ast.build tags ex-data :incomplete and the REPL
                             ;; keeps reading instead of discarding nothing.
                             (let [eof-tok (pratt/make-token! engine :invalid (pratt/cursor engine))]
                               (pratt/cst :error {:token eof-tok
