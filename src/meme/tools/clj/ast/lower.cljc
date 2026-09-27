@@ -49,10 +49,6 @@
   [k]
   (if (forms/raw? k) (:value k) k))
 
-(defn- nan? [x]
-  #?(:clj  (and (instance? Double x) (Double/isNaN x))
-     :cljs (and (number? x) (js/isNaN x))))
-
 (defn find-duplicate
   "Return `[element]` for the first element of coll whose canonical-key form
    appears more than once, or nil when there is none.
@@ -63,23 +59,23 @@
    `#{false false}` were silently accepted where Clojure rejects them.
    Call sites destructure — `(when-let [[dup] (find-duplicate ks)] ...)`.
 
-   Every NaN counts as one key. NaN is not equal to itself, so counting keys
-   and looking each one up again missed it, and `(> nil 1)` threw — for a
-   single `##NaN` too (M5). Clojure reads `#{##NaN}` and rejects
-   `#{##NaN ##NaN}` as a duplicate key.
+   Keys compare as in a hash set, which is how Clojure's reader compares them:
+   identity first, then equality. NaN is not equal to itself, so counting keys
+   and looking each count up again missed it — `(> nil 1)` threw for a single
+   `##NaN` (M5) — and an array map's lookup never tests identity at all. Two
+   `##NaN` are one key on the JVM because the resolver reads every `##NaN` as
+   one box, as Clojure's reader does; on ClojureScript they are two.
 
    Preserves the original element (with notation) for error reporting. Public
    so the reader-conditional stage (`meme.tools.clj.stages`) checks the maps
    and sets it materializes the same way, cross-notation dups (0xFF vs 255)
    included."
   [coll]
-  (let [dup-key (fn [x] (let [k (canonical-key x)] (if (nan? k) ::nan k)))
-        freqs (frequencies (map dup-key coll))
-        dups  (filter #(> (get freqs (dup-key %)) 1) coll)]
-    (when (seq dups) [(first dups)])))
-
-(defn- splicing-rc? [x]
-  (and (forms/clj-reader-conditional? x) (forms/rc-splicing? x)))
+  (let [[_ dup-ks] (reduce (fn [[seen dups] k]
+                             (if (contains? seen k) [seen (conj dups k)] [(conj seen k) dups]))
+                           [#{} #{}] (map canonical-key coll))]
+    (when (seq dup-ks)
+      (some #(when (contains? dup-ks (canonical-key %)) [%]) coll))))
 
 (defn- discard-node? [n]
   (instance? CljDiscard n))
@@ -151,19 +147,10 @@
 (defn- lower-vector [n opts]
   (vec (lower-children (:children n) opts)))
 
-(defn- deferred-map
-  "A map literal holding a `#?@`: its entries depend on the platform, so it
-   stays a CljDeferredMap until `step-evaluate-reader-conditionals` splices
-   it and checks parity, duplicates and — with `qual-ns` — qualification.
-   Its position rides as metadata for those errors; the map it becomes does
-   not keep it (READ-14)."
-  [items qual-ns pos]
-  (with-meta (forms/->CljDeferredMap items qual-ns) pos))
-
 (defn- lower-map [n opts]
   (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
-    (if (some splicing-rc? items)
-      (deferred-map items nil (:pos n))
+    (if (some forms/splice? items)
+      (forms/deferred-map items nil (:pos n))
       (do
         (when (odd? (count items))
           (errors/meme-error "Map must contain an even number of forms" (:pos n)))
@@ -402,8 +389,8 @@
                   (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
                   :else ns)
         items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs inner)))]
-    (if (some splicing-rc? items)
-      (deferred-map items qual-ns (:pos n))
+    (if (some forms/splice? items)
+      (forms/deferred-map items qual-ns (:pos n))
       (lower-qualified-map items qual-ns (:pos n)))))
 
 ;; ---------------------------------------------------------------------------

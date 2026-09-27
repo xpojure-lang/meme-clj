@@ -208,8 +208,7 @@
   [items]
   (let [forms (without-discards items)]
     (and (odd? (count forms))
-         (not-any? #(and (instance? meme.tools.clj.ast.nodes.CljReaderCond %) (:splicing? %))
-                   forms))))
+         (not-any? nodes/splice? forms))))
 
 ;; ---------------------------------------------------------------------------
 ;; Main walker
@@ -301,7 +300,7 @@
             ;; discards before building the runtime map.
             (when (odd-entries? items)
               (errors/meme-error "Map must contain an even number of forms" pos))
-            (nodes/->CljMap (vec (partition-all 2 items)) pos trivia
+            (nodes/->CljMap (nodes/map-entries items) pos trivia
                             (trivia-from (:close node)))))
 
       :set
@@ -405,9 +404,7 @@
             (let [items (read-children (:children node) opts)]
               (when (odd-entries? items)
                 (errors/meme-error "Namespaced map must contain even number of forms" pos))
-              (let [inner-map (nodes/->CljMap
-                                (vec (partition-all 2 items))
-                                pos [] [])]
+              (let [inner-map (nodes/->CljMap (nodes/map-entries items) pos [] [])]
                 (nodes/->CljNamespacedMap ns-name auto-resolve? inner-map pos trivia
                                           (trivia-from (:close node)))))))
 

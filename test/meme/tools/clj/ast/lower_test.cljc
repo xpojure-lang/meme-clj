@@ -289,7 +289,7 @@
       (is (forms/deferred-map? m))
       (is (= 3 (count (:items m))))
       (is (nil? (:qual-ns m)))
-      (is (= {:line 1 :col 1} (select-keys (meta m) [:line :col])))))
+      (is (= {:line 1 :col 1} (forms/deferred-map-position m)))))
   (testing "a namespaced one carries the namespace its keys will take"
     (is (= "foo" (:qual-ns (read1 "#:foo{#?@(:clj [:a 1])}"))))))
 
@@ -457,9 +457,13 @@
     (is (nil? (ast-lower/find-duplicate [nil])))
     (is (nil? (ast-lower/find-duplicate [nil false])))
     (is (nil? (ast-lower/find-duplicate [:a :b]))))
-  (testing "every NaN is one key (M5)"
+  (testing "keys compare with the host's equality, NaN included (M5, R4)"
     (is (nil? (ast-lower/find-duplicate [##NaN])))
-    (is (some? (ast-lower/find-duplicate [##NaN 1 ##NaN]))))
+    #?(:clj (let [nan (Double/valueOf Double/NaN)]
+              (is (some? (ast-lower/find-duplicate [nan 1 nan])) "one box is one key")
+              (is (nil? (ast-lower/find-duplicate [nan (Double/valueOf Double/NaN)]))
+                  "two boxes are two keys, as in Clojure"))
+       :cljs (is (nil? (ast-lower/find-duplicate [##NaN 1 ##NaN])))))
   (testing "the FIRST duplicate is returned, with its original notation"
     (is (= [:a] (ast-lower/find-duplicate [:a :b :b :a])))
     (let [raw (forms/->CljRaw 255 "0xFF")

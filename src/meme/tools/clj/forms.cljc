@@ -88,6 +88,12 @@
   [rc]
   (boolean #?(:clj (:splicing? rc) :cljs (:splicing rc))))
 
+(defn splice?
+  "Is x a splicing reader conditional (`#?@`)? The forms counterpart of
+   `meme.tools.clj.ast.nodes/splice?`."
+  [x]
+  (and (clj-reader-conditional? x) (rc-splicing? x)))
+
 ;; ---------------------------------------------------------------------------
 ;; Deferred map — a map literal whose entry count can't be known until a
 ;; splicing reader conditional (#?@) materializes.
@@ -110,6 +116,25 @@
 ;; ---------------------------------------------------------------------------
 
 (defrecord CljDeferredMap [items qual-ns])
+
+(defn deferred-map
+  "A CljDeferredMap read at `pos`. The position is for the errors its
+   materialization raises, and rides in metadata under a key of its own, not
+   as `:line`/`:col`: metadata the user writes on the map lands there too,
+   and reaches the materialized map whole — `:line` and `:file` included, as
+   in Clojure (R3). The map it becomes carries no reader position (READ-14)."
+  [items qual-ns pos]
+  (cond-> (->CljDeferredMap items qual-ns) pos (with-meta {::position pos})))
+
+(defn deferred-map-position
+  "Where a deferred map was read."
+  [dm]
+  (::position (meta dm)))
+
+(defn deferred-map-meta
+  "The metadata of the map a deferred map becomes: the user's, all of it."
+  [dm]
+  (not-empty (dissoc (meta dm) ::position)))
 
 (defn deferred-map?
   "Is x a deferred map awaiting reader-conditional materialization?"
@@ -221,8 +246,8 @@
 (def internal-meta-keys
   "Position metadata keys attached by readers that should be hidden from
    user-visible metadata views. Includes both `:col` (meme tokenizer) and
-   `:column` (Clojure reader)."
-  #{:line :col :column :file})
+   `:column` (Clojure reader), and a deferred map's position."
+  #{:line :col :column :file ::position})
 
 (defn strip-internal-meta
   "Remove internal position metadata keys, returning only user-visible metadata."

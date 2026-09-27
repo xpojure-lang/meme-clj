@@ -215,14 +215,14 @@
     ;; tested BEFORE map?, since a defrecord satisfies map?. Materialize the
     ;; splice, re-check parity now that the entry count is known, qualify
     ;; keys (namespaced maps), then build the real map. The deferred map's
-    ;; position is for these errors; the map keeps only user metadata, as
-    ;; any map Clojure reads does (READ-14).
+    ;; position is for these errors; the map keeps the user's metadata and
+    ;; nothing else, as any map Clojure reads does (READ-14, R3).
     (forms/deferred-map? form)
     (let [walked (vec (mapcat #(walk-rc % platform) (:items form)))
           qual-ns (:qual-ns form)]
       (when (odd? (count walked))
         (errors/meme-error "Map must contain an even number of forms"
-                           (select-keys (meta form) [:line :col])))
+                           (forms/deferred-map-position form)))
       (let [kvs (if (str/blank? qual-ns)
                   walked
                   ;; #:ns{…} / #::alias{…}: qualify bare keys with qual-ns,
@@ -244,8 +244,8 @@
         ;; :read-cond :allow, which both reject duplicate keys.
         (when-let [[dup] (ast-lower/find-duplicate (take-nth 2 kvs))]
           (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
-                             (select-keys (meta form) [:line :col])))
-        [(with-meta (apply array-map kvs) (not-empty (forms/strip-internal-meta (meta form))))]))
+                             (forms/deferred-map-position form)))
+        [(with-meta (apply array-map kvs) (forms/deferred-map-meta form))]))
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
     (seq? form)

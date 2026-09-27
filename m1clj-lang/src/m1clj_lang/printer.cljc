@@ -241,7 +241,10 @@
         ;; trivia) so a key's leading comment doesn't inflate the column width.
         ;; key-docs (emitted) keep the comment via to-doc-inner.
         key-widths (mapv #(last-line-width (to-doc-form (first %) ctx)) pairs)
-        max-key-w (if (seq key-widths) (apply max key-widths) 0)]
+        ;; Only a key/value pair sets the column. A one-item entry — a
+        ;; `#?@` in a map, an odd tail — has no value to align (R1).
+        max-key-w (reduce max 0 (map (fn [pair w] (if (= 2 (count pair)) w 0))
+                                     pairs key-widths))]
     (mapv (fn [pair key-doc key-w]
             (if (= 2 (count pair))
               (let [pad-n (- max-key-w key-w)
@@ -1121,7 +1124,7 @@
         ;; `qual-ns` is the namespace its keys will take, hence `#:ns{…}`.
         (forms/deferred-map? form)
         (pairs-doc (if (str/blank? (:qual-ns form)) "{" (str "#:" (:qual-ns form) "{"))
-                   "}" (vec (partition-all 2 (:items form))) ctx)
+                   "}" (nodes/map-entries forms/splice? (:items form)) ctx)
 
         ;; Vector
         (vector? form)

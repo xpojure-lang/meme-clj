@@ -7,6 +7,8 @@
             [m2clj-lang.api :as m2]
             [clj-lang.api :as clj-lang]
             [clj-lang.formatter.flat :as clj-flat]
+            [clj-lang.formatter.canon :as clj-canon]
+            [meme.tools.clj.parser.api :as clj-parser]
             [m1clj-lang.formatter.flat :as fmt-flat]
             [m1clj-lang.formatter.canon :as fmt-canon]
             [meme.tools.clj.values :as values]
@@ -1209,3 +1211,36 @@
                            ["clj"        clj-flat/format-forms]]]
       (is (= "{#?@(:clj [:a 1])}" (print [plain])) guest)
       (is (= "#:a{#?@(:clj [:a 1]) :c 2}" (print [qualified])) guest))))
+
+;; R1 (Phase 1's review). Build paired a map's items two by two straight
+;; across a `#?@`, and the printers took each pair's first item as a key, so
+;; the splice's width set the value column and every entry after it put its
+;; value in the key column. A splice holds a platform-dependent number of
+;; items; it is an entry of its own, pairing restarts after it, and only real
+;; keys set the column. Both paths: the source-driven formatter reads the
+;; AST's pairs, the forms printers the deferred map's items.
+(deftest a-splice-is-an-entry-of-its-own
+  (let [src      "{:a 1 #?@(:clj [:bb 2]) :ccc 3}"
+        expected "{:a   1\n #?@(:clj [:bb 2])\n :ccc 3}"]
+    (doseq [[guest fmt] [["m1clj"       #(lang/format-m1clj % {:width 20})]
+                         ["m2clj"       #(m2/format-m2clj % {:width 20})]
+                         ["clj"         #(clj-lang/format-clj % {:width 20})]
+                         ["m1clj forms" #(lang/format-m1clj-forms (lang/m1clj->forms %) {:width 20})]
+                         ["m2clj forms" #(m2/format-m2clj-forms (m2/m2clj->forms %) {:width 20})]
+                         ["clj forms"   #(clj-canon/format-forms (clj-parser/clj->forms %) {:width 20})]]]
+      (is (= expected (fmt src)) guest))
+    (testing "a namespaced map groups the same way"
+      (is (= "#:n{:a   1\n    #?@(:clj [:bb 2])\n    :ccc 3}"
+             (lang/format-m1clj "#:n{:a 1 #?@(:clj [:bb 2]) :ccc 3}" {:width 22}))))))
+
+;; R2 (Phase 1's review). `forms->clj` expands syntax-quotes, and the
+;; expander took a deferred map for a plain map: the record's fields came out
+;; as the map's entries. In tooling mode a platform-dependent form inside a
+;; backtick is quoted whole, as a reader conditional already is there
+;; (Clojure's `:read-cond :preserve` quotes one).
+(deftest a-syntax-quoted-deferred-map-is-quoted-whole
+  ;; m1clj writes a quote as a call, m2clj as `'`.
+  (doseq [[guest ->forms ->clj quoted] [["m1clj" lang/m1clj->forms lang/forms->clj #(str "(quote " % ")")]
+                                        ["m2clj" m2/m2clj->forms m2/forms->clj #(str "'" %)]]]
+    (is (= (quoted "{#?@(:clj [:a ~x])}") (->clj (->forms "`{#?@(:clj [:a ~x])}"))) guest)
+    (is (= (quoted "#?(:clj ~x)") (->clj (->forms "`#?(:clj ~x)"))) (str guest ", as a conditional is"))))

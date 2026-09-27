@@ -121,8 +121,11 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   - A syntax-quote inside `#()` keeps its position on the eval path.
   - Errors on `#?(`/`#:ns{` forms point at the prefix, not the delimiter, on
     the eval path too (the C1 rule).
-  - An error inside a discard that a prefix operator stepped over
-    (`@#_ (f 'x) z` in m1clj) is an error on the eval path too.
+  - An error that build raises inside a discard a prefix operator stepped
+    over (`@#_ (f 'x) z` in m1clj) is an error on the eval path too. One
+    that lowering raises — a duplicate key, `@#_ #{1 1} z` — is still
+    dropped on every path: the stepped-over discard is trivia and is never
+    lowered (Phase 2).
 
 - **A map literal holding a `#?@` reads everywhere as a `CljDeferredMap`**
   (P1-1). Build rejected `{#?@(:clj [:a 1])}` as an odd map, so `meme
@@ -135,8 +138,12 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   Clojure's `:read-cond :preserve`, and a map holding a `#?@` with an even
   count (`{:k #?@(…)}`) used to come back as a plain map with the conditional
   inside. The form printers write the record back as `{…}` / `#:ns{…}`; they
-  used to print its fields. A `#?@` inside metadata (`^{:a #?@(…)} y`) is now
-  refused on every path, as the eval path already did (AST-12).
+  used to print its fields. Inside a map, a `#?@` is an entry of its own: the
+  formatter pairs the items around it, never across it, and aligns values on
+  the real keys only. Inside a syntax-quote, `forms->clj` quotes the record
+  whole, as it quotes a reader conditional. A `#?@` inside metadata
+  (`^{:a #?@(…)} y`) is now refused on every path, as the eval path already
+  did (AST-12).
 
 - **`clj->forms` and `clj->ast` refuse the retired `:read-cond` option**,
   as `m1clj->forms` and `step-read` did. The check sits in
@@ -174,8 +181,10 @@ Clojure.*
 - **`##NaN` in a set or as a map key reads** (M5). Duplicate detection
   counted keys and looked each up again, and NaN is not equal to itself, so
   even a single `##NaN` threw a NullPointerException, on every path. Clojure
-  reads `#{##NaN}` and rejects `#{##NaN ##NaN}` as a duplicate key; so does
-  the toolkit now.
+  reads every `##NaN` as one boxed Double and compares keys identity first,
+  so `#{##NaN}` reads and `#{##NaN ##NaN}` and `#{[##NaN] [##NaN]}` are
+  duplicate keys; the toolkit's resolver now returns one box too. On
+  ClojureScript, as in `cljs.tools.reader`, two NaNs are two keys.
 - **Metadata is read before its target** (AST-10), as Clojure's reader does,
   outermost marker first: `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate `:a`,
   and `^42 {:b 1 :b 2}` a metadata error. The target's error came first.
@@ -183,7 +192,7 @@ Clojure.*
   had no token, so the eval path printed none and the AST path said
   `(line 1, col 1)`; the node now carries a zero-width `:eof` token.
 - **A map a `#?@` was spliced into carries no reader position** (READ-14);
-  its user metadata stays.
+  the metadata the user wrote stays, `:line` and `:file` included.
 
 *Phase 0 of the 2026-09-26 remediation (`doc/remediation-plan-2026-09-26.md`).*
 
@@ -645,7 +654,10 @@ the batch-by-batch record.*
   with it; its reader-against-reader comparisons had nothing left to
   compare. G3 reads its table through the one reader. G1's corpus tier
   lists the files it cannot read instead of skipping them silently: four
-  hid there through Phase 0, all P1-1.
+  hid there through Phase 0, all P1-1. It takes its files from the
+  registry's extension table, which adds the `.m1cljc`, `.m1cljs` and
+  `.meme` files, and runs the m2clj writers over the m1clj files, which
+  never ran on the corpus before.
 
 - **G2, G3, G4: the metadata, host and load gates.** G2
   (`meme.metadata-conservation-test`) puts random metadata at random

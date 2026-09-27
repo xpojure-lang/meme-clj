@@ -228,6 +228,16 @@
         (and (re-matches float-token-re raw)
              (not (re-matches leading-zero-decimal-re raw))))))
 
+#?(:clj
+   (def ^:private nan
+     "Every `##NaN` is this one boxed Double, as every `##NaN` Clojure's reader
+      reads is one box. NaN is not equal to itself, but Clojure's equality
+      tests identity first, and that is the whole of its NaN rule: two `##NaN`
+      in a set are a duplicate key, `[##NaN]` twice too, and nothing else is
+      (R4). ClojureScript numbers are not boxed; there two NaNs are two keys,
+      as in cljs.tools.reader."
+     Double/NaN))
+
 (defn resolve-number
   "Resolve a number token to a numeric value. Handles integers, floats,
    hex (0x), octal (0), radix (NNr), ratios, BigInt (N), BigDecimal (M),
@@ -238,7 +248,7 @@
       ;; Special float values
       (= raw "##Inf")  #?(:clj Double/POSITIVE_INFINITY :cljs js/Infinity)
       (= raw "##-Inf") #?(:clj Double/NEGATIVE_INFINITY :cljs (- js/Infinity))
-      (= raw "##NaN")  #?(:clj Double/NaN :cljs js/NaN)
+      (= raw "##NaN")  #?(:clj nan :cljs js/NaN)
 
       ;; Whole-token validation, before any parsing. See valid-number-token?.
       (not (valid-number-token? raw))

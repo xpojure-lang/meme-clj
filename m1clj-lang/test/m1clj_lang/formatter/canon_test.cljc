@@ -193,9 +193,8 @@
 ;; Comment preservation roundtrip: source → parse → format → comments intact
 ;; ---------------------------------------------------------------------------
 
-;; NOTE: The experimental pipeline's CST reader attaches trivia (:m1clj/leading-trivia) from
-;; the head token's trivia, which may not propagate to call-level metadata.
-;; Comments on the head of a call may be lost. Tests verify form correctness.
+;; NOTE: forms carry no comments — only the AST path (`format-m1clj`) keeps
+;; them. These tests read forms and verify form correctness.
 (deftest comment-roundtrip-before-form
   (testing "form after comment parses correctly"
     (let [src "; header comment\ndef(x 42)"

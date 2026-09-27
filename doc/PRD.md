@@ -299,8 +299,9 @@ m1clj rules inside. No opaque regions.
   branch — matching native Clojure's order (reader evaluates `#?` before
   `` ` `` is processed). The step supports a `:platform` opt so tooling
   can materialize for a non-current platform. `:default` is respected as
-  a fallback. `#?@` inside map literals is not supported at read time
-  (same limitation as Clojure's `:read-cond :preserve`).
+  a fallback. A map literal holding a `#?@` reads as a `CljDeferredMap`,
+  which the stage splices and then checks for parity and duplicate keys, as
+  Clojure's `:read-cond :allow` does.
 
 - **Call heads: three notations cannot be converted.** A prefix notation in
   call-head position binds to the next complete form *including* its call

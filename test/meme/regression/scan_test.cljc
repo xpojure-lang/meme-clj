@@ -206,9 +206,9 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest unicode-escape-invalid-digit-errors
-  (testing "\\u00g1 — non-hex digit errors at CST reader level"
-    ;; Experimental tokenizer produces :char-literal for \\u00 + :symbol for g1;
-    ;; CST reader rejects the incomplete char literal
+  (testing "\\u00g1 — non-hex digit errors when the reader resolves it"
+    ;; The scanner produces :char-literal for \\u00 + :symbol for g1;
+    ;; the reader rejects the incomplete char literal
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
                           #"Invalid character literal"
                           (lang/m1clj->forms "\\u00g1"))))
@@ -297,8 +297,8 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest hash-non-symbol-char-error
-  ;; Experimental tokenizer produces :invalid tokens for invalid # dispatch;
-  ;; CST reader reports "Unexpected token: :invalid"
+  ;; The scanner produces :invalid tokens for invalid # dispatch, and the
+  ;; reader reports them
   (doseq [[input desc] [["#)" "#)"] ["#]" "#]"] ["#~" "#~"]
                         ["#@" "#@"] ["#^" "#^"] ["#}" "#}"]
                         ["#`" "#`"] ["#;" "#;"]]]

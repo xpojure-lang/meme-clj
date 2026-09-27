@@ -69,9 +69,14 @@ example) and respects `:default` as a fallback — a gap the old `:eval`
 branch never filled. Odd-count branch lists are validated at the stage,
 not at read time.
 
-Limitation: `#?@` inside a map literal still fails at read time because
-the map requires an even number of children. This matches Clojure's
-`:read-cond :preserve` behavior.
+A map literal holding a `#?@` has an entry count no reader knows until a
+platform is chosen, so reading does not check its parity: it reads as a
+`CljDeferredMap`, in tooling and eval mode alike, and the stage splices it
+and then checks parity and duplicate keys, as Clojure's `:read-cond :allow`
+reader does. Clojure's `:preserve` rejects `{#?@(:clj [:a 1])}` as odd;
+following it made `meme format` refuse `.cljc` files that `meme run` reads
+(P1-1). Inside a map a `#?@` is an entry of its own: the formatter pairs the
+items around it, never across it.
 
 
 ## Incremental read-eval, and exactly one loop
@@ -323,7 +328,7 @@ behavior to the host platform without depending on its reader.
 The codebase is split into four platform tiers:
 
 - **Generic tools** (`meme.tools.{parser, lexer, render}`) — portable `.cljc`, runs on JVM, Babashka, and ClojureScript. Language-agnostic library surface: Pratt parser engine, scanlet builders, Wadler-Lindig Doc layout.
-- **Clojure-surface commons** (`meme.tools.clj.{lex, errors, forms, resolve, expander, stages, values}`, with the reader in `meme.tools.clj.ast.{build, lower}`) — portable `.cljc`. Shared across any Clojure-flavored frontend: lexical conventions, Clojure atom resolution, CST reader, stages, the `Clj*` AST records.
+- **Clojure-surface commons** (`meme.tools.clj.{lex, errors, forms, resolve, expander, stages, values}`, with the reader in `meme.tools.clj.ast.{build, lower}`) — portable `.cljc`. Shared across any Clojure-flavored frontend: lexical conventions, Clojure atom resolution, the reader, stages, the `Clj*` AST records.
 - **Core translation** (`m1clj-lang.{api, grammar, lexlets, parselets, form-shape, printer, formatter.flat, formatter.canon}`, `m2clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}`, `clj-lang.{api, form-shape, printer, formatter.flat, formatter.canon}`) — portable `.cljc`. Each guest's syntactic identity: grammar spec, scanlet/parselet glue, semantic decomposition, Doc-tree builder, formatters. Pure functions with no eval or I/O dependency. clj-lang owns its own printer and form-shape; it reuses the toolkit's native Clojure parser for parsing.
 - **Runtime** (`meme.tools.{repl, run}`, `meme.tools.clj.{repl, run}`, `m1clj-lang.{repl, run}`, `m2clj-lang.{repl, run}`, `meme.{registry, loader, cli}`) — `.clj`, JVM/Babashka only. Require `eval` and `read-line`/`slurp`. The lang-level `run`/`repl` files are thin shims that inject grammar and delegate to `meme.tools.clj.{run, repl}`.
 - **Test infrastructure** (test-runner, dogfood-test, vendor-roundtrip-test) — `.clj`, JVM only.

@@ -288,6 +288,13 @@
     (forms/clj-reader-conditional? form)
     (list 'quote form)
 
+    ;; CljDeferredMap — a map holding a `#?@`, in tooling mode, where no
+    ;; platform has been chosen to splice it. It is quoted whole like the
+    ;; conditional it holds; as a record it would reach the map branch below,
+    ;; which expanded its fields, `:items` and `:qual-ns`, as entries (R2).
+    (forms/deferred-map? form)
+    (list 'quote form)
+
     ;; Map — expand to (apply hash-map (concat ...))
     ;; RT3-F3: wrap in with-meta when user metadata is present
     ;; Handles ~@ in value position: `{:a ~@xs} → (apply hash-map (concat (list :a) xs))
@@ -490,6 +497,10 @@
     ;; native ReaderConditional is neither a map nor a seq.
     (forms/clj-reader-conditional? form)
     (run! #(check-unquote-levels! % level) (forms/rc-form form))
+
+    ;; Before map? too: a deferred map is a record; its items, not its fields.
+    (forms/deferred-map? form)
+    (run! #(check-unquote-levels! % level) (:items form))
 
     (tagged-literal? form)
     (recur (:form form) 0)

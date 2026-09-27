@@ -32,6 +32,7 @@
             [m2clj-lang.api :as m2]
             [m2clj-lang.grammar :as m2-grammar]
             [clj-lang.api :as clj-lang]
+            [meme.registry :as registry]
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.parser.grammar :as clj-grammar]
             [meme.tools.clj.expander :as expander]
@@ -147,8 +148,23 @@
        (map #(.getPath ^java.io.File %))
        sort))
 
-(def ^:private clj-corpus-dirs ["test/vendor" "src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"])
-(def ^:private m1clj-corpus-dirs ["test/examples" "test/resources" "examples"])
+(def ^:private corpus-dirs
+  ["test/vendor" "src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"
+   "test/examples" "test/resources" "examples"])
+
+(defn- corpus-files
+  "[file guest] for every file under the corpus dirs whose extension a guest
+   claims — the registry's table, so a new extension joins the gate by being
+   claimed. The m2clj writers read the m1clj files too: m2clj adds a meaning
+   only to a bare paren, which m1clj rejects, so every m1clj file is m2clj,
+   and there is no m2clj corpus of its own."
+  []
+  (for [d corpus-dirs
+        f (files-under d #"")
+        :let [[guest] (registry/resolve-by-extension f)]
+        :when (guests guest)
+        g (if (= :m1clj guest) [:m1clj :m2clj] [guest])]
+    [f g]))
 
 (def ^:private corpus-unreadable
   "Corpus files the toolkit cannot read, each with the reason. A file that
@@ -163,9 +179,9 @@
 
 (defn- corpus-problems
   "{[writer file] problem} over every corpus file its guest can read."
-  [files guest]
+  [files]
   (into {}
-        (for [f files
+        (for [[f guest] files
               :let [src (slurp f)]
               :when (readable? guest src)
               [id from to _ write] writers
@@ -175,23 +191,21 @@
           [[id f] p])))
 
 (deftest corpus-writers-conserve-trivia
-  (let [clj-files   (mapcat #(files-under % #"\.cljc?$") clj-corpus-dirs)
-        m1clj-files (mapcat #(files-under % #"\.m1clj$") m1clj-corpus-dirs)
-        actual      (merge (corpus-problems clj-files :clj)
-                           (corpus-problems m1clj-files :m1clj))
+  (let [files       (corpus-files)
+        actual      (corpus-problems files)
         expected    (set (for [[f _] corpus-known-bad
                                id [:clj-fmt :to-m1clj :to-m2clj]]
                            [id f]))
         unexpected  (apply dissoc actual expected)
         fixed       (set/difference expected (set (keys actual)))]
     (testing "the corpus is not empty (G5: no vacuous pass)"
-      (is (some #(str/starts-with? % "test/vendor/") clj-files)
+      (is (some (fn [[f g]] (and (= :clj g) (str/starts-with? f "test/vendor/"))) files)
           "test/vendor is empty — run `git submodule update --init`")
-      (is (seq m1clj-files)))
+      (testing "and every writer has files to write"
+        (is (= (set (map second writers)) (set (map second files))))))
     (testing "every corpus file is read, or listed as unreadable"
       (is (= (set (keys corpus-unreadable))
-             (set (concat (remove #(readable? :clj (slurp %)) clj-files)
-                          (remove #(readable? :m1clj (slurp %)) m1clj-files))))))
+             (set (for [[f g] files :when (not (readable? g (slurp f)))] f)))))
     (testing "no writer loses trivia outside the known-bad rows"
       (doseq [[[id f] p] (sort-by key unexpected)]
         (is (nil? p) (str id " " f " — " (pr-str (dissoc p :out))))))

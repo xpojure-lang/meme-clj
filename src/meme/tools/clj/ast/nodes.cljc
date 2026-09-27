@@ -93,10 +93,12 @@
   (-children [_] children)
   (-rebuild [n cs] (assoc n :children (vec cs))))
 
+(declare map-entries)
+
 (defrecord CljMap [pairs pos trivia close-trivia]
   AstNode
   (-children [_] (into [] cat pairs))
-  (-rebuild [n cs] (assoc n :pairs (vec (partition-all 2 cs)))))
+  (-rebuild [n cs] (assoc n :pairs (map-entries cs))))
 
 (defrecord CljSet [children pos trivia close-trivia]
   AstNode
@@ -169,6 +171,24 @@
   AstNode
   (-children [_] (into [] cat pairs))
   (-rebuild [n cs] (assoc n :pairs (vec (partition-all 2 cs)))))
+
+(defn splice?
+  "Is x a splicing reader conditional, `#?@`?"
+  [x]
+  (and (instance? CljReaderCond x) (boolean (:splicing? x))))
+
+(defn map-entries
+  "Group a map literal's items into its entries. A `#?@` holds a number of
+  items that depends on the platform, so it is an entry of its own and
+  pairing restarts after it; the rest pair off two by two. Paired straight
+  across a splice, every entry after it had its value in the key column.
+  `splice?` recognizes a splice among `items`: AST nodes by default, and a
+  printer walking forms passes its own."
+  ([items] (map-entries splice? items))
+  ([splice? items]
+   (into [] (mapcat (fn [run]
+                      (if (splice? (first run)) (map vector run) (partition-all 2 run))))
+         (partition-by (comp boolean splice?) items))))
 
 (defrecord CljMeta [chain target pos trivia]
   AstNode
