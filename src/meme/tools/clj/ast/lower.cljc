@@ -17,20 +17,36 @@
    - duplicate-key / odd-count map validation"
   (:require [clojure.string :as str]
             [meme.tools.clj.ast.nodes :as nodes
-             #?@(:cljs [:refer [CljSymbol CljAnonFn CljDiscard]])]
+             #?@(:cljs [:refer [CljSymbol CljAnonFn]])]
             [meme.tools.clj.errors :as errors]
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.resolve :as resolve])
   #?(:clj (:import [meme.tools.clj.ast.nodes
-                    CljSymbol CljAnonFn CljDiscard])))
+                    CljSymbol CljAnonFn])))
 
 (defprotocol Lowerable
   (-lower [node opts] "Lower this AST node to a Clojure form."))
 
+(declare ast->form)
+
+(defn- lower-discards!
+  "Lower the discards riding in `trivia` for their ERRORS, then drop them.
+
+   Clojure's reader reads the form behind `#_` with the full reader and only
+   then throws it away, so `#_{:a 1 :a 2}` is a duplicate-key error wherever
+   it is written — between a prefix and its operand, before a closing
+   delimiter, at the end of the file — and `#_do(` is incomplete to the
+   REPL. A discard is trivia, so every node lowers the ones it carries."
+  [trivia opts]
+  (run! #(ast->form % opts) (nodes/discards trivia)))
+
 (defn ast->form
   "Lower a single AST node to a Clojure form."
   ([node] (ast->form node nil))
-  ([node opts] (-lower node opts)))
+  ([node opts]
+   (lower-discards! (:trivia node) opts)
+   (lower-discards! (:close-trivia node) opts)
+   (-lower node opts)))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -77,35 +93,10 @@
     (when (seq dup-ks)
       (some #(when (contains? dup-ks (canonical-key %)) [%]) coll))))
 
-(defn- discard-node? [n]
-  (instance? CljDiscard n))
-
-(defn- lower-discard!
-  "Lower a `CljDiscard`'s operands for their ERRORS, then throw the values away.
-
-   Clojure's reader reads the form behind `#_` with the full reader and only
-   then discards it, so `#_{:a 1 :a 2}` is a duplicate-key error even though
-   the map never becomes a value. Skipping the node entirely — which both
-   readers used to do, while there were two — let a malformed discard
-   through silently, and on the eval path it also made `#_do(` look complete
-   to the REPL. `:stacked` holds the earlier operands of a stacked `#_#_ a b`; they
-   are discarded too, and validated for the same reason."
-  [n opts]
-  (run! #(ast->form % opts) (:stacked n))
-  (ast->form (:form n) opts)
-  nil)
-
 (defn- lower-children
-  "Lower a vec of AST children to forms. Discards are lowered for their errors
-   and then dropped — see `lower-discard!`. The drop is by node type, not by
-   a nil return: `nil` is a perfectly good child and must survive."
+  "Lower a vec of AST children to forms. A discard is never a child."
   [children opts]
-  (persistent!
-    (reduce (fn [acc c]
-              (if (discard-node? c)
-                (do (lower-discard! c opts) acc)
-                (conj! acc (ast->form c opts))))
-            (transient []) children)))
+  (mapv #(ast->form % opts) children))
 
 ;; ---------------------------------------------------------------------------
 ;; Per-record lowering bodies — kept as plain defns so the dispatch stays
@@ -229,7 +220,11 @@
        (instance? CljAnonFn node) nil
        (satisfies? nodes/AstNode node)
        (do (visit node)
-           (run! walk (nodes/children node)))
+           (run! walk (nodes/children node))
+           ;; Clojure reads a discarded form in full, so a `%` in it is an
+           ;; argument: `#(f #_%2 %1)` takes two.
+           (run! walk (nodes/discards (:trivia node)))
+           (run! walk (nodes/discards (:close-trivia node))))
        :else (visit node)))
    body))
 
@@ -282,10 +277,13 @@
    body))
 
 (defn- lower-anon-fn [n opts]
-  (when-let [bad (find-invalid-ast-percent (:body n))]
-    (errors/meme-error (str "Invalid % parameter: " bad) (:pos n)))
-  (let [normalized-body (normalize-bare-percent-ast (:body n))
-        params (collect-ast-percent-params normalized-body)
+  ;; The `#()`'s scope is its body and the discards written before its `)`.
+  (let [close-discards (nodes/discards (:close-trivia n))
+        _ (when-let [bad (some find-invalid-ast-percent (cons (:body n) close-discards))]
+            (errors/meme-error (str "Invalid % parameter: " bad) (:pos n)))
+        normalized-body (normalize-bare-percent-ast (:body n))
+        params (reduce into (collect-ast-percent-params normalized-body)
+                       (map collect-ast-percent-params close-discards))
         fn-params (forms/build-anon-fn-params params)
         body-form (ast->form normalized-body opts)]
     (list 'fn fn-params body-form)))
@@ -457,7 +455,8 @@
   (-lower [n opts] (lower-anon-fn n opts))
 
   #?(:clj meme.tools.clj.ast.nodes.CljDiscard :cljs nodes/CljDiscard)
-  (-lower [_ _] nil)
+  ;; Reached from `lower-discards!`: the form is lowered for its errors.
+  (-lower [n opts] (ast->form (:form n) opts) nil)
 
   #?(:clj meme.tools.clj.ast.nodes.CljTagged :cljs nodes/CljTagged)
   (-lower [n opts] (lower-tagged n opts))
@@ -485,13 +484,15 @@
 (defn ast->forms
   "Lower a CljRoot to a vector of Clojure forms.
 
-  Discards are lowered for their errors and then dropped, and :trailing-ws
-  metadata is attached when the root carries trailing trivia."
+  The discards after the last form are lowered for their errors and then
+  dropped, and :trailing-ws metadata is attached when the root carries
+  trailing trivia."
   ([root] (ast->forms root nil))
   ([root opts]
    (let [children (:children root)
          forms (lower-children children opts)]
-     (if-let [trailing (seq (:trailing-trivia root))]
+     (lower-discards! (:trailing-trivia root) opts)
+     (if-let [trailing (seq (remove #(= :discard (:type %)) (:trailing-trivia root)))]
        (let [ws (apply str (map :raw trailing))]
          (with-meta forms {:trailing-ws ws}))
        forms))))

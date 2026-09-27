@@ -59,8 +59,19 @@
   "Join formatted form strings with blank lines. Appends trailing comments
    from :trailing-ws metadata on the forms sequence."
   [format-fn forms]
-  (let [trailing-ws (:trailing-ws (meta forms))
-        trailing-comments (when trailing-ws (comment-lines-from-ws trailing-ws))
+  (let [entries (:trailing-trivia (meta forms))
+        ;; What follows the last form: its comments and discards, in order,
+        ;; from the AST path; from the forms path, which carries no discards,
+        ;; the comment lines of the trailing whitespace.
+        trailing-comments
+        (if entries
+          (not-empty (into [] (keep (fn [t]
+                                      (case (:type t)
+                                        :comment (str/triml (str/trim-newline (:raw t)))
+                                        :discard (format-fn (:node t))
+                                        nil)))
+                           entries))
+          (some-> (:trailing-ws (meta forms)) comment-lines-from-ws))
         body (str/join "\n\n" (map format-fn forms))]
     (if trailing-comments
       (let [comment-str (str/join "\n" trailing-comments)]
@@ -90,33 +101,45 @@
           nil
           comments))
 
-(defn- close-comments
-  "Extract trimmed comment lines from an AST node's :close-trivia (comments
-   sitting between the last child and the closing delimiter), or nil."
-  [node]
-  (when (and (some? node)
-             #?(:clj  (instance? meme.tools.clj.ast.nodes.AstNode node)
-                :cljs (satisfies? nodes/AstNode node))
-             (seq (:close-trivia node)))
-    (let [comments (filterv #(= :comment (:type %)) (:close-trivia node))]
-      (when (seq comments)
-        (mapv (fn [t] (str/triml (str/trim-newline (:raw t)))) comments)))))
+(defn- ast-node? [x]
+  (and (some? x)
+       #?(:clj  (instance? meme.tools.clj.ast.nodes.AstNode x)
+          :cljs (satisfies? nodes/AstNode x))))
+
+(defn- written-trivia
+  "The comments and discards among an AST node's trivia entries under `k`
+   (`:trivia` or `:close-trivia`), in the order they were written, or nil."
+  [node k]
+  (when (ast-node? node)
+    (not-empty (filterv #(#{:comment :discard} (:type %)) (get node k)))))
+
+(defn- comment-text [t] (str/triml (str/trim-newline (:raw t))))
+
+(declare to-doc-inner)
 
 (defn- close-comment-doc
   "Doc placed inside a collection's nest immediately before its closing
-   delimiter when the close token carried comments. Each comment breaks
-   onto its own line; a final hardline lands the delimiter on its own line
-   (aligned with the children). Returns nil when the node has no close
-   comments — callers keep their original hugging / line0 close geometry.
+   delimiter, for what was written there: comments, each on its own line,
+   and discards, in the order they were written. After a comment a hardline
+   lands the delimiter on its own line (aligned with the children); after a
+   discard the delimiter hugs it. Returns nil when there is none — callers
+   keep their original hugging / line0 close geometry.
 
    The hardlines force the enclosing group to break, so a close comment is
    never silently dropped (mirrors leading-comment behaviour)."
-  [node]
-  (when-let [comments (close-comments node)]
-    (render/doc-cat
-      (reduce (fn [acc c] (render/doc-cat acc render/hardline (render/text c)))
-              nil comments)
-      render/hardline)))
+  [node ctx]
+  (when-let [entries (written-trivia node :close-trivia)]
+    (let [[doc last-type]
+          (reduce (fn [[acc prev] t]
+                    (if (= :comment (:type t))
+                      [(render/doc-cat acc render/hardline (render/text (comment-text t))) :comment]
+                      [(render/doc-cat acc
+                                       (cond (= :comment prev) render/hardline
+                                             (or acc (seq (nodes/children node))) render/line)
+                                       (to-doc-inner (:node t) ctx))
+                       :discard]))
+                  [nil nil] entries)]
+      (render/doc-cat doc (when (= :comment last-type) render/hardline)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Style — layout policy owned by formatters, threaded through ctx
@@ -153,23 +176,11 @@
 (def ^:private doc-unquote-splicing (render/text "~@"))
 
 (defn- discard-doc
-  "Render a `CljDiscard`, stacked markers included.
-
-   Clojure reads `#_#_ a b` as two discards, so the node carries `a` in
-   `:stacked` and `b` in `:form`. Emit one `#_` per discarded operand, then
-   the operands in source order. `to-doc-inner` is threaded in because it is
-   defined below this point in the mutual-recursion block."
+  "Render a `CljDiscard`: `#_` and its form. A stacked `#_#_ a b` is `#_`
+   over `b`, whose leading trivia carries `#_a`. `to-doc-inner` is threaded
+   in because it is defined below this point in the mutual-recursion block."
   [node ctx to-doc-inner]
-  (let [stacked (:stacked node)
-        markers (render/text (apply str (repeat (inc (count stacked)) "#_")))]
-    (if (seq stacked)
-      (render/doc-cat
-        markers
-        (reduce (fn [acc f]
-                  (render/doc-cat acc (to-doc-inner f ctx) doc-space))
-                nil stacked)
-        (to-doc-inner (:form node) ctx))
-      (render/doc-cat markers (to-doc-inner (:form node) ctx)))))
+  (render/doc-cat (render/text "#_") (to-doc-inner (:form node) ctx)))
 
 ;; ---------------------------------------------------------------------------
 ;; Sequence realization guard
@@ -204,7 +215,7 @@
 ;; Form → Doc — notation engine, parameterized by style from formatters
 ;; ---------------------------------------------------------------------------
 
-(declare to-doc-inner to-doc-form leading-discards)
+(declare to-doc-inner to-doc-form leading-discards trivia-doc)
 
 (defn- last-line-width
   "Width of the last line of a Doc's ##Inf (flat) layout. Used for columnar key
@@ -308,9 +319,9 @@
    `meme format` writes the binding vector back to disk without them (F22)."
   [value ctx]
   (if (instance? CljVector value)
-    (let [doc (binding-vector-doc (:children value) ctx (close-comment-doc value))]
-      (if-let [lead (ast-comments value)]
-        (render/doc-cat (comment-doc lead) doc)
+    (let [doc (binding-vector-doc (:children value) ctx (close-comment-doc value ctx))]
+      (if (written-trivia value :trivia)
+        (render/doc-cat (trivia-doc (:trivia value) ctx) doc)
         doc))
     (binding-vector-doc value ctx)))
 
@@ -466,6 +477,16 @@
          (render/nest (count open) (render/doc-cat (intersperse render/line pair-docs) close-cmt))
          (render/text close)))))))
 
+(defn- unwrapped-children
+  "The children of an `#()` body list printed without its own parens: what
+   was written before the body goes before its first child, inside the `#(`
+   — `#(#_a inc(%))` is `#(#_a inc %)` — or it would have nowhere to go."
+  [body]
+  (let [children (vec (:children body))]
+    (if (and (seq children) (seq (:trivia body)))
+      (update-in children [0 :trivia] #(into (vec (:trivia body)) %))
+      children)))
+
 (defn- to-doc-ast-node
   "Build a Doc for a Clj* AST record. Returns nil for non-AST input so the
    caller can fall through to the form-with-metadata branch."
@@ -542,8 +563,10 @@
     (let [body (:body node)]
       (if (instance? CljList body)
         ;; List body: unwrap to #(body...) to avoid double parens.
-        (collection-doc "#(" ")" (:children body) ctx false
-                        (close-comment-doc node))
+        ;; The body's `)` and the `#(`'s are one delimiter here, so what
+        ;; was written before either goes before it (G1-1).
+        (collection-doc "#(" ")" (unwrapped-children body) ctx false
+                        (close-comment-doc (update body :close-trivia #(into (vec %) (:close-trivia node))) ctx))
         ;; Non-list body: #(42) means (fn [] (42)) in Clojure,
         ;; which calls 42 — different semantics. Fall through to (fn ...).
         ;; Compute %-params from the lowered body so the synthetic fn has
@@ -557,9 +580,9 @@
           (to-doc-form fn-form ctx))))
 
     (instance? CljDiscard node)
-    ;; #_ form — emit `#_` prefix + recurse. A stacked discard (`#_#_ a b`)
-    ;; carries its earlier operands in `:stacked`: N+1 markers up front, then
-    ;; the operands in source order.
+    ;; `#_` and its form. A discard reaches the printer only as trivia —
+    ;; `trivia-doc` and the close-trivia doc render it where it was written;
+    ;; a stacked `#_#_ a b` is `#_` over `b`, which carries `#_a`.
     (discard-doc node ctx to-doc-inner)
 
     ;; --- Compound nodes --------------------------------------------------
@@ -618,7 +641,7 @@
     (instance? CljReaderCond node)
     (let [prefix (if (:splicing? node) "#?@(" "#?(")
           pairs (:pairs node)]
-      (pairs-doc prefix ")" (mapv vec pairs) ctx (close-comment-doc node)))
+      (pairs-doc prefix ")" (mapv vec pairs) ctx (close-comment-doc node ctx)))
 
     (instance? CljNamespacedMap node)
     ;; The closing `}` belongs to the outer namespaced-map node, so its
@@ -627,19 +650,16 @@
           open (if auto-resolve?
                  (if (str/blank? ns) "#::{" (str "#::" ns "{"))
                  (str "#:" ns "{"))]
-      (pairs-doc open "}" (mapv vec (:pairs inner)) ctx (close-comment-doc node)))
+      (pairs-doc open "}" (mapv vec (:pairs inner)) ctx (close-comment-doc node ctx)))
 
     ;; --- Collections -----------------------------------------------------
 
     (instance? CljList node)
-    ;; Raw children, discards included — and no head re-seating and no
-    ;; headless collapse, deliberately. clj-lang has real parens: a discard
-    ;; sits inside them exactly where it was written, `(#_a f x)` stays
-    ;; `(#_a f x)`, and `(#_a)` stays `(#_a)`. The M-expression guests need
-    ;; both concessions because their head lives OUTSIDE the parens; copying
-    ;; either one here would lose text for no reason.
+    ;; A discard is trivia, never a child: in `(#_a f x)` it rides on `f` and
+    ;; is written before it, inside the parens, and `(#_a)` is the empty list
+    ;; with `#_a` before its `)`.
     (let [children (:children node)
-          cc       (close-comment-doc node)]
+          cc       (close-comment-doc node ctx)]
       (cond
         (empty? children)
         ;; `()` — but a bare empty list may still carry a close comment.
@@ -654,14 +674,14 @@
 
     (instance? CljVector node)
     (collection-doc "[" "]" (:children node) ctx true
-                    (close-comment-doc node))
+                    (close-comment-doc node ctx))
 
     (instance? CljMap node)
-    (pairs-doc "{" "}" (mapv vec (:pairs node)) ctx (close-comment-doc node))
+    (pairs-doc "{" "}" (mapv vec (:pairs node)) ctx (close-comment-doc node ctx))
 
     (instance? CljSet node)
     (collection-doc "#{" "}" (:children node) ctx true
-                    (close-comment-doc node))
+                    (close-comment-doc node ctx))
 
     :else nil))
 
@@ -838,25 +858,39 @@
     (not-empty (into [] (comp (filter #(= :discard (:type %))) (keep :node))
                      (:trivia node)))))
 
+(defn- trivia-doc
+  "A Doc for a node's trivia entries, in the order they were written. A
+   comment ends its line. A discard is followed by what followed it in the
+   source — a space, a line break, or after a blank line a blank line — so
+   `#_(defn old …)` on lines of its own stays there and `#_a b` stays on one
+   line."
+  [entries ctx]
+  (loop [acc nil ts (seq entries)]
+    (if-let [t (first ts)]
+      (case (:type t)
+        :comment (recur (render/doc-cat acc (render/text (comment-text t)) render/hardline)
+                        (next ts))
+        :discard (let [newlines (->> (next ts)
+                                     (take-while #(not (#{:comment :discard} (:type %))))
+                                     (filter #(= :newline (:type %)))
+                                     count)]
+                   (recur (render/doc-cat acc (to-doc-inner (:node t) ctx)
+                                          (case newlines
+                                            0 doc-space
+                                            1 render/hardline
+                                            (render/doc-cat render/hardline render/hardline)))
+                          (next ts)))
+        (recur acc (next ts)))
+      acc)))
+
 (defn- to-doc-inner
-  "Internal recursive entry point: form/AST + ctx → Doc with comment attachment.
-   Comments come from AST `:trivia`; plain forms carry no comment information."
+  "Internal recursive entry point: form/AST + ctx → Doc with its leading
+  trivia — comments and discards, in the order they were written. Plain
+  forms carry no trivia."
   [form ctx]
-  (let [doc (to-doc-form form ctx)
-        ;; `#_a` written between a prefix and its operand belongs where it was
-        ;; written, so it goes back in front of the operand — one space, no
-        ;; hardline, since a discard does not end a line the way a comment
-        ;; does.
-        doc (if-let [ds (leading-discards form)]
-              (render/doc-cat
-               (reduce (fn [acc d]
-                         (render/doc-cat acc (to-doc-inner d ctx) doc-space))
-                       nil ds)
-               doc)
-              doc)
-        comments (ast-comments form)]
-    (if comments
-      (render/doc-cat (comment-doc comments) doc)
+  (let [doc (to-doc-form form ctx)]
+    (if (written-trivia form :trivia)
+      (render/doc-cat (trivia-doc (:trivia form) ctx) doc)
       doc)))
 
 (defn to-doc

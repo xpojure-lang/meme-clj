@@ -78,9 +78,12 @@
    the AST builder's 1-child path treats them as a single body call."
   [engine open-tok]
   (let [[children close-tok] (pratt/parse-until engine \) :close-paren)
+        ;; The body list owns no tokens of its own: `:synthetic?` tells the
+        ;; AST builder its open and close are the anon-fn's (M6).
         body-list (pratt/cst :list {:open open-tok
                                     :children children
-                                    :close close-tok})]
+                                    :close close-tok
+                                    :synthetic? true})]
     (pratt/cst :anon-fn {:open open-tok
                          :children [body-list]
                          :close close-tok})))
@@ -134,38 +137,16 @@
                   (let [tok (pratt/make-token! engine :var-quote start)]
                     ((pratt/nud-prefix :var-quote) engine tok)))
 
-              ;; #_ — discard. Consecutive #_ tokens discard N forms (Clojure semantics).
-              ;; Intermediate #_ tokens and their discarded forms are retained on the
-              ;; CST node so trivia between discards is not lost (CST losslessness).
+              ;; #_ — discard. Its operand is fetched like any prefix's, past
+              ;; the discards before it, so `#_#_ a b` is `#_` over `b`, which
+              ;; carries `#_a`: stacking is not a special case, and a `#_`
+              ;; among the operands (`#_#_ a #_b c`) is one more discard. At
+              ;; end of input the operand is the parser's end-of-input error,
+              ;; which the REPL reads as incomplete.
               (= next-ch \_)
               (do (pratt/advance! engine 2)
                   (let [tok (pratt/make-token! engine :discard start)]
-                    (loop [extra-tokens []]
-                      (pratt/skip-trivia! engine)
-                      (if (and (not (pratt/eof? engine))
-                               (= (pratt/peek-char engine) \#)
-                               (let [nxt (pratt/peek-char engine 1)]
-                                 (and nxt (= nxt \_))))
-                        (let [discard-start (pratt/cursor engine)
-                              _ (pratt/advance! engine 2)
-                              extra (pratt/make-token! engine :discard discard-start)]
-                          (recur (conj extra-tokens extra)))
-                        (let [discarded-forms (vec (repeatedly (count extra-tokens)
-                                                     #(pratt/parse-expr engine 0)))]
-                          (pratt/skip-trivia! engine)
-                          (if (pratt/eof? engine)
-                            ;; #_ with no following target at EOF — incomplete,
-                            ;; not complete: mirror the bare-# EOF path so
-                            ;; ast.build tags ex-data :incomplete and the REPL
-                            ;; keeps reading instead of discarding nothing.
-                            (let [eof-tok (pratt/make-token! engine :invalid (pratt/cursor engine))]
-                              (pratt/cst :error {:token eof-tok
-                                                 :message "Unexpected end of input after #_"}))
-                            (let [form (pratt/parse-expr engine 0)]
-                              (pratt/cst :discard {:token tok
-                                                   :extra-tokens extra-tokens
-                                                   :discarded-forms discarded-forms
-                                                   :form form}))))))))
+                    (pratt/cst :discard {:token tok :form (pratt/parse-operand engine 0)})))
 
               ;; #"
               (= next-ch \")

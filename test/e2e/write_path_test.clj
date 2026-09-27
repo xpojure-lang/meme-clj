@@ -715,15 +715,17 @@
     (let [f (put! d "a.m1clj" "defn(f [x]\n  #_dead-code\n  inc(x))\n")
           {:keys [exit]} (bb-meme "format" f)]
       (is (= 0 exit))
-      (is (= "defn( f [x] #_dead-code inc(x))\n" (txt f)))
+      ;; Since Phase 2 a discard is followed by what followed it in the
+      ;; source: the line break after `#_dead-code` is kept.
+      (is (= "defn( f [x]\n  #_dead-code\n  inc(x)\n)\n" (txt f)))
       (is (str/includes? (txt f) "#_dead-code")
           "F1: the commented-out form survives in the user's file")))
   (testing "a top-level discard survives too — that is the api bridge, step (B)"
     (with-dir [d]
       (let [f (put! d "a.m1clj" "#_a\nprintln(1)\n")]
         (is (= 0 (:exit (bb-meme "format" f))))
-        (is (= "#_a\n\nprintln(1)\n" (txt f))
-            "a top-level discard now gets a blank line after it"))))
+        (is (= "#_a\nprintln(1)\n" (txt f))
+            "followed by the line break that followed it — not a blank line it never had"))))
   (testing "a comment in the same position still survives"
     (with-dir [d]
       (let [f (put! d "a.m1clj" "; a\nprintln(1)\n")]

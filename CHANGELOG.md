@@ -108,6 +108,19 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Changed
 
+- **Where a discard is written back** (Phase 2 of the 2026-09-26
+  remediation). A discard is followed by what followed it in the source — a
+  space, a line break, or a blank line — instead of always standing apart:
+  `#_#_ a b c` formats on one line, and `#_(defn old …)` on lines of its own
+  keeps them. In m1clj and m2clj a discard written before a call's head goes
+  in front of the call (`(#_a f x)` → `#_a f(x)`), where it was re-seated as
+  an argument (`f(#_a x)`), and `(#_a)` keeps its discard instead of
+  collapsing to `()`. A comment or discard before a chained call, `f(x)(y)`,
+  is written in front of the whole call; it used to break the call's layout
+  from inside. A file of nothing but discards is returned unchanged by
+  `format`, like a comment-only file. The layout engine no longer ends a line
+  in whitespace: a blank line inside a nested form is empty.
+
 - **One reader** (Phase 1 of the 2026-09-26 remediation). The runner, the
   REPL and the loader read through their own reader,
   `meme.tools.clj.cst-reader`, while `m1clj->forms`, `clj->forms` and the
@@ -174,6 +187,42 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   that is a different, documented seam at the language-agnostic tier.
 
 ### Fixed
+
+*Phase 2 of the 2026-09-26 remediation — a discard is trivia that carries a
+form. `#_` fetches its operand like any prefix, and wherever an expression is
+fetched a discard is stepped over and parked on what follows it; it is never a
+child.*
+
+- **A `#_` among a stacked discard's operands is one more discard** (H5):
+  `[#_#_ a #_b c d]` is `[d]`, as in Clojure. It was `[c d]` on every path.
+- **An error inside a discard is an error wherever the discard is written**
+  (M1, M2, R6): behind a prefix operator (`'#_{:a 1 :a 2} y`), inside a guest
+  `#()` (`#(#_{:a 1 :a 2} inc(%))`), before a closing delimiter and at the end
+  of a file. The discard behind a prefix and the one in a guest `#()` were
+  never lowered.
+- **`#()` arity counts a `%` in a discard written directly in the body**
+  (H1, D4): `#(#_%2 vector(%1))` takes two arguments, and so does a discard
+  before the `#()`'s `)`.
+- **A comment between stacked `#_` markers is kept** (H4) by every writer:
+  `[#_ ;; keep` + newline + `#_ 1 2 3]` lost the comment.
+- **A discard no longer shifts a pairing** (M4): `{:aa 1 #_#_ :k v :b 2}`
+  formatted `:b` into the value column, and a discard in `#?(…)` or `#:ns{…}`
+  did the same.
+- **m2clj keeps `quote(#_ a)` a call** (C4): it was written back as `'#_a`,
+  which quotes the next form.
+- **The comment before a guest `#()` body call's `)` reaches Clojure** (G1-1),
+  and **a discard at the start of a guest `#()` body does too** (D4):
+  `m1clj->clj` of `#(#_a inc(%))` is `#(#_a inc %)`.
+- **`(#_x)` converts to m1clj and m2clj with its discard** (G1-2): it was
+  written as `()`. m1clj now reads `(#_x)` as the empty list.
+- **A comment at a clj `#(`'s open or close paren is written once** (M6):
+  `to-m1clj` wrote it twice, because the `#()` body list reused the anon-fn's
+  tokens.
+- **m2clj's quote collapse keeps what was written around the quote** (C5,
+  planned for Phase 7): `(#_a quote x)` stays a call, and a comment or
+  discard before `x` goes before it in `'x`.
+- **A `#()` inside a discard inside a `#()` is refused as nested**, as in
+  Clojure.
 
 *Phase 1 of the 2026-09-26 remediation — where the one reader disagreed with
 Clojure.*
@@ -658,6 +707,9 @@ the batch-by-batch record.*
   registry's extension table, which adds the `.m1cljc`, `.m1cljs` and
   `.meme` files, and runs the m2clj writers over the m1clj files, which
   never ran on the corpus before.
+
+- **G1's mutation tier has no known-bad rows left** after Phase 2 (H4, G1-1,
+  G1-2, C4, C5, M6 and D4 closed), and G6's M1, H5 and D4 rules are deleted.
 
 - **G6: the structural differential gate** (`meme.structural-differential-test`).
   With one reader, nothing compared the eval path's reading of structure with

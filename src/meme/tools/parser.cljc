@@ -257,11 +257,31 @@
       (advance! engine 1)
       (make-token! engine close-type start))))
 
+(def skipped-key
+  "Key under which a transparent node rides on what follows it: on the next
+   real node, or on the close token when nothing follows before it.
+   Namespaced so it cannot collide with a grammar's own CST keys."
+  ::skipped)
+
+(defn- transparent? [engine node]
+  (contains? (:transparent-nodes (:spec engine)) (:node node)))
+
+(defn- park
+  "`x` carrying the transparent nodes that preceded it, in source order."
+  [x skipped]
+  (cond-> x (seq skipped) (assoc skipped-key (into (vec skipped) (get x skipped-key)))))
+
 (defn parse-until
   "Parse expressions until a closing character. Returns [nodes close-tok].
-   close-tok is nil if EOF is reached before the close character."
+   close-tok is nil if EOF is reached before the close character.
+
+   A transparent node — `#_` for every Clojure surface — is never one of
+   the nodes: it rides on the next real node under `skipped-key`, or on the
+   close token when it is the last thing before it. A discard is not a
+   child, so it cannot take a child's place: in a map it shifted every
+   key/value pairing, in `#?(…)` every feature/form pair."
   [engine close-char close-type]
-  (loop [nodes []]
+  (loop [nodes [] skipped []]
     (skip-trivia! engine)
     (cond
       (eof? engine)
@@ -270,10 +290,13 @@
       (= (peek-char engine) close-char)
       (let [start (cursor engine)]
         (advance! engine 1)
-        [nodes (make-token! engine close-type start)])
+        [nodes (park (make-token! engine close-type start) skipped)])
 
       :else
-      (recur (conj nodes (parse-expr engine 0))))))
+      (let [node (parse-expr engine 0)]
+        (if (transparent? engine node)
+          (recur nodes (conj skipped node))
+          (recur (conj nodes (park node skipped)) []))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Parselet factories — generate common nud/led functions
@@ -285,12 +308,6 @@
   (fn [_engine tok]
     (cst :atom {:token tok})))
 
-(def skipped-key
-  "Key under which `parse-operand` parks transparent nodes it skipped over,
-   on the operand node it finally returned. Namespaced so it cannot collide
-   with a grammar's own CST keys."
-  ::skipped)
-
 (defn parse-operand
   "Parse one operand for a prefix parselet, stepping over any *transparent*
    node that precedes it.
@@ -298,9 +315,9 @@
    A transparent node is one the grammar declares in `:transparent-nodes` —
    `#{:discard}` for every Clojure surface. `#_` is not a value, so a prefix
    reader macro must bind to the next REAL form: `'#_a b` is `(quote b)` in
-   Clojure, not `(quote nil)` followed by `b`. The top-level and collection
-   readers already loop past discards; the operand fetch did not, which is
-   the whole of F5.
+   Clojure, not `(quote nil)` followed by `b`. `parse-until` and the top
+   level step over them the same way: one rule, wherever an expression is
+   fetched.
 
    The nodes stepped over are not dropped. They ride back on the returned
    node under `skipped-key`, so `cst->ast` can re-hang them as leading
@@ -308,17 +325,13 @@
    written. A grammar with no `:transparent-nodes` gets `parse-expr`
    unchanged."
   [engine bp]
-  (let [transparent (:transparent-nodes (:spec engine))]
-    (if-not (seq transparent)
-      (parse-expr engine bp)
-      (loop [skipped []]
-        (let [node (parse-expr engine bp)]
-          (if (contains? transparent (:node node))
-            ;; An unterminated run — `'#_a` at EOF — ends at the :error node
-            ;; parse-expr returns, so this cannot spin.
-            (recur (conj skipped node))
-            (cond-> node
-              (seq skipped) (assoc skipped-key skipped))))))))
+  (loop [skipped []]
+    (let [node (parse-expr engine bp)]
+      (if (transparent? engine node)
+        ;; An unterminated run — `'#_a` at EOF — ends at the :error node
+        ;; parse-expr returns, so this cannot spin.
+        (recur (conj skipped node))
+        (park node skipped)))))
 
 (defn nud-prefix
   "Factory: prefix parselet (consume 1 operand)."
@@ -345,17 +358,15 @@
       (cst node-type {:open open-tok :children children :close close-tok}))))
 
 (defn nud-empty-or-error
-  "Factory: empty-or-error parselet (empty list or bare parens error)."
+  "Factory: empty-or-error parselet (empty list or bare parens error).
+   Empty means no children: `(#_x)` is the empty list, its discard riding on
+   the close token."
   [empty-node-type close-char close-type error-message]
   (fn [engine open-tok]
-    (skip-trivia! engine)
-    (if (and (not (eof? engine)) (= (peek-char engine) close-char))
-      ;; Empty: ()
-      (let [start (cursor engine)]
-        (advance! engine 1)
-        (cst empty-node-type {:open open-tok :close (make-token! engine close-type start)}))
-      ;; Non-empty parens without head: error
-      (let [[children close-tok] (parse-until engine close-char close-type)]
+    (let [[children close-tok] (parse-until engine close-char close-type)]
+      (if (and close-tok (empty? children))
+        (cst empty-node-type {:open open-tok :close close-tok})
+        ;; Non-empty parens without head: error
         (cst :error {:message error-message
                      :open open-tok :children children :close close-tok})))))
 
@@ -522,7 +533,9 @@
               result
               (loop [lhs lhs]
                 (skip-trivia! engine)
-                (if-let [led (matching-led engine min-bp)]
+                ;; A transparent node takes no postfix: it is not a value, so
+                ;; it cannot be a call's head.
+                (if-let [led (when-not (transparent? engine lhs) (matching-led engine min-bp))]
                   ;; Led matched — consume the opening char and call the led parselet
                   (let [start (cursor engine)]
                     (advance! engine 1)
@@ -542,12 +555,17 @@
   (if (zero? (count source))
     []
     (let [engine (make-engine source spec)]
-      (loop [nodes []]
+      (loop [nodes [] skipped []]
         (skip-trivia! engine)
         (if (eof? engine)
-          (let [trailing @(:trivia-acc engine)]
-            (if (seq trailing)
-              (with-meta nodes {:trivia/after trailing})
-              nodes))
-          (recur (conj nodes (parse-expr engine 0))))))))
+          ;; What follows the last node is the root's: its trailing trivia,
+          ;; and the transparent nodes written after it, under `skipped-key`.
+          (let [trailing @(:trivia-acc engine)
+                m (cond-> {} (seq trailing) (assoc :trivia/after trailing)
+                             (seq skipped) (assoc skipped-key skipped))]
+            (cond-> nodes (seq m) (with-meta m)))
+          (let [node (parse-expr engine 0)]
+            (if (transparent? engine node)
+              (recur nodes (conj skipped node))
+              (recur (conj nodes (park node skipped)) []))))))))
 

@@ -236,27 +236,6 @@
 
 (def ^:private insertions [";; zz\n" "#_zz " "#_#_ y1 y2 "])
 
-(defn- comment? [ins] (str/starts-with? ins ";"))
-(defn- discard? [ins] (str/starts-with? ins "#_"))
-
-(defn- anon-fn-span
-  "[open close]: the offsets of the first `#(` in `s` and of its closing `)`."
-  [^String s]
-  (when-let [open (str/index-of s "#(")]
-    (loop [i (+ open 2) depth 1]
-      (case (.charAt s i)
-        \( (recur (inc i) (inc depth))
-        \) (if (= 1 depth) [open i] (recur (inc i) (dec depth)))
-        (recur (inc i) depth)))))
-
-(defn- before-quote-operand?
-  "Is `at` inside a `(quote X)` list, ahead of X?"
-  [^String s at]
-  (when-let [q (str/index-of s "(quote")]
-    (let [operand (loop [i (+ q 6)]
-                    (if (Character/isWhitespace (.charAt s i)) (recur (inc i)) i))]
-      (< q at (inc operand)))))
-
 (def ^:private mutation-known-bad
   "finding → [writers claims?]. `claims?` takes a problem — `:base`, the seed
    in the writer's source guest; `:ins`, the insertion; `:at`, its offset —
@@ -268,49 +247,10 @@
    and this tier still passed). A problem no finding claims fails the test,
    and so does a [finding writer] that claims nothing — the phase that fixes
    a finding deletes its row, one writer at a time if need be."
-  {;; A comment between stacked markers: `#_` ;; zz `#_ a b`.
-   :H4   [#{:clj-fmt :to-m1clj :to-m2clj}
-          (fn [{:keys [ins ^String base at]}]
-            (and (comment? ins)
-                 (re-find #"#_\s*$" (subs base 0 at))
-                 (re-find #"^\s*#_" (subs base at))))]
-   ;; `(#_zz)` has no m1clj spelling while `#_` is a parsed node: m1clj's
-   ;; `()` admits a comment but not a discard, so the writer drops it.
-   :G1-2 [#{:to-m1clj :to-m2clj}
-          (fn [{:keys [ins ^String base at]}]
-            (and (discard? ins) (= "()" (subs base (dec at) (min (count base) (inc at))))))]
-   ;; m2clj collapses `(quote x)` to sugar and drops a comment ahead of x.
-   :C5   [#{:to-m2clj}
-          (fn [{:keys [ins base at]}]
-            (and (comment? ins) (before-quote-operand? base at)))]
-   ;; m2clj writes `quote(#_zz)` back as `'#_zz`, which quotes the NEXT form.
-   :C4   [#{:m2-fmt}
-          (fn [{:keys [ins ^String base at]}]
-            (and (discard? ins)
-                 (str/ends-with? (subs base 0 at) "quote(")
-                 (str/starts-with? (subs base at) ")")))]
-   ;; clj `#(`: its leading and close trivia attach to two nodes, so the
-   ;; comment is written twice.
-   :M6   [#{:to-m1clj :to-m2clj}
-          (fn [{:keys [ins ^String base at]}]
-            (and (comment? ins)
-                 (let [[_ close] (anon-fn-span base)]
-                   (or (str/starts-with? (str/triml (subs base at)) "#(")
-                       (= at close)))))]
-   ;; A discard directly inside a guest `#()` body is dropped (the D4
-   ;; residual).
-   :D4   [#{:m1-fmt :m2-fmt :m1-to-clj :m2-to-clj}
-          (fn [{:keys [ins base at]}]
-            (and (discard? ins)
-                 (let [[open close] (anon-fn-span base)]
-                   (#{(+ open 2) close} at))))]
-   ;; The close trivia of a guest `#()` body call is dropped on the way to
-   ;; Clojure.
-   :G1-1 [#{:m1-to-clj :m2-to-clj}
-          (fn [{:keys [ins base at]}]
-            (and (comment? ins)
-                 (let [[_ close] (anon-fn-span base)]
-                   (= at (dec close)))))]})
+  ;; Empty since Phase 2, which made a discard trivia: H4, G1-1, G1-2, C4,
+  ;; M6 and D4 closed by construction, and C5 with the rule that a quote
+  ;; collapses only when nothing written around it is lost.
+  {})
 
 (defn- claimed-by
   "The finding that claims problem `p`, or nil."

@@ -194,7 +194,10 @@
         trailing (seq (:trailing-trivia root))]
     (if trailing
       (with-meta children
-        {:trailing-ws (apply str (map :raw trailing))})
+        ;; The entries too: a discard after the last form has no raw text
+        ;; of its own, so the string alone would lose it.
+        {:trailing-ws (apply str (keep :raw trailing))
+         :trailing-trivia (vec trailing)})
       children)))
 
 (defn format-m1clj

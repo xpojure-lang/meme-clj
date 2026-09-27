@@ -273,41 +273,45 @@
 ;; verbatim: the paren supplies the quote, so `(#_a #_b)` re-reads to
 ;; `(quote ())` — the same form, with the text kept.
 ;;
-;; A plain `CljList` whose children are ALL discards must NOT be re-spelled as
-;; a bare paren. `(#_a)` as a bare paren lowers to `(quote ())`, but the node
-;; is the empty list `()`. Re-spelling it there silently changes the form.
-;; That is why the headless case collapses to the literal text "()" instead.
+;; A plain `CljList` holding nothing but discards must not become a bare
+;; paren with content. Since Phase 2 a discard is trivia, so that list has no
+;; children at all, and a paren with no children is `()` in m2clj — the empty
+;; list, discards and all.
 ;; ---------------------------------------------------------------------------
 
-(deftest headless-discard-list-keeps-its-form
-  (testing "a headless all-discard CljList collapses to `()`, NOT to a bare paren"
-    (is (= "()" (m2/clj->m2clj "(#_a)")))
-    (is (= "()" (m2/clj->m2clj "(#_a #_b)")))
-    (testing "and the form is the EMPTY LIST, not (quote ())"
+(deftest a-list-of-discards-keeps-its-form-and-its-text
+  ;; Before Phase 2 of the 2026-09-26 remediation a list of nothing but
+  ;; discards had no head and collapsed to `()`, text dropped. A discard is
+  ;; trivia now: the list is empty and keeps its discards before `)`.
+  (testing "from Clojure source: the empty list, written with its discards"
+    (is (= "(#_a)" (m2/clj->m2clj "(#_a)")))
+    (is (= "(#_a #_b)" (m2/clj->m2clj "(#_a #_b)")))
+    (testing "and the form is the EMPTY LIST, not (quote ()): a paren with no
+              children is `()` in m2clj, not the bare-paren quote"
       (is (= [()] (m2/m2clj->forms (m2/clj->m2clj "(#_a #_b)"))))
       (is (= (m2/clj->forms "(#_a #_b)")
              (m2/m2clj->forms (m2/clj->m2clj "(#_a #_b)"))))))
-  (testing "a node that IS already a bare-paren quote keeps its discards"
-    ;; m2clj source: `(#_a #_b)` is a bare paren, so it is CljQuote{:bare}.
+  (testing "in m2clj source `(#_a #_b)` is that same empty list"
     (let [out (m2/format-m2clj "(#_a #_b)" nil)]
-      (is (= "(#_a #_b)" out) "the discard text survives on the bare-paren path")
-      (is (= (m2/m2clj->forms "(#_a #_b)") (m2/m2clj->forms out)))
-      (is (= [(list 'quote ())] (m2/m2clj->forms out)))))
-  (testing "an explicit (quote <all-discard-list>) from Clojure source"
-    (let [out (m2/clj->m2clj "(quote (#_a #_b))")]
       (is (= "(#_a #_b)" out))
+      (is (= [()] (m2/m2clj->forms out)))))
+  (testing "an explicit (quote <list of discards>) from Clojure source"
+    (let [out (m2/clj->m2clj "(quote (#_a #_b))")]
+      (is (= "'(#_a #_b)" out))
       (is (= (m2/clj->forms "(quote (#_a #_b))") (m2/m2clj->forms out)))))
-  (testing "a discard is never emitted as a call head"
-    (is (= "f(#_a x)" (m2/clj->m2clj "(#_a f x)")))
-    (is (= "f(#_a #_b #_c x)" (m2/clj->m2clj "(#_a #_b f #_c x)")))
+  (testing "a discard before the head goes in front of the call"
+    (is (= "#_a f(x)" (m2/clj->m2clj "(#_a f x)")))
+    (is (= "#_a #_b f(#_c x)" (m2/clj->m2clj "(#_a #_b f #_c x)")))
     (is (= [(list 'f 'x)] (m2/m2clj->forms (m2/clj->m2clj "(#_a #_b f #_c x)")))))
-  (testing "`(quote x)` with a discard is not mistaken for a two-element quote call"
-    ;; quote-call? counts RAW children, so the discard keeps it off that path
-    ;; and the plain-call branch preserves the text.
+  (testing "`(quote #_a x)` collapses, and the discard rides on `x`"
     (let [out (m2/clj->m2clj "(quote #_a x)")]
-      (is (str/includes? out "#_a"))
+      (is (= "'#_a x" out))
       (is (= (m2/clj->forms "(quote #_a x)") (m2/m2clj->forms out)))))
-  (testing "step (B): a lone top-level discard is no longer erased"
+  (testing "`(#_a quote x)` does not collapse: `'x` has no place for the discard (C5)"
+    (let [out (m2/clj->m2clj "(#_a quote x)")]
+      (is (str/includes? out "#_a"))
+      (is (= (m2/clj->forms "(#_a quote x)") (m2/m2clj->forms out)))))
+  (testing "a lone top-level discard is not erased"
     (is (= "#_a" (m2/clj->m2clj "#_a")))
     (is (= "#_a" (m2/format-m2clj "#_a" nil)))))
 

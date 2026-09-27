@@ -138,12 +138,11 @@
   (testing "a form-less file with no preamble is returned unchanged"
     (doseq [src ["" "\n   \n" "; one\n; two\n"]]
       (is (= src (lang/format-m1clj src nil)) (pr-str src))))
-  (testing "a discard-only file is NOT form-less — RC3a made it printable"
-    ;; Before RC3a the printer filtered CljDiscard out, the child list came
-    ;; back empty, and this took the no-forms branch. Now the discard is a
-    ;; real child and gets printed, so the trailing newline is the caller's
-    ;; to add — which is exactly what `render-output` does.
-    (is (= "#_a" (lang/format-m1clj "#_a\n" nil))))
+  (testing "a discard-only file is form-less, like a comment-only one"
+    ;; RC3a made a discard a printed child, so this file stopped being
+    ;; form-less. Since Phase 2 of the 2026-09-26 remediation a discard is
+    ;; trivia, and a file of nothing but trivia is returned unchanged.
+    (is (= "#_a\n" (lang/format-m1clj "#_a\n" nil))))
 
   (testing "idempotent — feeding the output back in is a no-op"
     (doseq [src ["#!/usr/bin/env bb\n" "; one\n" "#_a\n" ""]]

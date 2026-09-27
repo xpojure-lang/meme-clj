@@ -780,10 +780,11 @@
 ;; reader built `#()` arity from forms, after discards had become sentinels
 ;; and without walking metadata, so a `%` inside metadata was left unbound and
 ;; a `%` inside a discard did not count. Clojure counts both. The one reader
-;; builds arity from the AST, where both are children.
+;; builds arity from the AST, walking metadata and discards.
 ;;
-;; Known-bad, for Phase 2 (I2): a discard written directly in the `#()` body
-;; is dropped by build before arity is counted — the same drop that is D4.
+;; Phase 2 closed the rest: a discard written directly in the `#()` body was
+;; dropped by build before arity was counted — the same drop that was D4. A
+;; discard is trivia now, riding on the body, and the walk reads it.
 ;; ---------------------------------------------------------------------------
 
 (deftest anon-fn-arity-counts-percent-in-metadata-and-discards
@@ -791,7 +792,9 @@
                     ["#(vector(%1 #_%&))(1 2 3)"        "(#(vector %1 #_%&) 1 2 3)"]
                     ["#(vector(%1 #_%2))(1 2)"          "(#(vector %1 #_%2) 1 2)"]]]
     (is (= (load-string clj) (run/run-string m1)) m1))
-  (testing "known-bad (H1 with D4, Phase 2): a discard directly in the body"
-    (is (= [:a] (load-string "(#(do #_%2 (vector %1)) :a :b)")))
-    (is (thrown? clojure.lang.ArityException (run/run-string "#(#_%2 vector(%1))(:a :b)"))
-        "fixed? turn this into an equality with the line above")))
+  (testing "a discard directly in the body (H1 with D4)"
+    (is (= (load-string "(#(do #_%2 (vector %1)) :a :b)")
+           (run/run-string "#(#_%2 vector(%1))(:a :b)")))
+    (is (= (load-string "(#(vector %1 #_%2) :a :b)")
+           (run/run-string "#(vector(%1) #_%2)(:a :b)"))
+        "before the closing paren")))

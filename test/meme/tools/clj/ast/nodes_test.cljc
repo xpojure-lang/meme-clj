@@ -81,7 +81,7 @@
                (nodes/->CljSyntaxQuote inner p tr)
                (nodes/->CljUnquote inner p tr)
                (nodes/->CljUnquoteSplicing inner p tr)
-               (nodes/->CljDiscard inner p tr nil)
+               (nodes/->CljDiscard inner p tr)
                (nodes/->CljAnonFn inner 1 p tr [])]]
     (doseq [n cases]
       (testing (str (type n))
@@ -91,20 +91,16 @@
           (is (= (type n) (type rebuilt)))
           (is (= [inner2] (nodes/children rebuilt))))))))
 
-(deftest stacked-discard-node-protocol
-  ;; `#_#_ a b` is two discards behind two markers. The earlier operands ride
-  ;; in `:stacked` and must be reachable as children, or a walker rebuilds the
-  ;; node without them and the printer writes the shorter source back out.
-  (let [a (atom-sym "a")
-        b (atom-sym "b")
-        n (nodes/->CljDiscard b p tr [a])]
-    (is (= [a b] (nodes/children n)))
-    (let [a2 (atom-sym "a2")
-          b2 (atom-sym "b2")
-          rebuilt (nodes/rebuild n [a2 b2])]
-      (is (= [a2 b2] (nodes/children rebuilt)))
-      (is (= [a2] (:stacked rebuilt)))
-      (is (= b2 (:form rebuilt))))))
+(deftest a-stacked-discard-is-trivia-on-its-form
+  ;; `#_#_ a b` is two discards behind two markers. The earlier operands rode
+  ;; in a `:stacked` field until Phase 2 of the 2026-09-26 remediation made a
+  ;; discard trivia: now it is `#_` over `b`, and `b` carries `#_a`.
+  (let [a (nodes/->CljDiscard (atom-sym "a") p tr)
+        b (assoc (atom-sym "b") :trivia [{:type :comment :raw ";; c"}
+                                         {:type :discard :node a}])
+        n (nodes/->CljDiscard b p tr)]
+    (is (= [b] (nodes/children n)))
+    (is (= [a] (nodes/discards (:trivia (:form n)))) "discards, in order, comments left out")))
 
 ;; ---------------------------------------------------------------------------
 ;; Compound nodes.
@@ -196,17 +192,14 @@
     (is (not (nodes/ast= (nodes/->CljList [(atom-sym "a")] p tr [])
                          (nodes/->CljVector [(atom-sym "a")] p tr []))))))
 
-(deftest ast=-recurses-into-stacked-discard-operands
-  ;; Scar (M3, 2026-09-26 review). `:stacked` holds child nodes but was
-  ;; missing from `child-bearing-keys`, so `ast=` compared it with plain `=`,
-  ;; positions and trivia included: `#_#_ a b` and `#_#_  a b` were unequal.
-  (let [at (fn [n pos] (nodes/->CljSymbol n nil pos []))]
-    (testing "earlier operands at different positions — still ast="
-      (is (nodes/ast= (nodes/->CljDiscard (at "b" p) p tr [(at "a" p)])
-                      (nodes/->CljDiscard (at "b" p2) p2 [] [(at "a" p2)]))))
-    (testing "a different earlier operand — not ast="
-      (is (not (nodes/ast= (nodes/->CljDiscard (at "b" p) p tr [(at "a" p)])
-                           (nodes/->CljDiscard (at "b" p) p tr [(at "z" p)])))))))
+(deftest ast=-ignores-a-discard-as-it-ignores-a-comment
+  ;; M3 (2026-09-26 review) made `ast=` recurse into a stacked discard's
+  ;; earlier operands, which were fields then. Since Phase 2 a discard is
+  ;; trivia, and `ast=` ignores trivia: `[a #_x]` is `[a]`, as a `[a]` with a
+  ;; comment before its `]` is.
+  (let [x (nodes/->CljDiscard (atom-sym "x") p [])]
+    (is (nodes/ast= (nodes/->CljVector [(atom-sym "a")] p tr [{:type :discard :node x}])
+                    (nodes/->CljVector [(atom-sym "a")] p2 [] [])))))
 
 (deftest ast=-default-equality-includes-pos
   (testing "= (defrecord default) IS strict about pos/trivia"

@@ -204,12 +204,11 @@
             (str "forms changed for: " src "\n got: " out))))))
 
 ;; ---------------------------------------------------------------------------
-;; Sovereign twin of the M-expression guests' `headless-discard-list-*` scar
-;; (F1, RC3a). The M-expression printers collapse a headless all-discard list
-;; to `()` because their surface has no way to spell content inside a headless
-;; paren. clj-lang has real parens and needs neither the collapse nor the head
-;; re-seating, so this asserts their ABSENCE — nobody should copy the
-;; concession into the guest that does not need it.
+;; Sovereign twin of the M-expression guests' discard scars (F1, RC3a). Until
+;; Phase 2 of the 2026-09-26 remediation the M-expression printers collapsed a
+;; list of nothing but discards to `()` and re-seated a discard written before
+;; the head; clj-lang, with real parens, did neither. A discard is trivia now,
+;; written back where it was in every guest, and here verbatim.
 ;; ---------------------------------------------------------------------------
 
 (deftest discards-print-verbatim-with-no-collapse-and-no-re-seating

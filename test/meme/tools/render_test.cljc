@@ -236,3 +236,13 @@
                elapsed-ms (/ (- (System/nanoTime) start) 1e6)]
            (is (< elapsed-ms 1000)
                (str "layout took " elapsed-ms "ms — expected linear (~tens of ms)")))))))
+
+;; Phase 2 of the 2026-09-26 remediation: a discard followed by a blank line
+;; is written with one, at any depth. The engine wrote a line break's
+;; indentation at once, so a blank line inside a nest was a line of spaces.
+(deftest no-line-ends-in-whitespace
+  (is (= "(a\n\n  b)"
+         (r/layout (r/doc-cat (r/text "(a")
+                                        (r/nest 2 (r/doc-cat r/hardline r/hardline
+                                                                       (r/text "b)"))))
+                        80))))

@@ -2013,3 +2013,84 @@
        :cljs (is (= 2 (count (first (read "#{##NaN ##NaN}")))))))
   #?(:clj (is (thrown-with-msg? Exception #"Duplicate key"
                                 (eval-rc-forms "#{#?@(:clj [[##NaN] [##NaN]])}")))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 2 of the 2026-09-26 remediation: a discard is trivia that carries a
+;; form. `#_` fetches its operand like any prefix, and wherever an expression
+;; is fetched a discard is stepped over and parked on what follows — the next
+;; form, the closing delimiter, or the end of the file. It is never a child,
+;; and every node lowers the discards it carries for their errors.
+;; ---------------------------------------------------------------------------
+
+(defn- all-nodes
+  "Every AST node under `n`, the discards riding in trivia included."
+  [n]
+  (when (satisfies? meme.tools.clj.ast.nodes/AstNode n)
+    (cons n (mapcat all-nodes
+                    (concat (meme.tools.clj.ast.nodes/children n)
+                            (meme.tools.clj.ast.nodes/discards (:trivia n))
+                            (meme.tools.clj.ast.nodes/discards (:close-trivia n))
+                            (meme.tools.clj.ast.nodes/discards (:trailing-trivia n)))))))
+
+;; I2's construction, checked where it is stated: no node has a discard among
+;; its children.
+(deftest a-discard-is-never-a-child
+  (doseq [src ["[#_a b]" "{#_#_ :k v :a 1}" "#?(:clj #_x 1)" "#:n{:a #_x 1}" "(f #_x)"
+               "#(f #_%2 %1)" "'#_a b" "#_#_ a b c" "[#_#_ a #_b c d]" "x #_y"]
+          :let [root (clj-parser/clj->ast src)]]
+    (is (some #(instance? meme.tools.clj.ast.nodes.CljDiscard %) (all-nodes root))
+        (str src " — the discard is still in the AST"))
+    (doseq [n (all-nodes root)
+            c (meme.tools.clj.ast.nodes/children n)
+            :when (not (instance? meme.tools.clj.ast.nodes.CljDiscard n))]
+      (is (not (instance? meme.tools.clj.ast.nodes.CljDiscard c)) (str src " — a discard child")))))
+
+;; H5. The operands of a stacked discard were fetched with `parse-expr`, so a
+;; `#_` among them discarded one of them instead of the next form, and a form
+;; the user had discarded stayed alive. Clojure: `[d]`.
+(deftest a-discard-among-stacked-operands-is-one-more-discard
+  (doseq [read [lang/m1clj->forms clj-parser/clj->forms #(eval-rc-forms %)]]
+    (is (= '[[d]] (read "[#_#_ a #_b c d]")))
+    (is (= '[[c]] (read "[#_ #_ a b c]")))))
+
+;; M1, R6. A discard a prefix operator stepped over was trivia on the operand
+;; and never lowered, so an error in it was dropped on every path. Clojure
+;; reads the discarded form in full: each of these is an error.
+(deftest a-discard-behind-a-prefix-is-read-for-its-errors
+  (doseq [read [lang/m1clj->forms clj-parser/clj->forms #(eval-rc-forms %)]
+          src ["'#_{:a 1 :a 2} y" "@#_ #{1 1} z" "^:k #_#{1 1} x" "#'#_#{1 1} v"]]
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key" (read src)) src))
+  (testing "an unknown alias, with a resolver that knows none (the eval path's rule)"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Invalid token"
+                          (:forms (stages/run "'#_ ::nosuch/k z"
+                                              {:grammar grammar/grammar
+                                               :resolve-keyword
+                                               (fn [raw] (throw (ex-info (str "Invalid token: " raw) {})))}))))))
+
+;; ... and wherever else a discard lands: before a closing delimiter, at the end
+;; of the file, inside a guest `#()` (M2: the anon-fn branch filtered discards
+;; out before anything lowered them).
+(deftest a-discard-anywhere-is-read-for-its-errors
+  (doseq [read [lang/m1clj->forms #(eval-rc-forms %)]
+          src ["[x #_#{1 1}]" "x #_#{1 1}" "#_#{1 1}" "{:a 1 #_#{1 1}}" "f(x #_#{1 1})"
+               "#(#_{:a 1 :a 2} inc(%))" "#(inc(%) #_#{1 1})"]]
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key" (read src)) src)))
+
+;; M4. A discard was a child, so it took a place in `partition 2`: the AST's
+;; `:pairs` of a map, a `#?(…)` and a `#:ns{…}` paired a key with a discard.
+(deftest a-discard-takes-no-place-in-a-pairing
+  (let [pairs (fn [src] (mapv #(mapv :name %) (:pairs (first (:children (clj-parser/clj->ast src))))))]
+    (is (= [["a" "b"]] (pairs "{#_#_ k v a b}")))
+    (is (= [["clj" nil]] (mapv (fn [p] (mapv :name p))
+                               (:pairs (first (:children (clj-parser/clj->ast "#?(:clj #_x 1)")))))))
+    (is (= [["a" "b"]] (mapv #(mapv :name %)
+                             (:pairs (:inner (first (:children (clj-parser/clj->ast "#:n{#_x a b}"))))))))))
+
+;; Found by G6 while Phase 2 was being written: a discard before a `#()`'s `)`
+;; is inside the `#()`, so a `#()` in it is nested. Clojure refuses it.
+(deftest a-discarded-anon-fn-inside-an-anon-fn-is-nested
+  (doseq [[read src] [[clj-parser/clj->forms "#(f #_ #(g %))"]
+                      [clj-parser/clj->forms "#(#_ #(g %) f %)"]
+                      [lang/m1clj->forms "#(f(%) #_#(g(%)))"]]]
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Nested #\(\) are not allowed"
+                          (read src)) src)))

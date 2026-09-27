@@ -205,96 +205,49 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private discard-table
-  "clj-source → the surface text each guest emits today.
+  "clj-source → the surface text each guest emits.
 
-   Read the three right-hand columns as the answer to 'what does this guest
-   do with a `#_` it was handed?'. Today the answer is 'deletes it' almost
-   everywhere; the two exceptions are the whole reason this table exists.
+   Since Phase 2 of the 2026-09-26 remediation a discard is trivia that
+   carries a form: never a child, always written back where it was written.
+   That settled every row the RC3a decisions below had bargained over:
 
-   | row | after RC3a | note |
+   | row | before Phase 2 | since |
    |---|---|---|
-   | everything inside a list, vector, set | kept | F1 closed |
-   | a discard before the head | re-seated as a leading argument, in order | M-expression guests only |
-   | a list whose children are ALL discards | collapsed to `()` in m1clj/m2clj | recorded decision |
-   | inside a **map** | kept — `without-discards` is semantic, not cosmetic | — |
-   | a lone top-level `#_a` | kept in all three | F1 closed |
-   | stacked `#_#_a b c` | inner operand still deleted | out of RC3a's scope |
-   | a discard inside `#()`, from *guest* source | still deleted at build time | out of RC3a's scope |"
+   | a discard before the head | re-seated as a leading argument | in front of the call, in source order |
+   | a list of nothing but discards | collapsed to `()` in m1clj/m2clj, text dropped | the empty list, discards kept (G1-2) |
+   | stacked `#_#_ a b` | a `:stacked` field | `#_` over `b`, which carries `#_a` |
+   | a discard in a guest `#()` | dropped at build (D4) | kept |
+   | a discard and the form after it | a blank line between | what was written between: here a space |"
   ;;  clj source            m1clj                m2clj                clj-lang
-  [["(#_a f x)"           "f(#_a x)"           "f(#_a x)"           "(#_a f x)"]
-   ;; Two or more discards before the head. RC3a (A′) case (3) requires that
-   ;; EVERY preceding discard be re-seated as an argument, in order — an
-   ;; implementation that keeps only the first still satisfies the single
-   ;; discard row above and still re-reads to the oracle form, so without
-   ;; these three rows the load-bearing half of commit C1.4 has no test.
-   ["(#_a #_b f x)"       "f(#_a #_b x)"       "f(#_a #_b x)"       "(#_a #_b f x)"]
-   ["(#_a f #_b x)"       "f(#_a #_b x)"       "f(#_a #_b x)"       "(#_a f #_b x)"]
-   ["(#_a #_b f #_c x)"   "f(#_a #_b #_c x)"   "f(#_a #_b #_c x)"   "(#_a #_b f #_c x)"]
+  [["(#_a f x)"           "#_a f(x)"           "#_a f(x)"           "(#_a f x)"]
+   ;; Every discard before the head, in order: keeping only the first would
+   ;; still re-read to the oracle form, so only these rows would notice.
+   ["(#_a #_b f x)"       "#_a #_b f(x)"       "#_a #_b f(x)"       "(#_a #_b f x)"]
+   ["(#_a f #_b x)"       "#_a f(#_b x)"       "#_a f(#_b x)"       "(#_a f #_b x)"]
+   ["(#_a #_b f #_c x)"   "#_a #_b f(#_c x)"   "#_a #_b f(#_c x)"   "(#_a #_b f #_c x)"]
    ["(f #_a x)"           "f(#_a x)"           "f(#_a x)"           "(f #_a x)"]
    ["(f x #_a)"           "f(x #_a)"           "f(x #_a)"           "(f x #_a)"]
-   ;; The four headless rows. m1clj and m2clj collapse to `()` — a recorded
-   ;; DECISION, not an oversight: their head lives OUTSIDE the parens, so
-   ;; `#_a()` would re-read as a discard of the whole call and m2clj's
-   ;; `(#_a)` would lower to `(quote ())` rather than `()`. clj-lang has
-   ;; real parens and keeps the text.
-   ["(#_a)"               "()"                 "()"                 "(#_a)"]
-   ["(#_a #_b)"           "()"                 "()"                 "(#_a #_b)"]
-   ["((#_a #_b) x)"       "()(x)"              "()(x)"              "((#_a #_b) x)"]
-   ["{:k (#_a #_b)}"      "{:k ()}"            "{:k ()}"            "{:k (#_a #_b)}"]
-   ["#_a (f x)"           "#_a\n\nf(x)"        "#_a\n\nf(x)"        "#_a\n\n(f x)"]
-   ;; Stacked discards. `CljDiscard` now carries the earlier operands in
-   ;; `:stacked`, so every marker and every discarded form survives the AST
-   ;; round trip in all three guests. Before that the inner operand — and any
-   ;; comment inside it — was deleted, and `meme format` wrote the loss to disk.
-   ["#_#_a b c"           "#_#_a b\n\nc"       "#_#_a b\n\nc"       "#_#_a b\n\nc"]
+   ;; A list of discards is the empty list with its discards before `)`. The
+   ;; M-expression guests read `(#_a)` as that too: in m2clj a paren with no
+   ;; children is `()`, not the bare-paren quote.
+   ["(#_a)"               "(#_a)"              "(#_a)"              "(#_a)"]
+   ["(#_a #_b)"           "(#_a #_b)"          "(#_a #_b)"          "(#_a #_b)"]
+   ["((#_a #_b) x)"       "(#_a #_b)(x)"       "(#_a #_b)(x)"       "((#_a #_b) x)"]
+   ["{:k (#_a #_b)}"      "{:k (#_a #_b)}"     "{:k (#_a #_b)}"     "{:k (#_a #_b)}"]
+   ["#_a (f x)"           "#_a f(x)"           "#_a f(x)"           "#_a (f x)"]
+   ["#_#_a b c"           "#_#_a b c"          "#_#_a b c"          "#_#_a b c"]
    ["[#_#_ 1 2 3]"        "[#_#_1 2 3]"        "[#_#_1 2 3]"        "[#_#_1 2 3]"]
    ["[#_#_#_ 1 2 3 4]"    "[#_#_#_1 2 3 4]"    "[#_#_#_1 2 3 4]"    "[#_#_#_1 2 3 4]"]
-   ;; `#()` from CLOJURE source: the clj parser hands the anon-fn a single
-   ;; list child, so the discard lives inside that CljList and the printers
-   ;; recover it. From *guest* source the discard never enters the AST at
-   ;; all — see `anon-fn-discards-are-lost-on-the-guest-source-path`.
-   ["#(#_a inc %)"        "#(inc(#_a %))"      "#(inc(#_a %))"      "#(#_a inc %)"]
-   ;; All-discard anon-fn body: the same headless collapse as above.
-   ["#(#_x)"              "#(())"              "#(())"              "#(#_x)"]
+   ["#(#_a inc %)"        "#(#_a inc(%))"      "#(#_a inc(%))"      "#(#_a inc %)"]
+   ;; A clj `#()` of nothing but discards has the empty list as its body.
+   ["#(#_x)"              "#(() #_x)"          "#(() #_x)"          "#(#_x)"]
    ["[1 #_2 3]"           "[1 #_2 3]"          "[1 #_2 3]"          "[1 #_2 3]"]
    ["#{1 #_2 3}"          "#{1 #_2 3}"         "#{1 #_2 3}"         "#{1 #_2 3}"]
-   ;; `without-discards` is semantic, not cosmetic: it keeps the map even,
-   ;; matching read-string. This row must never move.
+   ;; A discard is not a form, so this map is even, as `read-string` has it.
    ["{:a 1 #_:b :c 2}"    "{:a 1 #_:b :c 2}"   "{:a 1 #_:b :c 2}"   "{:a 1 #_:b :c 2}"]
    ["#_a"                 "#_a"                "#_a"                "#_a"]])
 
 (deftest discard-text-per-guest
-  ;; RC3a has landed; this is no longer a characterization of F1 but the
-  ;; contract. What RC3a did to the table was NOT uniform, so "every lost
-  ;; `#_` flips" was wrong in both directions. What actually moved:
-  ;;
-  ;;   re-seated   `(#_a f x)` and the three multi-discard rows → the head
-  ;;               is the first non-discard child and every preceding
-  ;;               discard becomes a leading argument, in order (A′ case 3).
-  ;;               `(f #_a x)`, `(f x #_a)`, `[1 #_2 3]`, `#{1 #_2 3}`
-  ;;               likewise keep their discards.
-  ;;   unchanged   `(#_a)`, `(#_a #_b)`, `((#_a #_b) x)`, `{:k (#_a #_b)}`
-  ;;               stay collapsed to `()` in m1clj and m2clj. That is A′
-  ;;               case (2), a recorded DECISION, not an oversight: an
-  ;;               M-expression surface cannot put content inside a headless
-  ;;               paren. The same four rows DID change in clj-lang, which
-  ;;               has real parens and does not collapse.
-  ;;   bridge      the lone `#_a` row moved from "" to "#_a" in m1clj and
-  ;;               m2clj. That is step (B), not step (A).
-  ;;   not blocked The two `#()` rows were tagged "blocked" before the batch,
-  ;;               on the plan's claim that the anon-fn body filter kept the
-  ;;               discard out of the AST for the M-expression guests. That
-  ;;               is true only of GUEST source. From Clojure source the
-  ;;               clj parser gives the anon-fn a single list child, the
-  ;;               discard rides inside that CljList, and all three guests
-  ;;               recover it — so `#(#_a inc %)` moved here. The row that
-  ;;               genuinely cannot move is on the guest-source path; it has
-  ;;               its own test below.
-  ;;   partial     `#_#_a b c` is explicitly out of scope: the OUTER discard
-  ;;               now survives, the inner operand is still lost.
-  ;;   must-not-move  the map row. `without-discards` is semantic, not
-  ;;               cosmetic: it keeps `{:a 1 #_:b :c 2}` even, matching
-  ;;               `read-string`.
   (testing "each guest's rendered text for a source containing discards"
     (doseq [[src expect-m1 expect-m2 expect-clj] discard-table
             [guest expected] (map vector guests [expect-m1 expect-m2 expect-clj])]
@@ -332,9 +285,11 @@
     (is (= "#_a" (render (guest-by :m2clj) "#_a")))
     (is (= "#_a" (render (guest-by :clj)   "#_a"))))
   (testing "preservation is general now, not positional — a real form alongside it"
-    (is (= "#_a\n\nf(x)" (render (guest-by :m1clj) "#_a (f x)")))
-    (is (= "#_a\n\nf(x)" (render (guest-by :m2clj) "#_a (f x)")))
-    (is (= "#_a\n\n(f x)" (render (guest-by :clj) "#_a (f x)")))))
+    ;; The discard rides on the form after it, followed by what followed it
+    ;; in the source: a blank line here.
+    (is (= "#_a\n\nf(x)" (render (guest-by :m1clj) "#_a\n\n(f x)")))
+    (is (= "#_a\n\nf(x)" (render (guest-by :m2clj) "#_a\n\n(f x)")))
+    (is (= "#_a\n\n(f x)" (render (guest-by :clj) "#_a\n\n(f x)")))))
 
 ;; ---------------------------------------------------------------------------
 ;; 2. Sugar call heads — the soundness column
@@ -609,11 +564,10 @@
       (is (= m1-out (m1/format-m1clj m1-src nil)) (str "m1clj format " (pr-str m1-src)))
       (is (= m2-out (m2/format-m2clj m2-src nil)) (str "m2clj format " (pr-str m2-src)))))
   (testing "a discard among real arguments survives a defn body"
-    ;; The layout also changes: `#_dead-code` is an extra positional
-    ;; argument, and form-shape decomposers index positionally, so `defn`
-    ;; no longer matches its `[name params body]` shape and drops to the
-    ;; structural body sequence. That is expected churn, not a regression.
-    (is (= "defn( f [x] #_dead-code inc(x))"
+    ;; A discard is trivia, not a positional argument, so `defn` keeps its
+    ;; `[name params body]` shape; the discard rides on the body and keeps
+    ;; the line break written after it.
+    (is (= "defn( f [x]\n  #_dead-code\n  inc(x)\n)"
            (m1/format-m1clj "defn(f [x]\n  #_dead-code\n  inc(x))" nil)))
     (is (str/includes? (m1/format-m1clj "defn(f [x]\n  #_dead-code\n  inc(x))" nil)
                        "#_dead-code")
@@ -624,31 +578,22 @@
         "clj-lang has real parens — it must NOT copy the M-expression collapse")
     (is (= "#_a"       (cl/format-clj "#_a" nil)))))
 
-(deftest anon-fn-discards-are-lost-on-the-guest-source-path
-  ;; RC3a does NOT fully close F1, and this is the exact residue.
-  ;;
-  ;; `meme.tools.clj.ast.build`'s `:anon-fn` branch filters CljDiscard out of
-  ;; the children it uses to BUILD CljAnonFn's `:body`, so when the guest's
-  ;; own parser hands `#(` a flat child list the discard never enters the
-  ;; AST and no printer change can bring it back. Declared out of scope:
-  ;; recovering it needs CljAnonFn to carry a child VECTOR rather than one
-  ;; body node, threaded through build, lower and three sovereign printers,
-  ;; and keeping the discard would make the effective child count 2 and
-  ;; wrongly trigger the implicit-`do` wrap at build.cljc:335-340.
-  ;;
-  ;; The CLOJURE-source path is not affected — see the `#(#_a inc %)` row in
-  ;; `discard-table`, where all three guests recover it, because the clj
-  ;; parser gives the anon-fn a single CljList child instead.
-  (testing "guest source: the discard is dropped at build time"
-    (is (= "#(inc(%))" (m1/format-m1clj "#(#_a inc(%))" nil)))
-    (is (= "#(inc(%))" (m2/format-m2clj "#(#_a inc(%))" nil))))
-  (testing "clj source through the same guests: the discard survives"
-    (is (= "#(inc(#_a %))" (m1/clj->m1clj "#(#_a inc %)")))
-    (is (= "#(inc(#_a %))" (m2/clj->m2clj "#(#_a inc %)")))
+(deftest anon-fn-discards-survive-on-every-path
+  ;; Was `anon-fn-discards-are-lost-on-the-guest-source-path`, the residue
+  ;; RC3a left (D4): build filtered discards out of the children it built a
+  ;; guest `#()` body from, so no printer could bring them back. Since Phase 2
+  ;; a discard is never a child: it rides on the body.
+  (testing "guest source"
+    (is (= "#(#_a inc(%))" (m1/format-m1clj "#(#_a inc(%))" nil)))
+    (is (= "#(#_a inc(%))" (m2/format-m2clj "#(#_a inc(%))" nil)))
+    (is (= "#(#_a inc %)" (m1/m1clj->clj "#(#_a inc(%))")) "and on to Clojure"))
+  (testing "clj source through the same guests"
+    (is (= "#(#_a inc(%))" (m1/clj->m1clj "#(#_a inc %)")))
+    (is (= "#(#_a inc(%))" (m2/clj->m2clj "#(#_a inc %)")))
     (is (= "#(#_a inc %)"  (clj-render "#(#_a inc %)"))))
-  (testing "an all-discard #() body is still rejected outright on the guest path"
-    ;; Pre-existing and unchanged by RC3a: build raises before any printer
-    ;; runs, because the filtered body is empty.
+  (testing "an all-discard #() body is still rejected on the guest path"
+    ;; m1clj's `#()` holds one call, not a list, so with only a discard in it
+    ;; there is no body — where Clojure's `#(#_x)` has the empty list.
     (doseq [[id f] [[:m1clj #(m1/format-m1clj "#(#_x)" nil)]
                     [:m2clj #(m2/format-m2clj "#(#_x)" nil)]]]
       (let [r (attempt f)]

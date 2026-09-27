@@ -47,18 +47,28 @@
   [tok]
   (vec (:trivia/before tok)))
 
+(declare cst->ast-node)
+
+(defn- discard-entries
+  "Trivia entries for the discards the parser parked (under
+   `pratt/skipped-key`) on a node or a token."
+  [x opts]
+  (mapv (fn [d] {:type :discard :node (cst->ast-node d opts)})
+        (get x pratt/skipped-key)))
+
+(defn- close-trivia
+  "A collection's close trivia: the discards written before its closing
+   delimiter, then the trivia the delimiter's token carries — which is the
+   order they were written in."
+  [node opts]
+  (into (discard-entries (:close node) opts) (trivia-from (:close node))))
+
 (defn- check-closed!
   [node ctx-name]
   (when-not (:close node)
     (errors/meme-error
       (str "Unclosed " ctx-name " — expected closing delimiter")
       (assoc (node-pos node) :incomplete true))))
-
-;; ---------------------------------------------------------------------------
-;; Forward declaration
-;; ---------------------------------------------------------------------------
-
-(declare cst->ast-node)
 
 ;; ---------------------------------------------------------------------------
 ;; Atomic resolution → AST node
@@ -177,8 +187,7 @@
 
 (defn- splice-and-filter
   "Drop shebang sentinels from a vector of read children. Reader conds are
-  preserved as records (no splicing at read time); discard nodes are kept
-  in the AST so tooling sees them — eval-time lowering filters them out."
+  preserved as records (no splicing at read time)."
   [items]
   (persistent!
     (reduce (fn [acc item]
@@ -191,14 +200,6 @@
   (splice-and-filter
     (mapv #(cst->ast-node % opts) children)))
 
-(defn- without-discards
-  "Drop CljDiscard nodes from a children vec. read-children intentionally
-   retains discards (tooling sees them), but collection parity checks must
-   ignore them — a `#_` is not a form, so `{:a 1 #_:b :c 2}` is even, matching
-   clojure.core/read-string."
-  [items]
-  (filterv #(not (instance? meme.tools.clj.ast.nodes.CljDiscard %)) items))
-
 (defn- odd-entries?
   "Does a map literal's `items` hold an odd number of forms? Never, while one
    of them is a `#?@`: its entry count is unknown until a platform is chosen,
@@ -206,19 +207,26 @@
    `:allow` reader does the same; `:preserve` rejects `{#?@(:clj [:a 1])}`,
    which would make `meme format` refuse a file `meme run` reads."
   [items]
-  (let [forms (without-discards items)]
-    (and (odd? (count forms))
-         (not-any? nodes/splice? forms))))
+  (and (odd? (count items))
+       (not-any? nodes/splice? items)))
 
 ;; ---------------------------------------------------------------------------
 ;; Main walker
 ;; ---------------------------------------------------------------------------
 
-(declare cst->ast-node)
+(defn- hang-leading
+  "Prepend trivia `entries` to the node that holds `ast`'s leading trivia. A
+   call written `f(x)` has no token of its own before its head, so what was
+   written before the call — comments, line breaks — rides on the head, and
+   a discard written there goes in front of it, in source order."
+  [ast cst entries]
+  (if (and (= :call (:node cst)) (instance? meme.tools.clj.ast.nodes.CljList ast))
+    (update-in ast [:children 0] hang-leading (:head cst) entries)
+    (update ast :trivia #(into entries (vec %)))))
 
 (defn- attach-skipped-discards
-  "Re-hang the transparent nodes `meme.tools.parser/parse-operand` stepped
-   over as leading `:discard` trivia on the operand they preceded.
+  "Re-hang the transparent nodes the parser stepped over as leading
+   `:discard` trivia on the node they preceded.
 
    `#_` is not a value, so a prefix reader macro binds past it — but the text
    is still the user's, and a formatter that deleted it would be F1 all over
@@ -233,11 +241,8 @@
    the printers reuse the `#_` branch they already have instead of growing a
    second way to render a discard."
   [ast cst opts]
-  (if-let [skipped (seq (get cst pratt/skipped-key))]
-    (update ast :trivia
-            (fn [t] (into (mapv (fn [d] {:type :discard :node (cst->ast-node d opts)})
-                                skipped)
-                          (vec t))))
+  (if (seq (get cst pratt/skipped-key))
+    (hang-leading ast cst (discard-entries cst opts))
     ast))
 
 (defn cst->ast-node
@@ -261,7 +266,7 @@
       (do (check-closed! node "call")
           (let [head (cst->ast-node (:head node) opts)
                 args (read-children (:args node) opts)]
-            (nodes/->CljList (into [head] args) pos trivia (trivia-from (:close node)))))
+            (nodes/->CljList (into [head] args) pos trivia (close-trivia node opts))))
 
       :list
       ;; Two parser-engine shapes feed this branch:
@@ -269,14 +274,19 @@
       ;;   • native-Clojure grammar's `(f x y)` — :children holds head + args
       ;; Both lower to a CljList. check-closed! tolerates the empty-paren node
       ;; from m1clj's nud-empty-or-error (which always emits :close).
+      ;; The clj grammar's `#(…)` body is a synthetic `:list` holding the
+      ;; anon-fn's own open and close tokens. It owns neither: their trivia
+      ;; is the anon-fn's, and read twice it was written twice (M6).
       (do (check-closed! node "list")
           (nodes/->CljList
-            (read-children (:children node) opts) pos trivia (trivia-from (:close node))))
+            (read-children (:children node) opts) pos
+            (if (:synthetic? node) [] trivia)
+            (if (:synthetic? node) [] (close-trivia node opts))))
 
       :vector
       (do (check-closed! node "vector")
           (nodes/->CljVector
-            (read-children (:children node) opts) pos trivia (trivia-from (:close node))))
+            (read-children (:children node) opts) pos trivia (close-trivia node opts)))
 
       :bare-list
       ;; m2clj's bare-paren-as-list-literal: (x y z) at no-adjacency reads to
@@ -289,7 +299,7 @@
       (do (check-closed! node "list")
           (let [inner (nodes/->CljList
                         (read-children (:children node) opts) pos []
-                        (trivia-from (:close node)))]
+                        (close-trivia node opts))]
             (nodes/->CljQuote inner pos trivia :bare)))
 
       :map
@@ -301,12 +311,12 @@
             (when (odd-entries? items)
               (errors/meme-error "Map must contain an even number of forms" pos))
             (nodes/->CljMap (nodes/map-entries items) pos trivia
-                            (trivia-from (:close node)))))
+                            (close-trivia node opts))))
 
       :set
       (do (check-closed! node "set")
           (nodes/->CljSet
-            (read-children (:children node) opts) pos trivia (trivia-from (:close node))))
+            (read-children (:children node) opts) pos trivia (close-trivia node opts)))
 
       :quote
       (nodes/->CljQuote (cst->ast-node (:form node) opts) pos trivia :tick)
@@ -330,12 +340,10 @@
       (nodes/->CljUnquoteSplicing (cst->ast-node (:form node) opts) pos trivia)
 
       :discard
-      ;; `:discarded-forms` are the operands of the stacked `#_` markers the
-      ;; parselet consumed ahead of `:form` (`#_#_ a b` → stacked [a], form b).
-      ;; Dropping them here deleted the user's source on the way back out
-      ;; through the printer, which `meme format` writes to disk in place.
-      (nodes/->CljDiscard (cst->ast-node (:form node) opts) pos trivia
-                          (mapv #(cst->ast-node % opts) (:discarded-forms node)))
+      ;; Reached only through `discard-entries`: the parser never makes a
+      ;; discard a child. A stacked `#_#_ a b` is `#_` over `b`, which carries
+      ;; `#_a` as its own leading trivia.
+      (nodes/->CljDiscard (cst->ast-node (:form node) opts) pos trivia)
 
       :tagged
       (let [tag-raw (:raw (:token node))
@@ -372,14 +380,8 @@
       (do (check-closed! node "anonymous function")
           (when (::in-anon-fn opts)
             (errors/meme-error "Nested #() are not allowed" pos))
-          (let [body-children (read-children (:children node)
-                                             (assoc opts ::in-anon-fn true))
-                ;; Discards inside `#()` are eliminated for the body
-                ;; computation. Keeping them would
-                ;; let `#(#_x)` parse as a no-op body, which Clojure rejects.
-                effective (filterv #(not (instance?
-                                           meme.tools.clj.ast.nodes.CljDiscard %))
-                                   body-children)]
+          (let [effective (read-children (:children node)
+                                         (assoc opts ::in-anon-fn true))]
             (when (empty? effective)
               (errors/meme-error "#() requires a body" pos))
             (let [body (if (= 1 (count effective))
@@ -392,7 +394,10 @@
                   ;; ast→form lowering. AST stores raw body for fidelity;
                   ;; arity is :unresolved at AST time.
                   arity :unresolved]
-              (nodes/->CljAnonFn body arity pos trivia (trivia-from (:close node))))))
+              ;; What was written before the `)` is inside the `#()`: a
+              ;; discarded `#()` there is nested too.
+              (nodes/->CljAnonFn body arity pos trivia
+                                 (close-trivia node (assoc opts ::in-anon-fn true))))))
 
       :namespaced-map
       (do (check-closed! node "namespaced map")
@@ -406,14 +411,14 @@
                 (errors/meme-error "Namespaced map must contain even number of forms" pos))
               (let [inner-map (nodes/->CljMap (nodes/map-entries items) pos [] [])]
                 (nodes/->CljNamespacedMap ns-name auto-resolve? inner-map pos trivia
-                                          (trivia-from (:close node)))))))
+                                          (close-trivia node opts))))))
 
       :reader-cond
       (do (check-closed! node "reader conditional")
           (let [items (read-children (:children node) opts)
                 pairs (vec (partition-all 2 items))]
             (nodes/->CljReaderCond pairs (boolean (:splicing? node)) pos trivia
-                                   (trivia-from (:close node)))))
+                                   (close-trivia node opts))))
 
       :error
       (let [msg (or (:message node) "Parse error")
@@ -452,7 +457,15 @@
   ([cst] (cst->ast cst nil))
   ([cst opts]
    (guard-deprecated-opts! opts)
-   (let [children (splice-and-filter
-                    (mapv #(cst->ast-node % opts) cst))
-         trailing (vec (:trivia/after (meta cst)))]
+   (let [;; A discard with no form after it is the root's trailing trivia:
+         ;; the parser parks such discards on the root, and a caller reading
+         ;; one top-level unit at a time (`meme.tools.clj.run/split-units`)
+         ;; hands them over as units of their own.
+         {discards true, nodes false} (group-by #(= :discard (:node %)) cst)
+         children (splice-and-filter
+                    (mapv #(cst->ast-node % opts) nodes))
+         ;; The discards after the last form, then the trivia after them.
+         trailing (-> (discard-entries (meta cst) opts)
+                      (into (discard-entries {pratt/skipped-key discards} opts))
+                      (into (:trivia/after (meta cst))))]
      (nodes/->CljRoot children trailing nil))))

@@ -816,9 +816,8 @@ with the note that closing it "changes error behavior for every construct, not
 just keywords".
 
 It is closed. The reader reads the discarded operands for their errors and
-then drops them: `ast/lower` gained `lower-discard!`, and so did the eval
-path's own reader while there were two. The drop is by node type, never by a
-nil return — `nil` is a perfectly good child.
+then drops them. Since Phase 2 of the 2026-09-26 remediation a discard is
+trivia (next section), and every node lowers the discards it carries.
 
 **The consequence that motivated the change** was not the keyword. An
 unterminated form inside a discard is now INCOMPLETE input. Before, `#_do(`
@@ -827,14 +826,43 @@ user typed — which belonged inside the discard — was read and evaluated as a
 top-level form of its own. A discard that swallows a line is a formatting
 annoyance; a discard that *executes* it is not.
 
-Errors inside a discard now surface for the constructs the reader walks:
-`#_{:a 1 :a 2}` is a duplicate-key error, as it is in Clojure. Not yet for
-every construct. A discard stepped over by a prefix operator (`'#_{:a 1 :a 2}
-y`) is built — so a parse error in it surfaces — but never lowered. A discard
-directly inside a guest `#()` is filtered out before `ast/lower` sees it. And
-an error raised after reading (`` #_`~@x ``) never fires, because discards are
-dropped before syntax-quote expansion. All three close when a discard becomes
-trivia that carries a form (the 2026-09-26 remediation plan, invariant I2).
+Errors inside a discard surface wherever the discard is written:
+`#_{:a 1 :a 2}` is a duplicate-key error, as it is in Clojure, in a
+collection, behind a prefix operator (`'#_{:a 1 :a 2} y`), in a guest `#()`,
+before a closing delimiter and at the end of a file. One kind does not yet:
+an error raised by syntax-quote expansion (`` #_`~@x ``), because discards
+are dropped before expansion. That closes when expansion moves into lowering
+(invariant I1b, Phase 3).
+
+### A discard is trivia that carries a form
+
+`#_` is reader-transparent: Clojure reads the next form in full, throws it
+away, and carries on as if nothing were there. So a discard is never a value,
+a child, a map key, a slot, a head or an argument. While the toolkit made it a
+child, every consumer that counted children had to filter it out, and each one
+that did not was a bug: a discard shifted a map's key/value pairs and a
+`#?(…)`'s feature/form pairs in the formatter's layout (M4), counted as
+`quote`'s argument (C4), left a form alive among a stacked discard's operands
+(H5), was dropped by the `#()` builder before arity was counted (D4), and
+could not be spelled inside an M-expression list with no head (G1-2).
+
+One rule replaces the filters. `#_` fetches its operand with `parse-operand`,
+like every other prefix, so `#_#_ a b` is `#_` over `b`, which carries `#_a`.
+Wherever an expression is fetched — a prefix operand, a collection's
+children, the top level — a discard is stepped over and parked on what
+follows: the next form's leading trivia, the closing delimiter's trivia, or
+the root's trailing trivia. `CljDiscard` appears only as a
+`{:type :discard :node …}` trivia entry. Lowering lowers every discard a node
+carries for its errors, and the `#()` parameter walk reads them, because
+Clojure counts a `%` inside a discard.
+
+The printers write trivia back in the order it was written, comments and
+discards alike. A discard is followed by what followed it in the source: a
+space, a line break, or after a blank line a blank line, so `#_(defn old …)`
+on lines of its own stays there and `#_a b` stays on one line. `(#_a)` is the
+empty list with `#_a` before its `)`, which every guest reads back as `()`; a
+discard written before a call's head is written in front of the call, where
+it cannot swallow it.
 
 ### Inline comments on primitive values — form path vs AST path
 

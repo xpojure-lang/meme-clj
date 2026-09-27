@@ -139,11 +139,12 @@ differ between guests.
 | R37 | `#_` is transparent to a prefix reader macro's operand: `'#_a b` is `(quote b)`, and the discard text is written back in place | Done |
 | R38 | Requiring any guest entry point (`<lang>-lang.run` / `.repl`) registers the lang, so an embedder gets guest-extension `require` for free | Done |
 | R39 | An anon-fn parameter inside a syntax-quote is gensymmed per anon-fn form, not namespace-qualified, so a syntax-quoted `#()` compiles | Done |
-| R40 | A stacked discard (`#_#_ a b`) keeps every marker and every operand through read→print→read: `CljDiscard` carries the earlier operands in `:stacked`. A comment BETWEEN the markers is not yet kept (see Known limitations) | Done |
-| R41 | A discarded form is READ before it is thrown away, as `clojure.core` reads it: an error inside `#_` is still an error, and an unterminated form inside `#_` is incomplete input rather than a complete unit. Three kinds of discard are not yet read (see Known limitations) | Done |
+| R40 | A stacked discard (`#_#_ a b`) keeps every marker, every operand and every comment between them through read→print→read: it is `#_` over `b`, which carries `#_a` | Done |
+| R41 | A discarded form is READ before it is thrown away, as `clojure.core` reads it: an error inside `#_` is still an error, wherever the discard is written, and an unterminated form inside `#_` is incomplete input rather than a complete unit. An error raised only by syntax-quote expansion is not yet raised inside a discard (see Known limitations) | Done |
 | R42 | A comment written directly before a node spelled with a prefix and a delimiter (`#?(`, `#?@(`, `#:ns{`, `#::{`) is kept by every writer: a node's leading trivia and position come from its first token in source order | Done |
 | R43 | Only whitespace (commas included) may separate `#?` / `#?@` / `#:ns` from its delimiter, as in Clojure; a comment there is an error with Clojure's message | Done |
 | R44 | A `~`/`~@` inside a nested syntax-quote is kept for the enclosing level to consume, in every position (list, vector, map, set), so macro-writing macros and `once-only` compile; an unquote that no backtick consumes is an error | Done |
+| R45 | A discard is trivia that carries a form, never a child: it takes no place in a collection, a map's pairs, a `#?(…)`, a `#:ns{…}`, a call or a `#()`, and every writer puts it back where it was written, followed by what followed it in the source | Done |
 | R45 | Each guest extension names the host extension it compiles to (`:host-extensions` in the lang map; unlisted means `.clj`). Transpile/convert output paths and the JVM loader's search order derive from that one table: `.m1cljc` ↔ `.cljc`, `.m1cljs` ↔ `.cljs`, `.clj` before `.cljc`, and no `.cljs`-hosted source on the JVM | Done |
 | R46 | A file passed to `transpile`/`build` lands on the classpath path of the namespace it declares | Done |
 
@@ -256,20 +257,11 @@ m1clj rules inside. No opaque regions.
 
 ## Known limitations
 
-- **Discards: four gaps remain after the stacked-discard fix.** Each is
-  scheduled in `doc/remediation-plan-2026-09-26.md`, and none of them
-  changes the forms a program reads.
-  - A comment between stacked markers (`#_ ;; c` + newline + `#_ 1 2`) is
-    deleted by the formatter. Comments on the operands are kept. (H4,
-    Phase 2.)
-  - A discard stepped over by a prefix operator is not read, so
-    `'#_{:a 1 :a 2} y` is `(quote y)` rather than a duplicate-key error. (M1,
-    Phase 2.)
-  - A discard directly inside a guest `#()` is read by the runner but not by
-    `m1clj->forms`. (M2, Phases 1–2.)
-  - Errors raised after reading, such as `~@` directly under a syntax-quote,
-    are not raised inside a discard, because discards are dropped before
-    syntax-quote expansion. (Phase 3.)
+- **Discards: an error raised by syntax-quote expansion is not raised
+  inside a discard.** `` #_`~@x `` is an error in Clojure, whose reader
+  expands syntax-quote; here discards are dropped before expansion. It does
+  not change the forms a program reads. (Phase 3 of
+  `doc/remediation-plan-2026-09-26.md`.)
 
 - **ClojureScript: some value types unsupported.** Ratio literals
   (`1/2`), BigInt (`42N`), and BigDecimal (`42M`) are JVM/Babashka only.

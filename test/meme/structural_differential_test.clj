@@ -183,9 +183,6 @@
     [312 3 #(has #"\[:symbol nil \"quote\"\] \[java.util.Date" (pr-str (:host %)))]]
    [:G6-2  ; a syntax-quote or unquote as metadata is taken for a map
     [174 3 #(has #"\^[`~]" (:src %))]]
-   [:M1  ; a discard stepped over by a prefix is never read for its errors
-    [190 2 #(and (host-error %) (= :ok (first (:toolkit %)))
-                 (has #"#_ ?(#\{1 1\}|::nosuch/k)" (:src %)))]]
    [:AST-12  ; #?@ inside metadata is refused until Phase 3 lowers metadata
     [148 3 #(has #"splicing is not supported inside metadata" (toolkit-error %))]]
    [:G6-6  ; a conditional is counted as a collection element before selection
@@ -204,10 +201,6 @@
    [:SQ-7  ; a gensym from an inner syntax-quote is not qualified by the outer
     [8 6 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"[^\"]*__auto__\"\]"
                (pr-str (:host %)))]]
-   [:H5  ; a #_ among a stacked discard's operands leaves a form alive
-    [2 2 #(has #"#_#_ \S+ #_" (:src %))]]
-   [:D4  ; m1clj: a discard before the #() body's call is dropped unread
-    [6 2 #(and (= :m1clj (:guest %)) (has #"^#\((; c\n )?#_" (:src %)))]]
    [:G6-7  ; two identical #() are one key: `(fn [%1] …)` has no gensym
     [2 3 #(and (has #"Duplicate key: \(fn \[" (toolkit-error %)) (not (host-error %)))]]])
 

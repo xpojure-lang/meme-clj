@@ -953,45 +953,30 @@
               (str "second pass changed the bytes for " (pr-str src))))))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue (F1, RC3a): a `#_` discard is source text the printer must write
-;; back, but it is NOT a positional child of the form its parent lowers to.
-;; Those two facts pull in opposite directions in head position, and the
-;; resolution is a DECISION. It is pinned here, with the rejected alternative
-;; recorded, so it is not re-litigated by whoever reads the printer next.
+;; Scar tissue (F1, RC3a; G1-2): a `#_` discard is source text the printer must
+;; write back, and it is not a child. While discards were children, a list of
+;; nothing but discards had no head, so the M-expression printers collapsed it
+;; to `()` and dropped the text, and re-seated a discard written before the
+;; head as an argument. Since Phase 2 of the 2026-09-26 remediation a discard
+;; is trivia: `(#_a)` is the empty list with `#_a` before its `)`, which m1clj
+;; reads too, and a discard before the head rides on the head and is printed
+;; in front of the call — where it was written, and where it cannot swallow it.
 ;; ---------------------------------------------------------------------------
 
-(deftest headless-discard-list-collapses-to-empty-list
-  ;; A CljList whose every child is a CljDiscard has no head. An M-expression
-  ;; surface cannot put content inside a headless paren, so the discard SOURCE
-  ;; TEXT is dropped while the FORM is preserved.
-  ;;
-  ;; The rejected alternative was to emit the discards and let the empty parens
-  ;; follow — `#_a #_b()`. It was rejected because the separating space would
-  ;; then be load-bearing: `#_a #_b ()` reads as two discards and an empty list,
-  ;; but `#_a #_b()` reads as a discard of a discard of a call, which destroys
-  ;; the form. Paying that for a shape that occurs 0 times in the 252 vendored
-  ;; real-world Clojure files is a bad trade. clj-lang does NOT collapse; it has
-  ;; real parens and gets the text back for free.
-  (testing "headless all-discard list collapses, form preserved"
-    (is (= "()" (lang/clj->m1clj "(#_a #_b)")))
-    (is (= "()" (lang/clj->m1clj "(#_a)")))
+(deftest a-discard-in-a-list-is-written-back-where-it-was
+  (testing "a list of discards is the empty list, and keeps them"
+    (is (= "(#_a #_b)" (lang/clj->m1clj "(#_a #_b)")))
+    (is (= "(#_a)" (lang/clj->m1clj "(#_a)")))
     (is (= [()] (lang/m1clj->forms (lang/clj->m1clj "(#_a #_b)")))))
-  (testing "a discard is NEVER emitted in head position — it would swallow the call"
-    (is (= "f(#_a x)" (lang/clj->m1clj "(#_a f x)")))
-    (is (= [(list 'f 'x)] (lang/m1clj->forms (lang/clj->m1clj "(#_a f x)"))))
-    (is (not (str/starts-with? (lang/clj->m1clj "(#_a f x)") "#_"))))
-  (testing "EVERY leading discard is re-seated, in order — not just the first"
-    ;; The load-bearing half of the fix. Keeping only the first discard still
-    ;; satisfies every single-discard assertion above and still re-reads to the
-    ;; right form, so nothing else in the suite would notice.
-    (is (= "f(#_a #_b x)" (lang/clj->m1clj "(#_a #_b f x)")))
-    (is (= "f(#_a #_b #_c x)" (lang/clj->m1clj "(#_a #_b f #_c x)")))
+  (testing "a discard before the head goes in front of the call, in order"
+    (is (= "#_a f(x)" (lang/clj->m1clj "(#_a f x)")))
+    (is (= "#_a #_b f(#_c x)" (lang/clj->m1clj "(#_a #_b f #_c x)")))
     (is (= [(list 'f 'x)] (lang/m1clj->forms (lang/clj->m1clj "(#_a #_b f #_c x)")))))
-  (testing "a head that IS a headless list still works"
+  (testing "a head that IS a list of discards still works"
     (is (= [(list () 'x)] (lang/m1clj->forms (lang/clj->m1clj "((#_a #_b) x)")))))
-  (testing "the collapse must not corrupt an enclosing map"
+  (testing "nor does it corrupt an enclosing map"
     (is (= [{:k ()}] (lang/m1clj->forms (lang/clj->m1clj "{:k (#_a #_b)}")))))
-  (testing "a call WITH a head keeps every discard argument"
+  (testing "a call with no argument keeps its discards"
     (is (= "f(#_a #_b)" (lang/format-m1clj "f(#_a #_b)" nil)))
     (is (= [(list 'f)] (lang/m1clj->forms "f(#_a #_b)"))))
   (testing "F1 proper: a discard among real arguments survives formatting"
@@ -1130,9 +1115,11 @@
 ;; comment written inside it, deleted. `meme format` is in-place by default,
 ;; so that loss went to disk.
 ;;
-;; The fix is a `:stacked` FIELD on the node, not trivia — these are parsed
-;; operands, and a walker that rebuilds the node has to be able to reach them.
-;; All three guests own the rendering; each has its own copy.
+;; The first fix was a `:stacked` field on the node. Since Phase 2 of the
+;; 2026-09-26 remediation a discard is trivia and stacking is not a special
+;; case: `#_#_ a b` is `#_` over `b`, and `b` carries `#_a`. A discard is
+;; followed by what followed it in the source: on one line it stays on one
+;; line; after a blank line, a blank line.
 ;; ---------------------------------------------------------------------------
 
 (deftest stacked-discards-survive-formatting
@@ -1143,7 +1130,8 @@
       (testing guest
         (is (= "[#_#_1 2 3]" (fmt "[#_#_ 1 2 3]")))
         (is (= "[#_#_#_1 2 3 4]" (fmt "[#_#_#_ 1 2 3 4]")))
-        (is (= "#_#_a b\n\nc" (fmt "#_#_a b c")))
+        (is (= "#_#_a b c" (fmt "#_#_a b c")))
+        (is (= "#_#_a b\n\nc" (fmt "#_#_a b\n\nc")))
         (is (= "[1 #_2 3]" (fmt "[1 #_2 3]")) "a lone discard is unchanged"))))
 
   (testing "a comment on an earlier operand is not deleted"
@@ -1244,3 +1232,61 @@
                                         ["m2clj" m2/m2clj->forms m2/forms->clj #(str "'" %)]]]
     (is (= (quoted "{#?@(:clj [:a ~x])}") (->clj (->forms "`{#?@(:clj [:a ~x])}"))) guest)
     (is (= (quoted "#?(:clj ~x)") (->clj (->forms "`#?(:clj ~x)"))) (str guest ", as a conditional is"))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 2 of the 2026-09-26 remediation: a discard is trivia that carries a
+;; form, written back where it was written, in the order it was written among
+;; the comments around it.
+;; ---------------------------------------------------------------------------
+
+;; H4. A comment between stacked `#_` markers rode on a token the builder
+;; never read, and the printers wrote the markers as one text: deleted on
+;; disk, in all three guests.
+(deftest a-comment-between-stacked-discards-is-kept
+  (doseq [[guest write] [["clj format" #(clj-lang/format-clj % nil)]
+                         ["to-m1clj"   lang/clj->m1clj]
+                         ["to-m2clj"   m2/clj->m2clj]]]
+    (is (= "[#_;; keep\n #_1 2 3]" (write "[#_ ;; keep\n #_ 1 2 3]")) guest))
+  (is (= "[#_;; keep\n #_1 2 3]" (lang/format-m1clj "[#_ ;; keep\n #_ 1 2 3]" nil)) "m1clj format"))
+
+;; M4. A discard was a child, so it took a key's or a value's place when the
+;; printer laid out pairs: `#_#_ :k v` put `:b` in the value column. Each line
+;; now holds whole pairs.
+(deftest a-discard-takes-no-place-in-a-layout
+  (is (= "{:aa 1\n #_#_:k v :b  2}" (lang/format-m1clj "{:aa 1 #_#_ :k v :b 2}" {:width 12})))
+  (is (= "{:aa 1\n #_#_:k v :b  2}" (clj-lang/format-clj "{:aa 1 #_#_ :k v :b 2}" {:width 12})))
+  (is (= "#?(:clj  #_x aaaa\n   :cljs bbbb)" (clj-lang/format-clj "#?(:clj #_x aaaa :cljs bbbb)" {:width 14}))))
+
+;; C4. m2clj's quote collapse counted the discard as `quote`'s argument and
+;; wrote `quote(#_ a)` back as `'#_a`, which quotes the NEXT form.
+(deftest a-quote-of-nothing-stays-a-call
+  (let [out (m2/format-m2clj "quote(#_ a)\nx" nil)]
+    (is (= "quote(#_a)\n\nx" out))
+    (is (= (m2/m2clj->forms "quote(#_ a)\nx") (m2/m2clj->forms out)))))
+
+;; G1-1. The comment before a guest `#()` body call's `)` was dropped on the
+;; way to Clojure, where that paren and the `#(`'s are one.
+(deftest a-comment-before-a-guest-anon-fn-body-close-reaches-clojure
+  (is (= "#(inc %\n  ;c\n  )" (lang/m1clj->clj "#(inc(% ;c\n))"))))
+
+;; M6. The clj grammar's `#(` body list held the anon-fn's own open and close
+;; tokens, so their comments were read twice and written twice.
+(deftest a-comment-at-a-clj-anon-fn-is-written-once
+  (is (= ";c\n#(f(%))" (lang/clj->m1clj ";c\n#(f %)")))
+  (is (= "#(f(%)\n  ;c\n  )" (lang/clj->m1clj "#(f % ;c\n)"))))
+
+;; A discard after the last form rides on the root, not on a node: the
+;; top-level writer prints it with the comments there, in order.
+(deftest a-discard-after-the-last-form-is-written-back
+  (is (= "x\n\n#_y" (lang/format-m1clj "x #_y" nil)))
+  (is (= "x\n\n#_y\n;; end" (lang/format-m1clj "x\n#_y\n;; end\n" nil))))
+
+;; A call has no token before its head, so what was written before the call
+;; rides on the head — for `f(x)(y)`, on `f`. The printers hoisted only the
+;; direct head's trivia, so the inner call hoisted it from inside the outer
+;; one's layout and broke it. Hoisted from the whole spine, it is written once,
+;; in front of the call.
+(deftest trivia-before-a-chained-call-goes-in-front-of-it
+  (doseq [src [";c\nf(x)(y)" "#_a\nf(x)(y)"]]
+    (is (= src (lang/format-m1clj src nil)) src)
+    (is (= src (m2/format-m2clj src nil)) src)))

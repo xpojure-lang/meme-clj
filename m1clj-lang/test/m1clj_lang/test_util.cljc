@@ -7,14 +7,28 @@
 ;; CST → flat token extraction (for scanner-level tests)
 ;; ---------------------------------------------------------------------------
 
+(declare collect-tokens! collect-node!)
+
+(defn- parked
+  "Collect the discards the parser parked on a node or token — written
+   before it, so collected first."
+  [tokens x]
+  (reduce collect-tokens! tokens (get x pratt/skipped-key)))
+
 (defn- add-token [tokens tok]
-  (if-let [trivia (:trivia/before tok)]
-    (let [tokens (reduce conj! tokens trivia)]
-      (conj! tokens (dissoc tok :trivia/before)))
-    (conj! tokens tok)))
+  (let [tokens (parked tokens tok)]
+    (if-let [trivia (:trivia/before tok)]
+      (let [tokens (reduce conj! tokens trivia)]
+        (conj! tokens (dissoc tok :trivia/before pratt/skipped-key)))
+      (conj! tokens (dissoc tok pratt/skipped-key)))))
 
 (defn- collect-tokens!
   "Walk a CST node and collect all tokens into a transient vector."
+  [tokens node]
+  (collect-node! (parked tokens node) node))
+
+(defn- collect-node!
+  "Collect the tokens of `node` itself, its parked discards already taken."
   [tokens node]
   (case (:node node)
     :atom
@@ -40,14 +54,8 @@
       (collect-tokens! tokens (:form node)))
 
     :discard
-    ;; Discard nodes may carry extra #_ tokens and intermediate discarded forms
-    ;; when consecutive #_s appear (e.g. `#_ #_ a b`). Walk all of them to
-    ;; preserve the `source = (apply str (map :raw tokens))` invariant.
-    (let [tokens (add-token tokens (:token node))
-          tokens (reduce (fn [ts extra] (add-token ts extra))
-                         tokens
-                         (:extra-tokens node))
-          tokens (reduce collect-tokens! tokens (:discarded-forms node))]
+    ;; A stacked `#_#_ a b` is `#_` over `b`, and `b` carries `#_a`.
+    (let [tokens (add-token tokens (:token node))]
       (collect-tokens! tokens (:form node)))
 
     :meta
@@ -98,5 +106,6 @@
           cst (pratt/parse source spec)
           trailing (:trivia/after (meta cst))
           tokens (reduce collect-tokens! (transient []) cst)
+          tokens (parked tokens (meta cst))
           tokens (if trailing (reduce conj! tokens trailing) tokens)]
       (persistent! tokens))))

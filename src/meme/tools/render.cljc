@@ -128,7 +128,17 @@
   (when-not (or (= ##Inf width) (and (number? width) (pos? width)))
     (throw (ex-info (str "Layout width must be a positive number or ##Inf, got: " (pr-str width))
                     {:width width})))
-  (let [sb (make-sb)]
+  ;; A line break's indentation is written only when text follows it on that
+  ;; line, so no line ends in whitespace — a blank line is empty, however
+  ;; deeply it is nested.
+  (let [sb (make-sb)
+        pending (volatile! nil)
+        emit! (fn [s]
+                (when (not= s "")
+                  (when-let [indent @pending]
+                    (sb-append! sb indent)
+                    (vreset! pending nil))
+                  (sb-append! sb s)))]
     (loop [col 0
            work (list [0 :break doc])]
       (if (nil? (seq work))
@@ -140,20 +150,19 @@
             (condp instance? d
               DocText
               (let [s (:s d)]
-                (sb-append! sb s)
+                (emit! s)
                 (recur (+ col (count s)) rest-work))
 
               DocLine
               (if (and (= mode :flat) (some? (:flat-alt d)))
                 ;; Flat mode: emit flat-alt
                 (let [alt (:flat-alt d)]
-                  (when (not= alt "") (sb-append! sb alt))
+                  (emit! alt)
                   (recur (+ col (count alt)) rest-work))
                 ;; Break mode (or hardline in flat — shouldn't happen but handle safely)
-                (let [indent-s (indent-str i)]
-                  (sb-append! sb "\n")
-                  (sb-append! sb indent-s)
-                  (recur i rest-work)))
+                (do (sb-append! sb "\n")
+                    (vreset! pending (indent-str i))
+                    (recur i rest-work)))
 
               DocCat
               (recur col (list* [i mode (:a d)] [i mode (:b d)] rest-work))
