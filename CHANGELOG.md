@@ -580,6 +580,15 @@ the batch-by-batch record.*
 
 ### Internal
 
+- **G5: no gate passes having tested nothing** (T1, T2). The vendor parity
+  gate passed with zero files — an uninitialised submodule in a fresh clone
+  or a git worktree — so it was green while checking nothing; a missing or
+  empty project directory now fails it, as the vendor roundtrip test already
+  did. `bb fuzz-ci` swallowed every nonzero exit as "a finding" and gated only
+  on new crash files, so with no `target/fuzzer.jar` it printed seven
+  findings and exited 0. It now refuses to start without the jar, and a
+  target that exits nonzero without writing a reproducer fails the run.
+
 - **G1, the trivia conservation gate** (`meme.trivia-conservation-test`).
   Every writer in every guest must hand back every comment and every `#_`
   marker, and the same forms, over the vendored libraries and this repo's

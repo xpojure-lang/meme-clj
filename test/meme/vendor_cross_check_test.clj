@@ -93,32 +93,46 @@
             (println (format "      rs:     %s" (shorten rs)))
             (println (format "      native: %s" (shorten native)))))))))
 
+(defn- check-project!
+  "The gate's assertions for one vendor project directory. A directory that is
+   missing, or that holds no source files, FAILS: an uninitialised submodule —
+   a fresh clone, a git worktree — used to pass the parity gate while testing
+   nothing (T1, 2026-09-26 review). `vendor_roundtrip_test` already failed
+   there; this gate now agrees with it."
+  [project-name ^java.io.File dir]
+  (if-not (.isDirectory dir)
+    (is false (str project-name " — vendor submodule not initialized at " dir
+                   ". Run: git submodule update --init"))
+    (let [result (cross-check-project dir)
+          baseline (get parity-baselines project-name 0)
+          parity-fail (+ (:diverged-count result)
+                         (:expander-error-count result))]
+      (report-cross-check result baseline)
+      ;; No vacuous pass.
+      (is (pos? (:total-files result))
+          (str project-name " — no .clj/.cljc files under " dir
+               ". Run: git submodule update --init"))
+      ;; Crash gate — never tolerate.
+      (is (zero? (:native-crash-count result))
+          (str project-name " — native parser crashed on "
+               (:native-crash-count result) " files"))
+      ;; Parity gate — must not exceed baseline.
+      (is (<= parity-fail baseline)
+          (str project-name " — " parity-fail
+               " files diverged or hit expander errors; baseline is "
+               baseline ". A REGRESSION raised the count; either fix "
+               "the cause or update parity-baselines if intentional."))
+      ;; Reminder when the count drops — keeps baselines tight.
+      (when (< parity-fail baseline)
+        (println (format "  NOTE: %s parity-fail (%d) is below baseline (%d) — lower the baseline in vendor_cross_check_test.clj."
+                         project-name parity-fail baseline))))))
+
 (defmacro ^:private defcrosscheck
   [project-name]
   (let [test-sym (symbol (str "vendor-parity-" project-name))
         dir-path (str vendor-dir "/" project-name)]
     `(deftest ~test-sym
-       (let [dir# (io/file ~dir-path)]
-         (when (.isDirectory dir#)
-           (let [result# (cross-check-project dir#)
-                 baseline# (get parity-baselines ~project-name 0)
-                 parity-fail# (+ (:diverged-count result#)
-                                 (:expander-error-count result#))]
-             (report-cross-check result# baseline#)
-             ;; Crash gate — never tolerate.
-             (is (zero? (:native-crash-count result#))
-                 (str ~project-name " — native parser crashed on "
-                      (:native-crash-count result#) " files"))
-             ;; Parity gate — must not exceed baseline.
-             (is (<= parity-fail# baseline#)
-                 (str ~project-name " — " parity-fail#
-                      " files diverged or hit expander errors; baseline is "
-                      baseline# ". A REGRESSION raised the count; either fix "
-                      "the cause or update parity-baselines if intentional."))
-             ;; Reminder when the count drops — keeps baselines tight.
-             (when (< parity-fail# baseline#)
-               (println (format "  NOTE: %s parity-fail (%d) is below baseline (%d) — lower the baseline in vendor_cross_check_test.clj."
-                                ~project-name parity-fail# baseline#)))))))))
+       (check-project! ~project-name (io/file ~dir-path)))))
 
 (defcrosscheck "core.async")
 (defcrosscheck "specter")
@@ -127,3 +141,20 @@
 (defcrosscheck "clj-http")
 (defcrosscheck "medley")
 (defcrosscheck "hiccup")
+
+(deftest an-empty-corpus-fails-the-gate
+  ;; Scar (T1, G5). Run the gate's own assertions against an empty directory
+  ;; and a missing one, capturing what they report instead of letting it reach
+  ;; this test's result: each must report a failure.
+  (let [empty-dir (doto (java.io.File/createTempFile "vendor-empty" "")
+                    (.delete) (.mkdirs))
+        missing (io/file empty-dir "no-such-project")
+        failures (fn [dir]
+                   (let [types (atom [])]
+                     (binding [clojure.test/report #(swap! types conj (:type %))]
+                       (with-out-str (check-project! "probe" dir)))
+                     (count (filter #{:fail} @types))))]
+    (try
+      (is (pos? (failures empty-dir)) "an empty submodule directory fails")
+      (is (pos? (failures missing)) "a missing submodule directory fails")
+      (finally (.delete empty-dir)))))
