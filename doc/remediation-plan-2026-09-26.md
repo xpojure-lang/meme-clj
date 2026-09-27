@@ -1,0 +1,703 @@
+# meme-clj — Remediation Plan (2026-09-26)
+
+> This plan covers the findings of `doc/review-2026-09-26.md`: 6 critical,
+> 13 high, 33 medium, plus lows. The review ran against `7344ba2` plus the
+> uncommitted stacked-discard diff. It succeeds the 2026-09-17 plan, whose 14
+> findings landed at `2edeeeb`.
+>
+> The previous three plans fixed findings one site at a time: 67 of them, all
+> closed. This review then found 52 more, and most were the *same classes*
+> recurring at sites nobody had looked at: twin-path splits, walkers blind to
+> metadata, comments lost at a node the printer special-cases. So this plan
+> is organised around **invariants that make each class impossible to
+> write**, not around findings. Each invariant names:
+> - the construction that enforces it,
+> - the code it deletes,
+> - the findings it closes,
+> - the gate that keeps it closed.
+
+## Contents
+
+1. [Measured before planning](#measured-before-planning): the load-bearing facts, each checked.
+2. [Eight invariants](#eight-invariants): the heart of the plan.
+3. [The uncommitted diff](#the-uncommitted-diff)
+4. [Phases and ordering](#phases-and-ordering)
+5. [Per-phase detail](#per-phase-detail)
+6. [Traceability](#traceability): every finding mapped to a phase.
+7. [Open decisions](#open-decisions)
+8. [Not in scope](#not-in-scope)
+9. [Method](#method)
+
+---
+
+## Measured before planning
+
+In the 2026-09 cycle, seven of the plan's assertions turned out false during
+execution. The lesson recorded then: a plan written from design passes
+encodes beliefs, not measurements. Every structural claim below was checked
+against the working tree on 2026-09-27.
+
+| # | Claim the plan rests on | How it was checked | Result |
+|---|---|---|---|
+| L1 | There are two complete readers: `m1clj->forms`, `clj->forms` and the vendor parity gate use build→lower; `run`, the REPL and the loader use `cst-reader` | Read `m1clj_lang/api.cljc:84`, `parser/api.cljc:78`, `stages.cljc:121`, `clj/run.clj:244`, `clj/repl.clj:31`, `test_util.clj:276` | **True** |
+| L2 | The reader validated against Clojure (`vendor_cross_check`, 0 divergences) is the AST path, not the eval path | `test_util.clj:276` calls `clj-parser/clj->forms` | **True** |
+| L3 | build→lower is fast enough to be the only reader | core.async `async.clj` (46 KB), 20 runs: parse 19.3 ms, cst-reader 4.2 ms, build+lower 7.0 ms; outputs `=` | **True**: +2.8 ms, about 12% of parse+read |
+| L4 | Atoms (numbers, chars, regex, tags, `::kw`) are resolved in `lower`, not `build` | `lower.cljc:87-110, 263-266` | **True**: a branch never lowered is never resolved |
+| L5 | The AST holds metadata as a child node (`CljMeta`), so any lowering recursion visits it | `lower.cljc:272` `lower-meta` lowers `:chain` | **True** |
+| L6 | The parser already has a discard-transparent operand fetch | `parser.cljc:286-313` `parse-operand` with grammar `:transparent-nodes` | **True** |
+| L7 | If `#_` fetches its operand with `parse-operand`, stacked discards need no special case | **Prototyped** in the scratchpad: replaced the ~30-line stacked loop (`parselets.cljc:125-157`) with a 10-line `#_` using `parse-operand`, loaded in memory | **True**: `[#_#_ a #_b c d]` → `[d]` (oracle `[d]`); `[#_ ;; keep\n #_ 1 2 3]` keeps the comment; all 8 cases re-read identical and format idempotently, with no build or printer change |
+| L8 | The codebase already states the discard-as-trivia principle, for prefix operands only | `build.cljc:199-215` docstring of `attach-skipped-discards`: a discard child "shifts every key/value pairing … Trivia rides on the node and cannot disturb its siblings" | **True**. `without-discards` (`build.cljc:185`) is the patch needed where the principle wasn't applied |
+| L9 | The expander is already innermost-first; C2 is only a legality flag not threaded through | `expander.cljc:142-149, 186, 275-283, 394-406` | **True** |
+| L10 | Every eval path runs the final leftover-unquote check, so the flag can go | `stages.cljc:356` → `expander/expand-forms` → `check-no-leftover-unquotes!`; runner and REPL both reach it | **True** |
+| L11 | Babashka's `clojure.main/repl` accepts a custom `:read` and maintains `*1`/`*e` | `bb -e` with a queue-backed `:read` | **True**: `3`, `4`, `ArithmeticException`. bb prints its own banner (see D-6) |
+| L12 | There are four independent eval binding frames | `tools/run.clj:60`, `loader.clj:165`, `loader.clj:229`, `tools/repl.clj:172` | **True**. Each binds `*ns*` only (plus `*file*` in the loader) |
+| L13 | The lexer's symbol rule is already Clojure's token rule; numbers and chars use whitelists | `lex.cljc:69-78` `symbol-char?` vs `:81-88` `number-char?` and `:187-201` | **True** |
+
+**Designed but not prototyped** (a verification step is written into its
+phase):
+- parking a *trailing* discard on the close token;
+- positions on bb forms being honoured by SCI;
+- SQ expansion inside lowering matching today's expansions on the vendor
+  corpus.
+
+---
+
+## Eight invariants
+
+### I1 — One reader. Evaluation is a lowering mode, not a post-pass.
+
+**First principle.** Clojure has one reader. The options change what it
+*produces* (`:read-cond :preserve` vs `:allow`, `:features`), not *how it
+reads*. meme-clj has two readers (L1), and the dominant bug class of all four
+review cycles is the two disagreeing.
+
+**Construction.**
+- `source → CST → AST → lower` is the only read path. `cst_reader.cljc` (487
+  lines) is deleted.
+- `lower` takes a mode, and the two modes differ exactly where Clojure's
+  reader takes an option:
+
+| | `:tooling` (what `m1clj->forms` returns today) | `:eval` (what the runners consume) |
+|---|---|---|
+| `#?` / `#?@` | `ReaderConditional` records | the matching branch is selected **during lowering** (first feature in `:features`, else `:default`); unselected branches are never lowered |
+| syntax-quote | `CljSyntaxQuote` records | expanded **during lowering**, bottom-up |
+| numbers, chars, strings | notation wrappers (`CljRaw`) where tooling needs them | plain host values |
+| unknown tag | `TaggedLiteral` | `*default-data-reader-fn*`, else `No reader function for tag` |
+| positions | internal `:line`/`:col` | `{:line :column}` on lists, which is what `Compiler` reads |
+
+**Why this is correct by construction.** Every eval-time transformation
+happens inside the one AST recursion, where metadata is a child node (L5) and
+an unselected branch is never visited (L4). There is no separate walker to
+forget metadata, forget records, or resolve a branch it shouldn't.
+
+**Deletes:**
+- `cst_reader.cljc`
+- the eval path's use of `walk-rc` (`stages.cljc:254-322`)
+- the tree walk in `expand-syntax-quotes` (`expander.cljc:365-446`) for eval
+- `CljRaw` in eval output
+
+**Closes:** H1, C3, H11, H6, M2, M16, M17, M22, READ-14, AST-10/11/12, and the
+forms side of H3.
+
+**Gate:** the vendor parity gate (L2) becomes a gate on the eval reader too,
+for free. Add G2 (metadata conservation) and G4 (load parity).
+
+### I2 — A discard is trivia that carries a form.
+
+**First principle.** `#_` is reader-transparent: Clojure reads the next form
+in full (so errors in it are still errors), throws it away, and carries on as
+if nothing were there. A discard is never a value, a child, a map key, a slot,
+a head, or an argument.
+
+**Construction.**
+1. `#_` fetches its operand with `parse-operand`, like every other prefix.
+   Stacking stops being a special case: `#_#_ a b` is `#_` whose operand `b`
+   carries `#_a` (prototyped, L7).
+2. `parse-until` and the top-level loop honour `:transparent-nodes` the same
+   way. A discard is parked on the next real node. A trailing one goes on the
+   close token (for a collection) or on the root's trailing trivia (at top
+   level). One rule: *a grammar that declares a node transparent gets
+   transparency everywhere an expression is fetched*.
+3. As a result, `CljDiscard` never appears in `:children`, `:pairs` or `:form`.
+   It lives only in trivia, which `attach-skipped-discards` already builds
+   (L8).
+4. `lower`, in both modes, lowers every discard payload it finds in trivia
+   **for its errors** and then drops it. Anon-fn `%` collection walks those
+   payloads, because Clojure counts `%` inside a discard.
+
+**Deletes:**
+- the stacked loop, `:extra-tokens` and `:discarded-forms` (`parselets.cljc:125-157`)
+- `CljDiscard :stacked`
+- the printers' N+1-marker code
+- `without-discards` (`build.cljc:185`)
+- `discard-node?` / `lower-discard!` / the discard branch of `lower-children`
+  (`lower.cljc:52-80`)
+- the `CljDiscard` filter in the `:anon-fn` branch (`build.cljc:363`)
+
+**Closes:** H4, H5, M1, M4, C4 (via no-discard-in-children; verify), M2, the
+`#(#_dead inc(%))` residual (D4), the discard half of H1, the "discard taken
+as a form-shape slot" suspicion, and PARSE-10's `(#_x)`. R41 becomes true in
+every position rather than most.
+
+**Gate:** G1 (trivia and discard conservation).
+
+### I3 — Every source character has exactly one owner. Source is never edited before parsing.
+
+**First principle.**
+- A lossless tier means the multiset of trivia items (comments, discards,
+  whitespace runs) in the CST equals the multiset reachable from the AST.
+- A node's leading trivia is the trivia of its **first token in source
+  order**.
+- Positions are only right if they index the text the user wrote.
+
+**Construction.**
+- In build, the leading token is the earliest of the node's own tokens by
+  position, not a hand-ordered `(or token-tok open-tok (:ns node))`
+  (`build.cljc:235`, and `node-pos` at `:33`, which carry the same wrong
+  order).
+- Where Clojure allows nothing between two tokens of one construct, the parser
+  allows nothing either (Phase 5), so there is no second token whose trivia
+  needs an owner:
+  - `#?` must be followed directly by `(`;
+  - `#:a` may be followed only by whitespace before `{`.
+- Synthetic nodes own no tokens. The clj grammar's `#(` inner list currently
+  re-uses the open and close tokens (`parselets.cljc:67-74`, `build.cljc:358`),
+  the same guard `:bare-list` already has.
+- Shebang and BOM are trivia tokens at offset 0:
+  - The parser already recognises `#!` at 0 (`parselets.cljc:165-174`) and has
+    a `bom-consumer`.
+  - Printers re-emit root leading trivia.
+  - `strip-source-preamble` / `split-source-preamble` (`stages.cljc:377-414`)
+    and the CLI's re-attach step are deleted.
+- An assertion in build, enabled in tests: trivia count in the CST == trivia
+  count in the AST.
+
+**Closes:** C1, M6, M13, and H4 together with I2. It also stops the class from
+recurring: C1 survived four cycles because every gate compared forms, never
+comments.
+
+**Gate:** G1, plus the build-time conservation assertion running over every
+corpus the test suite already parses.
+
+### I4 — A printer changes notation only when nothing is lost.
+
+**First principle.** The printer has one soundness seam today: `call-head-doc`
+keeps a head's notation only if re-reading gives the same form. The same rule
+applies to **every** notation choice.
+
+**Construction** (in each sovereign printer):
+- **One `collapsible?` predicate.** A notation rewrite that merges nodes
+  (quote-tick, `~` `@` → `~@`, bare-paren collapse, metadata prefix) is legal
+  only when the merged nodes carry no trivia. Otherwise the printer writes the
+  explicit notation. Sites:
+  - m2clj `printer.cljc:910, 1050-1060, 1087-1101`
+  - m1clj `:851-857`
+  - clj-lang `:524-531`
+- **One metadata wrapper** that every plain-form child render passes through.
+  The bindings-vector path (clj-lang `:312`, m1clj `:335`, m2clj `~:340`) and
+  m2clj's quoted-list path (`:1212-1217`) currently go around it.
+- **Refuse rather than emit text that re-reads differently.**
+  - Delete the silent 10000-element truncation (`bounded-vec`, `:189-205`).
+  - Align columns only when every key lays out flat within the width
+    (`columnar-pairs-doc`, `:225-243`).
+- **Emit trivia entries in their recorded order.** Comments and discards are
+  currently emitted as separate groups; the L7 prototype showed a comment
+  after an operand printed ahead of the parked discard.
+
+**Closes:** C5, M7, M9, M10, M11, M12. C4 is closed by I2; this phase verifies
+it.
+
+**Gate:** G1 (conservation through format) and G2 (metadata survives
+print→read).
+
+### I5 — Evaluation is `clojure.core/load` with a different reader.
+
+**First principle.** Users expect a `.m1clj` file to behave exactly like the
+equivalent `.clj` file under `load`: the same dynamic-var isolation, `*file*`,
+line numbers, starting namespace and REPL conveniences. `Compiler.load` pushes
+thread bindings for `*ns*`, `*file*` (source path), the source name,
+`*warn-on-reflection*`, `*unchecked-math*`, `*data-readers*` and
+`*read-eval*`, and reads forms carrying `:line`/`:column`.
+
+**Construction.**
+- One `with-load-context`, derived from `Compiler.load`'s binding list (the
+  portable subset on bb). It replaces the four frames (L12) and is used by
+  `run-file`, `run-string`, the loader's `load` and `load-file` branches, CLI
+  `run` and the REPL.
+- CLI `run` calls `run-file`, not `run-string` on slurped text, so `*file*`
+  and the deprecation warning come for free.
+- The starting namespace is `user` on every host.
+- Positions come from I1's eval lowering.
+- The REPL **is** `clojure.main/repl` with a guest `:read` (L11). `input-state`
+  becomes that `:read`'s completeness test. `*1`/`*2`/`*3`/`*e`, the standard
+  bindings and `:caught` come from the host.
+- CLI arguments after the script path become `*command-line-args*`; they are
+  no longer parsed as runner options.
+
+**Deletes:**
+- three of the four binding frames
+- the REPL's hand-rolled eval loop
+- the prompt rewriting that hid H7 (`tools/repl.clj:180`)
+- the `lang-opts` pass-through of unknown flags to the runner (`cli.clj:711-713`)
+
+**Closes:** C6, H3 (compiler side), H7, M19, M24, M25.
+
+**Gate:** G4 (load parity).
+
+### I6 — Each fact is stated once.
+
+**First principle.** Each finding below comes from a fact written down twice
+that drifted.
+
+| Fact | Today (stated twice, drifted) | After (stated once) |
+|---|---|---|
+| **Token boundary** | symbols use Clojure's rule (`symbol-char?`); numbers and char literals use whitelists (L13) | every atom token is a maximal run of token characters, classified afterwards; a malformed token is an error, never two forms |
+| **Number grammar** | the whole-token gate accepts `[rR]`; the dispatch regexes know only `r` | Clojure's `intPat`/`ratioPat`/`floatPat` with capture groups; the gate *is* the dispatch, anchored for ClojureScript |
+| **Line terminators** | comments stop at U+2028; `format-error` uses `split-lines`; the scanner uses a third set | one set, used by comment termination, positions and `format-error` (decision D-2) |
+| **Incompleteness** | inferred in two places from "node has no `:close`" (`cst_reader.cljc:74-81`, `build.cljc:41-46`), so a missing opener or a stray closer is read as "incomplete" | decided only where the parser meets EOF inside an open construct; anything else is an error at the offending token, with its raw text |
+| **Unquote legality** | an `:inside-sq` flag threaded by hand through ~10 call sites, 7 of them missed | the flag is deleted; unquote records are always preserved during expansion; the one final leftover check (L10) is the only error site |
+| **Features** | one keyword, `:platform` | a feature set: `#{:clj}` on the JVM, `#{:bb :clj}` on bb, `#{:cljs}` on ClojureScript; `:platform` stays as sugar |
+| **Extensions** | a string swap, `swap-ext` (`cli.clj:112`), plus a hard-coded search list in the loader (`loader.clj:65`) | a table in the lang map (guest ext → host ext, platform); transpile, build and loader search order all derive from it; output paths derive from the `ns` declaration |
+
+**Closes:** C2, H2, H6, H8, H9, H12, M14, M15, M20, M21, M26, and the
+PARSE-8/9/10 and READ-12/13 lows.
+
+**Gate:** G3 (host differential tables), which runs the token space against
+the oracle on both platforms.
+
+### I7 — Where the host already has a semantic, delegate to it.
+
+**First principle.** "No `read-string` delegation" is a design decision about
+the *reader*, and it stays. Value construction and validation that the host
+exposes as a plain function are not reading, and re-deriving them is where
+parity breaks.
+
+**Construction:**
+
+| Fact | Delegate to |
+|---|---|
+| Record literals (JVM) | resolve the class and call its static `create` (map form) or constructor (vector form), as `LispReader` does, respecting `*read-eval*`. bb, where records aren't classes, keeps the var lookup with demunge candidates. |
+| Duplicate keys and elements | the host's checking constructors (`PersistentArrayMap/createWithCheck`, `PersistentHashSet/createWithCheck`; on ClojureScript a count comparison). NaN-correct by construction. |
+| Regex (ClojureScript) | `re-pattern`, which honours leading `(?i)`, and host printing of `.flags` |
+| `#inst` (ClojureScript) | `cljs.reader`'s validated timestamp parser (part of ClojureScript itself; no new dependency) |
+| `resolveSymbol` | a line-by-line transcription of Clojure's rules: the `ns == null` guards, the interior-dot rule, fresh `foo#` only |
+| `#'` on a non-symbol | reads as `(var x)`, as in Clojure; the compiler rejects it later |
+
+**Closes:** H10, H13, M5, M18, M23, SQ-7, DIFF-6.
+
+### I8 — Every invariant has a conservation gate, written first.
+
+These gates would have caught each class the first time. Each is a
+characterization test. Rows asserting known-bad behaviour are tagged with the
+finding id, as in the 2026-09 Phase 0, and the phase that fixes them flips
+them.
+
+| Gate | Asserts | Corpus |
+|---|---|---|
+| **G1 trivia conservation** | comment count, discard-marker count and forms unchanged through `format` / `to-*` in every guest, at several widths; the build-time trivia count assertion (I3) | vendor + repo sources, plus the printer reviewer's mutation generator (a comment and a `#_` inserted at every token boundary) |
+| **G2 metadata conservation** | print → read with random metadata at random positions is metadata-equal; metadata containing `#?`, `` ` `` and `0xFF` survives eval with host values | test.check generator (JVM) + a CLJS subset |
+| **G3 host differential** | a generated token table against `read-string` (JVM) and against `cljs.tools.reader` / `cljs.reader` (ClojureScript), both of which ship with ClojureScript; the whole table, not samples | numbers × terminators × case, chars, strings, keywords, symbols, namespaced-map prefixes, tags |
+| **G4 load parity** | the same `.clj` fixture through `clojure.core/load` and through the clj-lang runner: `(meta #'f)` `:line`/`:file`, dynamic-var state after load, `*ns*` afterwards, results, error line in a compile error | a small fixture set, one per I5 clause |
+| **G5 no vacuous passes** | the vendor gates fail on an empty corpus (T1); `fuzz-ci` fails when a target doesn't run (T2) | — |
+
+---
+
+## The uncommitted diff
+
+**Recommendation: commit it as a checkpoint now, with three small corrections.
+Then Phase 2 replaces its mechanism and keeps its tests.**
+
+Why commit:
+- It removes live data loss today: `[#_#_ 1 2 3]` → `[#_2 3]` on disk.
+- Six of its tests fail at HEAD and pass now.
+- Those tests are behavioural (text in, text and forms out), so they carry
+  over unchanged to the I2 representation. They become Phase 2's
+  specification.
+
+The `:stacked` field is transitional. Phase 2 deletes it along with the
+parselet's stacked loop, and L7 shows the tests still pass with that field
+empty.
+
+Corrections before committing:
+1. Add `:stacked` to `child-bearing-keys` (`nodes.cljc:209`). This is M3, one
+   line.
+2. Move the "keep me" comment in `emit_test.cljc:1147` in front of the first
+   operand, so the assertion fails at HEAD (T3).
+3. Narrow R40, R41 and the CHANGELOG entry to what is true at this commit:
+   - H4 (a comment between the markers) is still lost;
+   - M1 (discards after a prefix operator) is not validated;
+   - M2 (guest `#()` discards) differ between paths.
+   Record all three as closing in Phase 2 (D3).
+
+The alternative is to hold the diff and fold it into Phase 2. That avoids
+committing code scheduled for deletion, at the cost of leaving the data loss
+live on `main` until Phase 2 lands. See decision D-1.
+
+---
+
+## Phases and ordering
+
+| Phase | Invariant | Findings (primary) | Size | Depends on |
+|---|---|---|---|---|
+| **0** | Checkpoint, gates, independent principled fixes | the diff; G1–G5; C1 (first-token rule); C2 (delete `:inside-sq`); H8, M20, M21 (extension table); T1, T2, T3 | M | — |
+| **1** | I1a: one reader | delete `cst-reader`; `step-read` = build → lower `:tooling`; M5, M8, AST-10/11/12 | M | 0 |
+| **2** | I2 + I3: transparent discards, one owner | H4, H5, M1, M2, M4, M6, M13, C4 (verify), D4 residual | L | 1 |
+| **3** | I1b: eval is a lowering mode | C3, H6, H11, M16, M17, M22, H3 (forms), READ-14 | L | 1 (2 recommended) |
+| **4** | I5: evaluation is `load` | C6, H3 (compiler), H7, M19, M24, M25 | M | 3 |
+| **5** | I6: lexing stated once | H2, H9, H12, M14, M15, M26, lexical lows | M | 1 |
+| **6** | I7: host delegation | H10, H13, M18, M23, SQ-7, DIFF-6 | S–M | 1 |
+| **7** | I4: lossless notation | C5, M7, M9, M10, M11, M12 | M | 2 |
+| **8** | Docs, tests, CI | D1, D2, D4, the DOC/TEST/CI lows, the RT lows | S | all |
+
+Why this order:
+- **Gates go first.** They measure blast radius, and each later phase proves
+  itself by flipping the rows tagged with its findings.
+- **Two criticals land in Phase 0,** C1 and C2, because each fix is already
+  the principled one and is independent of the architecture: the first-token
+  rule, and deleting a flag. They are not patches that a later phase undoes.
+- **One reader precedes transparent discards,** so the CST shape change in
+  Phase 2 has one consumer (build), not two.
+- **Transparent discards precede the printers,** because C4 then closes by
+  construction, and printer work shouldn't chase a representation about to
+  change.
+- **Eval lowering precedes the load context,** because positions (H3) come
+  from lowering.
+- **Phases 5, 6 and 7 are independent of each other** and can go in any order
+  once their dependency has landed.
+
+With that order, every critical is closed by the end of Phase 4.
+
+---
+
+## Per-phase detail
+
+Every finding gets a scar test in the file the root CLAUDE.md table assigns,
+**measured failing against the unfixed source before being kept**. Every
+phase ends with all five tiers green:
+- `-J-Xss4m -X:test`
+- `-X:e2e`
+- `bb test-cljs`
+- `bb test-portable`
+- `bb test-meme`
+
+Every phase ends with an adversarial review of its own diff.
+
+### Phase 0 — Checkpoint, gates, independent principled fixes
+
+1. **Checkpoint** the diff with the three corrections above. Commit subject:
+   "Keep every stacked discard and read what a discard holds".
+2. **Gates G1–G5** as characterization tests:
+   - G1 and G2 go in `test/meme/` (cross-lang).
+   - G3's JVM table goes in `meme/tools/clj/resolve_test`; its ClojureScript
+     table goes in a `.cljs`-only namespace under the cljs-test dirs.
+   - G4 goes in `test/e2e/`: it needs a fresh JVM per case, as the
+     embedder-registration test does.
+   - Known-bad rows are tagged with finding ids.
+   - Promote the reviewers' harnesses. They were written into the review
+     session's temporary scratchpad (`ast/`, `printers/`, `read/`, `sq/`,
+     `parser/`; about 75 scripts), so copy them out or rewrite them from this
+     description. What exists:
+     - `ast/diff.clj`: 8.4k inputs × 3 grammars
+     - `printers/`: the mutation fuzz
+     - `read/`: the 60k-token differential
+     - `sq/`: 151 syntax-quote rows and 55 reader-conditional rows
+3. **C1: the first-token rule.** Order `node-pos` (`:33`) and `leading-tok`
+   (`:235`) by token position. Add the trivia-count assertion. The G1 rows for
+   C1 flip: 40 comment lines in 14 files.
+4. **C2: delete `:inside-sq`.** In `expand-syntax-quotes`, the `unquote?` and
+   `unquote-splicing?` branches (`expander.cljc:394-406`) always preserve,
+   recursing into `:form`. Remove the flag at `:186`. The only error site is
+   `check-no-leftover-unquotes!` (`:448`).
+   - Tests: the `defconst` / `~~v` macro-writing macro, `once-only`, and
+     `` `(a `(b ~(inc ~d))) `` in list, vector, map and set.
+   - Keep the top-level `~x` error as a scar; only its message changes.
+5. **H8, M20, M21: the extension table in the lang map.** `swap-ext` and the
+   loader search order both derive from it. Transpiling a single file takes
+   its output path from its `ns` form. Fix `cli_test.clj:57-60`, which pins
+   the wrong mapping.
+6. **T1:** add a `pos? total-files` guard. **T2:** `fuzz-ci` checks that the
+   jar exists and treats a non-crash nonzero exit as a failure.
+
+**Exit:** tiers green, C1 and C2 closed, gates in place with their known-bad
+rows.
+
+### Phase 1 — One reader
+
+1. **Close the known lower-side gaps first.** The AST reviewer's harness
+   enumerated every divergence between the two paths; the eval path is about
+   to start using lower's side.
+   - **M8** (end-of-input position): use the EOF offset, not the fallback
+     `{:line 1 :col 1}` (`build.cljc:33-34`).
+   - **AST-10:** lower the metadata chain before the target (Clojure's order),
+     and match `Metadata must be…` message parity.
+   - **AST-12:** reject `#?@` inside metadata in lower.
+   - **AST-11:** keep syntax-quote positions inside `#()`.
+   - **M5:** make `find-duplicate` NaN-safe. After this phase lower holds the
+     only copy; Phase 6 moves it onto host constructors.
+2. **`step-read` becomes** `(ast-lower/ast->forms (cst->ast cst opts) opts)`
+   in `:tooling` mode.
+   - The runner and REPL keep composing the eval stages for now; Phase 3
+     replaces them.
+   - The stage walkers that borrowed `cst-reader/find-duplicate` and
+     `canonical-key` (`stages.cljc:251-304`) use lower's.
+3. **Delete `cst_reader.cljc`.**
+   - Migrate `cst_reader_test` to a new
+     `meme/tools/clj/ast/lower_test.cljc`.
+   - Swap it into `bb test-portable` so the bb tier doesn't lose coverage
+     (the bb tier only runs `.m1clj` examples and this list, so a `.cljc` regression is otherwise invisible there).
+   - Update the CLAUDE.md namespace and test tables.
+4. `clj->forms` starts throwing `deprecated-opt` on `:read-cond`, like its
+   siblings.
+5. **Verify:** H1 (both halves) and READ-14 flip. `vendor_cross_check` stays
+   at 0 divergences. Re-measure L3.
+
+### Phase 2 — Discards are transparent; every token has one owner
+
+1. **`#_` uses `parse-operand`** (the L7 prototype, promoted). Delete the
+   stacked loop, the `:extra-tokens` / `:discarded-forms` keys, `CljDiscard`
+   `:stacked`, its `-children`/`-rebuild` special case, its
+   `child-bearing-keys` entry, and the printers' N+1-marker rendering.
+2. **`parse-until` and the top-level loop honour `:transparent-nodes`.**
+   - Park a discard on the next real node under `skipped-key`.
+   - Park a trailing discard on the close token.
+   - At top level, park it on the root's trailing trivia.
+   - **Verify step:** this is designed, not prototyped. Parking on the close
+     token needs build to carry the payload into `:close-trivia` as
+     `{:type :discard …}` entries, and all three printers to render those
+     entries. The comment branch of close-trivia already exists (from the C3
+     close-trivia work).
+3. **Build and lower.**
+   - `CljDiscard` appears only in trivia.
+   - Delete `without-discards` and the discard filtering in `lower-children`,
+     `ast->forms` and the `:anon-fn` branch.
+   - `lower` gains one `lower-trivia-discards!`, called for every node in both
+     modes: it lowers each payload for its errors, then drops it.
+   - Anon-fn `%` collection walks the payloads.
+4. **Remaining ownership.**
+   - Guard the clj `#(` synthetic list (M6).
+   - Make shebang and BOM root trivia, and delete the preamble strip/split and
+     the CLI re-attach (M13). Line numbers after a `#!` line become right by
+     construction.
+5. **Printers:** render trivia entries in recorded order (I4's last bullet).
+   It lands here because this phase changes what trivia holds.
+6. **Verify:**
+   - Every stacked-discard test from the checkpoint still passes.
+   - G1 is fully green.
+   - C4 (`quote(#_ a)`) prints as `quote(#_ a)`, because the call now has zero
+     arguments.
+   - `#(#_dead inc(%))` round-trips (the D4 residual).
+   - `[#_#_ a #_b c d]` → `[d]`.
+   - `#(#_%2 vector(%1))` has arity 2 on every path.
+
+### Phase 3 — Evaluation is a lowering mode
+
+1. **`lower` takes `{:mode :tooling|:eval, :features #{…}}`,** with the
+   defaults as in the I1 table. Branch selection, `#?@` splicing into the
+   parent, syntax-quote expansion (call the expander's single-form
+   `expand-sq` on the lowered inner form), plain values, tag resolution and
+   list positions all live in the per-node lowering functions.
+2. **Feature-key validation happens in build,** because it is syntactic and
+   Clojure checks it at read time: a key must be a keyword, and `:else` is
+   reserved (M16).
+3. **A no-match RC as the operand of a prefix** gets an explicit error (M17b,
+   decision D-3). The matching case (M17a: `^#?(:clj String) s`, `#'#?(:clj v)`)
+   is right by construction, because lowering the child selects the branch
+   before the parent validates it.
+4. **On ClojureScript in `:tooling` mode,** a JVM-only literal lowers to a
+   notation wrapper instead of throwing. This is the tooling half of H11; the
+   eval half is closed by never lowering unselected branches.
+5. **The runner, REPL and loader** compose `step-parse` → eval lowering. The
+   public `step-evaluate-reader-conditionals` and `step-expand-syntax-quotes`
+   stay as documented form-level compatibility functions (decision D-4).
+6. **Verify:**
+   - Every eval expansion equals today's on the vendor corpus and on the
+     reviewers' 151-row syntax-quote table, apart from rows tagged with a
+     finding this phase fixes.
+   - C3's three shapes, H6's `#?(:bb …)`, H11's `#?(:cljs #inst "bad" :clj 2)`
+     → `2`, and M22 all flip.
+
+### Phase 4 — Evaluation is `clojure.core/load`
+
+1. **`with-load-context`** in `meme.tools.run`, one list derived from
+   `Compiler.load`. On bb, bind the subset SCI honours. Replace the four
+   frames (L12).
+2. **CLI `run` goes through `run-file`,** and `*command-line-args*` receives
+   everything after the script path (M19, M24). Bind `user` as the starting
+   namespace (H7).
+3. **REPL:** `clojure.main/repl` with `:read` built on `input-state` and the
+   unit splitter, plus `:prompt` / `:need-prompt`. Suppressing bb's banner is
+   decision D-6. Delete the hand-rolled loop and the prompt rewrite.
+4. **Verify:**
+   - G4 is green: `(meta #'f)` has the source line and `:file`; after
+     `set!(*unchecked-math* true)` in a guest file, the caller's value is
+     unchanged; a compile error names `file:line:col`.
+   - **Verify step:** SCI honours `:line` metadata on forms for bb error
+     locations. This is designed, not measured.
+
+### Phase 5 — Lexing is Clojure's, stated once
+
+1. **One token rule** (`lex.cljc`):
+   - Numbers consume a maximal `symbol-char?` run and are classified
+     afterwards; delete `number-char?`.
+   - A char literal is `\`, one character, then a token continuation, then
+     name validation.
+   - Symbols and keywords validate the whole token, rejecting `a::b`, `:a/1`
+     and `::a:`.
+2. **One number grammar** with capture groups (`resolve.cljc:195` and the
+   branches at `:261-272, :343, :386`). G3's uppercase-`R` rows flip on both
+   platforms.
+3. **One line model** (decision D-2): `consume-comment` (`:109`), the
+   scanner's line starts (`parser.cljc:60-84`) and `source-context`
+   (`errors.cljc:19`) all call it.
+4. **Incompleteness only at EOF:**
+   - `nud-prefixed-delimited` (`parser.cljc:354-371`) raises an error at the
+     token when the opener is missing and input remains (H9).
+   - `parse-expr` raises "Unmatched delimiter" with the raw character at a
+     stray closer (`:494-513`) (M15).
+   - `(` at EOF is incomplete (PARSE-10).
+   - Delete both `check-closed!` inferences.
+5. **Clojure-parity lows** (decision D-5):
+   - `#!` as a comment mid-file
+   - `#^` as metadata
+   - `##` followed by trivia
+   - rejecting `#nil`/`#true` tags and `#<`
+   - strict string escapes
+
+### Phase 6 — Host delegation
+
+Implement the I7 table:
+- Records: `resolve.cljc:555-565` (H10).
+- Duplicate checks: host constructors, replacing lower's `find-duplicate`
+  (M5 is final here).
+- ClojureScript regex: `resolve.cljc:448` and `values.cljc:10` (M23).
+- ClojureScript `#inst`: `resolve.cljc:605` (H13).
+- `default-resolve-symbol`: `run.clj:48-52` (M18) and the `__auto__`
+  exemption at `expander.cljc:211` (SQ-7).
+- `#'` on a non-symbol (DIFF-6).
+
+Each change gets its G3 rows.
+
+### Phase 7 — Printers change notation only when lossless
+
+Implement I4 in each printer separately (sovereignty):
+- `collapsible?` at the collapse sites: C5, M7.
+- The metadata wrapper at the two bypassing paths: M11, M12.
+- Flat-only alignment: M9.
+- No truncation: M10.
+- **Verify:** G1 and G2 are fully green.
+
+### Phase 8 — Docs, tests, CI
+
+1. **Docs:**
+   - D1: remove `:parser` (decision D-7), from PRD PL6 and `registry.clj:150-160`.
+   - D2: `language-reference.md:471`.
+   - D4: record whatever residual remains, if any.
+   - DOC-5 to DOC-12.
+2. **Tests:** TEST-2 (`test-meme` loads every built-in lang; fails on an empty
+   corpus), TEST-3 (`errors_test.cljc:45-62`).
+3. **CI:** CI-2 (`test-all` includes `test-portable` and `-J-Xss4m`), CI-3
+   (instrument `clj_lang.**`).
+4. **RT lows:**
+   - `format --check --stdout` exit code
+   - `to-m1clj --lang`
+   - a bare `Error:` on a bb NPE
+5. **SQ-8:** the stage contract checks values, not only key presence.
+6. Retire this plan and the review to git history once complete, the pattern
+   set at `7344ba2`, and repoint any reference to them at the commit.
+
+---
+
+## Traceability
+
+Every finding in `doc/review-2026-09-26.md` maps to a phase.
+
+| Finding | Phase | Finding | Phase | Finding | Phase |
+|---|---|---|---|---|---|
+| C1 | 0 (+2 gate) | H8 | 0 | M13 | 2 |
+| C2 | 0 | H9 | 5 | M14 | 5 |
+| C3 | 3 | H10 | 6 | M15 | 5 |
+| C4 | 2 (verify 7) | H11 | 3 | M16 | 3 |
+| C5 | 7 | H12 | 5 | M17 | 3 |
+| C6 | 4 | H13 | 6 | M18 | 6 |
+| H1 | 1 + 2 | M1 | 2 | M19 | 4 |
+| H2 | 5 | M2 | 1 + 2 | M20 | 0 |
+| H3 | 3 + 4 | M3 | 0 (deleted in 2) | M21 | 0 |
+| H4 | 2 | M4 | 2 | M22 | 3 |
+| H5 | 2 | M5 | 1 (final 6) | M23 | 6 |
+| H6 | 3 | M6 | 2 | M24 | 4 |
+| H7 | 4 | M7 | 7 | M25 | 4 |
+| D1 | 8 | M8 | 1 | M26 | 5 |
+| D2 | 8 | M9 | 7 | T1 | 0 |
+| D3 | 0 (+8) | M10 | 7 | T2 | 0 |
+| D4 | 2 (+8) | M11 | 7 | T3 | 0 |
+| | | M12 | 7 | | |
+
+Lows:
+
+| Low | Phase |
+|---|---|
+| PARSE-8/9/10, READ-12/13 | 5 |
+| AST-10/11/12, the `clj->forms` `:read-cond` gap | 1 |
+| READ-14 | 1/3 |
+| SQ-7, DIFF-6 | 6 |
+| SQ-8, RT lows, DOC-5–12, TEST-2/3, CI-2/3, READ-15 | 8 |
+| The `no-match` docstring | 1 (the file is deleted) |
+
+---
+
+## Open decisions
+
+Each has a recommendation. Nothing blocks Phase 0 except D-1.
+
+| # | Decision | Recommendation | Why |
+|---|---|---|---|
+| D-1 | Commit the uncommitted diff as a checkpoint, or fold it into Phase 2? | **Checkpoint** | It removes live data loss now, and its tests are the Phase 2 spec |
+| D-2 | Line model: Clojure's (`\n`, `\r`, `\r\n`), or the editor's (adding U+2028/2029) for positions? | **Clojure's, everywhere** | Comment termination must be Clojure's for H2 in any case, and one model means `format-error` can't disagree with the scanner. The cost is that a U+2028 in source no longer starts a new display line in error messages |
+| D-3 | A no-match RC as the operand of a prefix (`'#?(:cljs a) b`): emulate Clojure, whose operand fetch skips to `b`, or make it an explicit error? | **Explicit error** | Emulating it means structure depends on the platform at parse time. The error is honest, rare and actionable |
+| D-4 | Public `step-evaluate-reader-conditionals` / `step-expand-syntax-quotes`: keep them as form-level compatibility, or deprecate them? | **Keep, as documented compatibility, built on one shared metadata- and record-aware walker. Runners stop using them** | They are library surface: `meme.tools.*` exports stand even without a current consumer |
+| D-5 | Where the toolkit is stricter or looser than Clojure (`#'` on a non-symbol, `#^`, mid-file `#!`, `a::b`): match Clojure? | **Match** | clj-lang's parity claim, and G3's oracle, require it |
+| D-6 | Babashka's `clojure.main/repl` prints its own banner | **Accept, or pass an `:init` that prints the guest banner instead**, whichever bb supports | Measure during Phase 4 |
+| D-7 | The `:parser` option (PRD PL6): remove it, or make it an alias for `:grammar`? | **Remove** | It has never been read (`stages.cljc:97`); an alias adds a second name for one fact (I6) |
+
+---
+
+## Not in scope
+
+- **CLJS eval.** The toolkit reads on ClojureScript; evaluation remains
+  JVM/bb. The ClojureScript findings are reader findings.
+- **Windows paths**, and concurrency stress on `install!`. These were
+  unexamined in the review, not found clean.
+- **Suspected but unreproduced items:**
+  - `uninstall!` clobbering a later patch
+  - the loader re-evaluating source when AOT classes exist
+  - `build` inheriting the bb test classpath
+
+  Each gets a G4-style probe during Phase 4; if it reproduces, it gets a
+  finding id.
+- **GraalVM native-image CI and a fuzz CI job.** These were deferred in
+  2026-05 and remain deferred.
+
+---
+
+## Method
+
+These are carried over from the three previous cycles because each one paid.
+- **Snapshot by path before experimenting** (`rsync -R`). Never
+  `git checkout --` a file mid-experiment. Subagents did not touch the tree
+  this cycle, but have run `git stash` before.
+- **Prove each new test fails without its fix.** Run it with a plain
+  `clojure -M -i` script against the reverted source, not the cognitect
+  runner. The runner loads every test namespace, and one renamed var breaks
+  compilation.
+- **Sweep for the pattern, not the cited line.** A plan that names N sites
+  usually means N+1. The invariants above exist so each phase deletes a
+  mechanism rather than guards its call sites.
+- **Treat the ClojureScript tier as a separate platform.** Every regex with
+  alternation is anchored. G3 has a ClojureScript half because three
+  high-severity findings are ClojureScript-only.
+- **Settle parity on the JVM.** bb's reader is lenient (`{:a 1:b 2}` reads
+  there).
+- **Review each phase's finished diff adversarially.** It found 8 real defects
+  in RC4 (2026-09) and 8 in this cycle's diff.
+- **Split commits by snapshot surgery** when two phases' hunks interleave:
+  snapshot, reconstruct the first commit, verify, commit, restore, commit.
