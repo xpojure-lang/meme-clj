@@ -20,7 +20,7 @@
 
 | Phase | State | Commits |
 |---|---|---|
-| 0 | Landed: checkpoint (D-1, with T3), gates G1–G5, C1, C2, H8/M20/M21, T1/T2 | `c7519ff` checkpoint, `2143818` G1, `358579f` C1, `e79e8aa` C2, `5e38aec` H8/M20/M21, `da1079e` G5, `c2c5315` G2–G4 |
+| 0 | Landed: checkpoint (D-1, with T3), gates G1–G5, C1, C2, H8/M20/M21, T1/T2; its adversarial review's findings closed (item 8 below) | `c7519ff` checkpoint, `2143818` G1, `358579f` C1, `e79e8aa` C2, `5e38aec` H8/M20/M21, `da1079e` G5, `c2c5315` G2–G4, then the review commit |
 | 1–8 | Not started | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -38,11 +38,16 @@ plans. Each changes what a later phase has to do.
    commas and whitespace yes, comments and discards no), so the Clojure
    parselets now reject anything else with Clojure's messages. The generic
    `nud-prefixed-delimited` factory is unchanged.
-3. **C2's single error site covers direct callers too.** The public
-   `expand-syntax-quotes` checks for leftover unquotes, not only
-   `expand-forms`, and the check gained a reader-conditional branch: the
-   JVM's native `ReaderConditional` is neither a map nor a seq, and the walker
-   used to throw before the check ever needed to look inside one.
+3. **C2's single error site covers direct callers too, and reads the
+   source.** The public `expand-syntax-quotes` runs the check, not only
+   `expand-forms`. As landed, the check looked for unquote records that
+   survived the expansion, and it descended into reader conditionals; the
+   Phase 0 review showed that rejects `` `(foo #?(:clj ~x)) `` in tooling
+   mode, where the conditional is quoted whole and its `~x` does have a
+   backtick. The check now counts backtick levels on the source form, which
+   is Clojure's pairing rule: a conditional's branches sit at its level, and
+   a tagged literal starts again at level 0 because no syntax-quote looks
+   inside one.
 4. **G3 is one portable namespace** (`meme.host-differential-test`) with a
    per-platform oracle, not a JVM table in `resolve_test` plus a `.cljs`
    namespace: one table, two hosts. Known-bad rows are rules in the table's
@@ -68,6 +73,46 @@ plans. Each changes what a later phase has to do.
    | G1-2 | `(#_x)` has no m1clj spelling while `#_` is a parsed node, so `to-m1clj` drops the discard | 2 (closes by construction when `#_` is trivia) |
    | G3-1 | ClojureScript rejects octal escapes both hosts accept: `\o101`, `"\101"` | 5 |
    | G3-2 | ClojureScript refuses hex, octal, radix, `N`, `M` and ratio literals that `cljs.tools.reader` reads | 6, after decision D-8 |
+
+8. **Phase 0's adversarial review** reproduced seven findings. Fixed in the
+   review commit, each with a regression test measured failing on the
+   Phase 0 tree unless noted:
+   - **The C2 check rejected `~` inside a `#?` inside a backtick** (medium,
+     a regression): see item 3.
+   - **`transpile` and `to-clj` with `--lang path.edn` crashed** (medium, a
+     regression): `host-path` looked the extension up in the registry,
+     where an EDN lang never is. It takes the lang map now, like
+     `guest-path`.
+   - **G1's mutation tier kept one problem per [seed writer]**, so a pair
+     already known-bad hid any second loss under it; a comment-stripping
+     formatter passed for every `#(` seed. Known-bad rows are now one
+     predicate per finding, checked per writer. The injected loss fails the
+     tier (36 unclaimed problems).
+   - **G2 covered M12 for `let` alone.** Every form the form-shape registry
+     gives a `:bindings` slot loses that vector's metadata — twelve of them.
+     The generator and the M12 predicate now read those forms off the
+     registries, and the known-bad rows pin all twelve, so a `let`-only fix
+     fails the gate.
+   - **A stale loader-precedence sentence** in `doc/language-reference.md`.
+   - **`to-clj` of a `.cljc` under clj-lang now rewrites it in place,** as a
+     `.clj` always was; recorded in the CHANGELOG. No code change.
+   - **The CST reader still reported namespaced-map positions at `{`**
+     (low): the C1 rule reached only `build`. Not fixed separately, because
+     Phase 1 deletes that reader.
+
+   The review's own count was also wrong: C1 lost 40 comment lines in **13**
+   files, measured on the tree before the fix (`2143818`) over the gate's
+   corpus, not the 14 the review reported. core.async and hiccup were not
+   among them.
+
+9. **Phase 1 starts from a gap in its own step 2.** The eval path cannot
+   switch to tooling-mode lowering as written: tooling mode rejects
+   `{#?@(:clj [:a 1])}` as an odd map — Clojure's `:preserve` does the same
+   — while evaluation must splice it first, as Clojure's `:allow` does. The
+   same rejection already breaks `meme format`, `to-clj` and `to-m1clj` on
+   valid `.cljc` files, including malli's `transform.cljc` (finding P1-1,
+   not in the review; G1's corpus tier skipped the file because it did not
+   read). See Phase 1.
 
 ## Contents
 
@@ -456,7 +501,7 @@ Every phase ends with an adversarial review of its own diff.
      - `sq/`: 151 syntax-quote rows and 55 reader-conditional rows
 3. **C1: the first-token rule.** Order `node-pos` (`:33`) and `leading-tok`
    (`:235`) by token position. Add the trivia-count assertion. The G1 rows for
-   C1 flip: 40 comment lines in 14 files.
+   C1 flip: 40 comment lines in 13 files (measured; the review said 14).
 4. **C2: delete `:inside-sq`.** In `expand-syntax-quotes`, the `unquote?` and
    `unquote-splicing?` branches (`expander.cljc:394-406`) always preserve,
    recursing into `:form`. Remove the flag at `:186`. The only error site is
@@ -478,23 +523,41 @@ rows.
 
 1. **Close the known lower-side gaps first.** The AST reviewer's harness
    enumerated every divergence between the two paths; the eval path is about
-   to start using lower's side.
-   - **M8** (end-of-input position): use the EOF offset, not the fallback
-     `{:line 1 :col 1}` (`build.cljc:33-34`).
-   - **AST-10:** lower the metadata chain before the target (Clojure's order),
-     and match `Metadata must be…` message parity.
-   - **AST-12:** reject `#?@` inside metadata in lower.
-   - **AST-11:** keep syntax-quote positions inside `#()`.
-   - **M5:** make `find-duplicate` NaN-safe. After this phase lower holds the
-     only copy; Phase 6 moves it onto host constructors.
-2. **`step-read` becomes** `(ast-lower/ast->forms (cst->ast cst opts) opts)`
-   in `:tooling` mode.
+   to start using lower's side. Re-run on the Phase 0 tree it finds 2,119
+   divergences in 47 classes (8.4k inputs × 3 grammars × 2 resolver
+   settings), and they reduce to these causes:
+   - **`#?@` in a map (P1-1, READ-14, AST-12).** Build rejects
+     `{#?@(:clj [:a 1])}` as odd. Its entry count is unknown until a
+     platform is chosen, so build stops checking parity where the map holds
+     a `#?@`, and lower builds the `CljDeferredMap` the CST reader builds —
+     one rule for tooling output and eval input until Phase 3 splices during
+     lowering. Materializing one drops its position keys (READ-14), and
+     `lower-meta` already rejects one in metadata (AST-12).
+   - **M8** (end-of-input position): the parser's end-of-input error node
+     has no token, so the CST path prints no position and the AST path
+     `(line 1, col 1)`. It gets a zero-width token at the end of input.
+   - **AST-10:** lower the metadata chain outermost first, each entry
+     validated as it is lowered, then the target — Clojure's `MetaReader`
+     order: `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate `:a`, and
+     `^42 {:b 1 :b 2}` a metadata error.
+   - **M5:** make `find-duplicate` NaN-safe. Worse than reported: a single
+     `##NaN` in a set or as a map key crashes. Clojure accepts one and
+     rejects two as a duplicate key. After this phase lower holds the only
+     copy; Phase 6 moves it onto host constructors.
+   - **AST-11** is the other way round: the AST path keeps a syntax-quote's
+     position inside `#()` and the CST path drops it (772 of the 2,119).
+     Deleting the CST path closes it; a scar pins the AST side.
+   - **H1** (`%` inside a discard counts toward `#()` arity) and the
+     positions of prefixed-delimiter nodes (C1's first-token rule) are right
+     on the AST path already.
+2. **`step-read` becomes** `(ast-lower/ast->forms (cst->ast cst opts) opts)`.
    - The runner and REPL keep composing the eval stages for now; Phase 3
      replaces them.
    - The stage walkers that borrowed `cst-reader/find-duplicate` and
      `canonical-key` (`stages.cljc:251-304`) use lower's.
 3. **Delete `cst_reader.cljc`.**
-   - Migrate `cst_reader_test` to a new
+   - Migrate `cst_reader_test` and the oracle-pinned rows of
+     `ast/equivalence_test` (which compared the two readers) to a new
      `meme/tools/clj/ast/lower_test.cljc`.
    - Swap it into `bb test-portable` so the bb tier doesn't lose coverage
      (the bb tier only runs `.m1clj` examples and this list, so a `.cljc` regression is otherwise invisible there).
@@ -502,7 +565,8 @@ rows.
 4. `clj->forms` starts throwing `deprecated-opt` on `:read-cond`, like its
    siblings.
 5. **Verify:** H1 (both halves) and READ-14 flip. `vendor_cross_check` stays
-   at 0 divergences. Re-measure L3.
+   at 0 divergences. Every divergence class the harness found is accounted
+   for by a row above. Re-measure L3.
 
 ### Phase 2 — Discards are transparent; every token has one owner
 
@@ -549,6 +613,11 @@ rows.
    parent, syntax-quote expansion (call the expander's single-form
    `expand-sq` on the lowered inner form), plain values, tag resolution and
    list positions all live in the per-node lowering functions.
+   - Eval mode splices a `#?@` into its map during lowering and never builds
+     a `CljDeferredMap`. Tooling mode keeps building one (Phase 1), unless
+     this phase decides to return to Clojure's `:preserve`, which rejects
+     `{#?@(:clj [:a 1])}` as odd — at the cost of `meme format` refusing a
+     file Clojure's `:allow` reads.
 2. **Feature-key validation happens in build,** because it is syntactic and
    Clojure checks it at read time: a key must be a keyword, and `:else` is
    reserved (M16).

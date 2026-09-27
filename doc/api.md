@@ -792,11 +792,11 @@ Given a file path, find the lang whose `:extensions` (plural, normalized) includ
 
 ```clojure
 (meme.registry/host-extension lang-map ext)   ;=> ".cljc" for ".m1cljc"
-(meme.registry/host-path path)                ;=> "app/port.cljc" for "app/port.m1cljc"
+(meme.registry/host-path lang-map path)       ;=> "app/port.cljc" for "app/port.m1cljc"
 (meme.registry/guest-path lang-map path)      ;=> "app/port.m1cljc" for "app/port.cljc"
 ```
 
-The extension table, read three ways. `host-extension` is the host extension one of a lang's extensions compiles to — its `:host-extensions` entry, else `.clj`. `host-path` replaces a path's guest extension with that host extension, resolving the lang by extension; `nil` when no registered lang claims it. `guest-path` goes the other way for a given lang: the lang's first extension whose host extension matches the path's, or the lang's primary extension when none does.
+The extension table, read three ways. `host-extension` is the host extension one of a lang's extensions compiles to — its `:host-extensions` entry, else `.clj`. `host-path` replaces a path's guest extension with that host extension, for a given lang; `nil` when the lang claims none of the path's extensions. It takes the lang rather than resolving one by extension because the lang is whichever one the caller resolved — a `--lang path.edn` lang is never registered. `guest-path` goes the other way for a given lang: the lang's first extension whose host extension matches the path's, or the lang's primary extension when none does.
 
 ### registered-langs
 

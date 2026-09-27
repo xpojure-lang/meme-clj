@@ -632,6 +632,33 @@
         (is (.exists (io/file out-dir "script.clj")) "no ns form: the file name"))
       (finally (delete-tree dir out-dir)))))
 
+(deftest an-edn-lang-names-its-own-host-extensions
+  ;; Scar (2026-09-26 Phase 0 review, finding 2). `registry/host-path` looked
+  ;; the extension up in the registry, where a `--lang path.edn` lang never
+  ;; is: `transpile` died on a raw NullPointerException and `to-clj` on
+  ;; "Cannot open <nil> as a Writer". The CLI now passes the lang it resolved.
+  (let [dir (io/file (System/getProperty "java.io.tmpdir") (str "m1clj-e2e-ednlang-" (System/nanoTime)))
+        out-dir (str dir "-out")
+        edn (io/file dir "my.edn")]
+    (try
+      (.mkdirs dir)
+      (spit edn (pr-str {:extension [".foo" ".fooc"]
+                         :host-extensions {".fooc" ".cljc"}
+                         :to-clj 'm1clj-lang.api/to-clj}))
+      (spit (io/file dir "x.foo") "ns(foo.bar)\ndef(x 1)\n")
+      (spit (io/file dir "y.fooc") "ns(foo.baz)\ndef(y #?(:clj 1 :cljs 2))\n")
+      (let [{:keys [exit out err]} (bb-meme "transpile" (str (io/file dir "x.foo")) (str (io/file dir "y.fooc"))
+                                            "--lang" (str edn) "--out" out-dir)]
+        (is (zero? exit) (str out err))
+        (is (.exists (io/file out-dir "foo" "bar.clj")))
+        (is (.exists (io/file out-dir "foo" "baz.cljc")) "the lang's own table: .fooc → .cljc"))
+      (let [{:keys [exit out err]} (bb-meme "to-clj" (str (io/file dir "y.fooc")) "--lang" (str edn))]
+        (is (zero? exit) (str out err))
+        (is (.exists (io/file dir "y.cljc")))
+        (is (= "ns(foo.baz)\ndef(y #?(:clj 1 :cljs 2))\n" (slurp (io/file dir "y.fooc")))
+            "the source is not overwritten"))
+      (finally (delete-tree dir out-dir)))))
+
 (deftest build-compiles-a-cljc-guest-source
   (let [src-dir (io/file (System/getProperty "java.io.tmpdir") (str "m1clj-e2e-buildc-" (System/nanoTime)))
         aot-dir (str src-dir "-aot")]

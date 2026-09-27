@@ -143,9 +143,9 @@
   "Process the form inside `~`/`~@` (which lives in NORMAL evaluation
   context, not surrounded by ` `).  Calls back to the outer walker so any
   nested ``` ` ``` AST nodes inside it get their own expansion — without
-  this recursion, a nested syntax-quote stays as a record and later trips
-  `check-no-leftover-unquotes!`. An unquote inside it is kept, for an
-  enclosing backtick to consume: that is `~~v` inside a nested backtick."
+  this recursion, a nested syntax-quote would stay a record. An unquote
+  inside it is kept, for an enclosing backtick to consume: that is `~~v`
+  inside a nested backtick."
   [form opts]
   (expand form opts))
 
@@ -368,12 +368,11 @@
    CljSyntaxQuote into seq/concat/list, CljRaw to its plain value.
 
    An unquote is KEPT, its interior expanded. Whether it is legal is not a
-   local question: `~~v` inside a nested backtick is an item of the inner
-   level that the outer level consumes, and only the finished expansion
-   shows whether some unquote had no backtick left to consume it. The
-   public entry points answer that once, with `check-no-leftover-unquotes!`.
-   An `:inside-sq` flag used to answer it locally instead; the call sites
-   that forgot to pass it made macro-writing macros throw (C2)."
+   local question for this walker: `~~v` inside a nested backtick is an item
+   of the inner level that the outer level consumes. The public entry points
+   answer it once, from the source form, with `check-unquote-levels!`. An
+   `:inside-sq` flag used to answer it locally instead; the call sites that
+   forgot to pass it made macro-writing macros throw (C2)."
   ([form] (expand form nil))
   ([form opts]
    (cond
@@ -398,8 +397,8 @@
          (with-meta expanded user-meta)
          expanded))
 
-     ;; Kept, with source :line/:col so check-no-leftover-unquotes! can point
-     ;; at the offending ~ when this record escapes every syntax-quote level.
+     ;; Kept, with its source :line/:col, for an enclosing syntax-quote level
+     ;; to consume.
      (forms/unquote? form)
      (with-meta (forms/->CljUnquote (expand (:form form) opts))
                 (select-keys (meta form) [:line :col]))
@@ -439,52 +438,84 @@
      (with-meta (into #{} (map #(expand % opts)) form)
                 (meta form))
 
-     ;; Tagged literals — recurse into the interior so a bare ~/~@ there is
-     ;; kept for the leftover check to report. Portable :tag/:form access
-     ;; (no host .-tag/.-form interop, which crashes on bb).
+     ;; Tagged literals — recurse into the interior. Portable :tag/:form
+     ;; access (no host .-tag/.-form interop, which crashes on bb).
      (tagged-literal? form)
      (tagged-literal (:tag form) (expand (:form form) opts))
 
      :else form)))
 
-(defn- check-no-leftover-unquotes!
-  "Walk an expanded form and error if any CljUnquote or CljUnquoteSplicing
-   records survived expansion. They indicate `~`/`~@` with no matching
-   enclosing ``` ` ``` — e.g. bare `~~x` at top level. Runs after expansion so
-   the valid `` ``~~x `` → x case (unquotes balanced by nested syntax-quotes)
-   still works."
-  [form]
+(defn- check-unquote-levels!
+  "Reject a `~`/`~@` that no syntax-quote level consumes.
+
+   Answered from the SOURCE form, by counting, because that is the whole
+   rule: each backtick opens a level, each unquote consumes one, and an
+   unquote with no level left — `~x` at top level, the inner `~` of
+   `` `~~x `` — is the error. Clojure pairs them the same way.
+
+   It used to be answered from the finished expansion, by looking for
+   unquote records that survived it. That mistakes 'kept verbatim' for
+   'consumed by nothing': in tooling mode a reader conditional inside a
+   backtick is quoted whole, `(quote #?(:clj ~x))` as Clojure's `:preserve`
+   does, and its `~x` does have a backtick.
+
+   - A reader conditional's branches sit at its own level: the eval path
+     selects a branch before it expands, as Clojure's reader does.
+   - A tagged literal starts again at level 0. Neither syntax-quote looks
+     inside one — Clojure's quotes it whole and `expand-sq` passes it
+     through — so a `~` in it is consumed by nothing.
+   - Metadata is not walked (C3).
+
+   `level` > 0 lets the list spelling `(clojure.core/unquote x)` consume a
+   level too, as `expand-sq` does; at level 0 it is an ordinary call."
+  [form level]
   (cond
+    (forms/syntax-quote? form)
+    (recur (:form form) (inc level))
+
+    (and (pos? level) (or (forms/sq-unquote? form) (forms/sq-unquote-splicing? form)))
+    (recur (forms/sq-unquote-target form) (dec level))
+
     (forms/unquote? form)
     (errors/meme-error
       "Unquote (~) has no matching enclosing syntax-quote"
       (select-keys (meta form) [:line :col]))
+
     (forms/unquote-splicing? form)
     (errors/meme-error
       "Unquote-splicing (~@) has no matching enclosing syntax-quote"
       (select-keys (meta form) [:line :col]))
+
     ;; Before map?: the ClojureScript polyfill is a defrecord. The JVM's
-    ;; native ReaderConditional is neither a map nor a seq, so without this
-    ;; branch an unquote inside one would pass unreported.
-    (forms/clj-reader-conditional? form) (check-no-leftover-unquotes! (forms/rc-form form))
-    (seq? form)    (run! check-no-leftover-unquotes! form)
-    (vector? form) (run! check-no-leftover-unquotes! form)
-    (map? form)    (run! (fn [[k v]]
-                           (check-no-leftover-unquotes! k)
-                           (check-no-leftover-unquotes! v))
-                         form)
-    (set? form)    (run! check-no-leftover-unquotes! form)
-    (tagged-literal? form) (check-no-leftover-unquotes! (:form form))
+    ;; native ReaderConditional is neither a map nor a seq.
+    (forms/clj-reader-conditional? form)
+    (run! #(check-unquote-levels! % level) (forms/rc-form form))
+
+    (tagged-literal? form)
+    (recur (:form form) 0)
+
+    (or (seq? form) (vector? form) (set? form))
+    (run! #(check-unquote-levels! % level) form)
+
+    (map? form)
+    (run! (fn [[k v]]
+            (check-unquote-levels! k level)
+            (check-unquote-levels! v level))
+          form)
+
     :else nil))
 
 (defn expand-syntax-quotes
   "Expand every syntax-quote in one form into plain Clojure forms, unwrap
    CljRaw values, and reject any unquote that no enclosing backtick
-   consumed. Called by runtime paths (run, repl) before eval."
+   consumes. Called by runtime paths (run, repl) before eval.
+
+   The unquote check reads the source form, after the expansion so that an
+   expansion error still reports first."
   ([form] (expand-syntax-quotes form nil))
   ([form opts]
    (let [expanded (expand form opts)]
-     (check-no-leftover-unquotes! expanded)
+     (check-unquote-levels! form 0)
      expanded)))
 
 (defn expand-forms

@@ -480,7 +480,7 @@ require('[my-lib.core :as lib])   ; finds my_lib/core.m1clj on classpath (JVM on
 load-file("examples/demo.m1clj")   ; loads by filesystem path (JVM + Babashka)
 ```
 
-Files with registered lang extensions take precedence over `.clj` when both exist. The loader does not reserve any namespace prefix — keeping your lang files under your own namespace is your responsibility.
+The search follows Clojure's own order of host extensions, `.clj` then `.cljc`, and within one host extension a guest file comes before a native one: `my_lib/core.m1clj` beats `my_lib/core.clj`, but a native `core.clj` beats `core.m1cljc`, and a `.m1cljs` is never loaded on the JVM. The loader does not reserve any namespace prefix — keeping your lang files under your own namespace is your responsibility.
 
 **Babashka limitation:** `require` of `.m1clj` namespaces is JVM-only (Babashka's SCI bypasses `clojure.core/load`). `load-file` works on both platforms.
 

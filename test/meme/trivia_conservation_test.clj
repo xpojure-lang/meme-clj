@@ -207,28 +207,88 @@
 
 (def ^:private insertions [";; zz\n" "#_zz " "#_#_ y1 y2 "])
 
+(defn- comment? [ins] (str/starts-with? ins ";"))
+(defn- discard? [ins] (str/starts-with? ins "#_"))
+
+(defn- anon-fn-span
+  "[open close]: the offsets of the first `#(` in `s` and of its closing `)`."
+  [^String s]
+  (when-let [open (str/index-of s "#(")]
+    (loop [i (+ open 2) depth 1]
+      (case (.charAt s i)
+        \( (recur (inc i) (inc depth))
+        \) (if (= 1 depth) [open i] (recur (inc i) (dec depth)))
+        (recur (inc i) depth)))))
+
+(defn- before-quote-operand?
+  "Is `at` inside a `(quote X)` list, ahead of X?"
+  [^String s at]
+  (when-let [q (str/index-of s "(quote")]
+    (let [operand (loop [i (+ q 6)]
+                    (if (Character/isWhitespace (.charAt s i)) (recur (inc i)) i))]
+      (< q at (inc operand)))))
+
 (def ^:private mutation-known-bad
-  "seed → {finding #{writer}}. Every seed absent here conserves under every
-   writer and every insertion."
-  {;; A comment between the stacked markers (`#_` ;; zz `#_ a b`).
-     "[#_ #_ a b c]"          {:H4 #{:clj-fmt :to-m1clj :to-m2clj}}
-     ;; `(#_zz)` has no m1clj spelling while `#_` is a parsed node: m1clj's
-     ;; `()` admits a comment but not a discard, so the writer drops it.
-     "()"                     {:G1-2 #{:to-m1clj :to-m2clj}}
-     ;; m2clj collapses `(quote x)` to sugar and drops the comment inside.
-     "(quote (x y))"          {:C5 #{:to-m2clj}}
-     "(f (quote x) y)"        {:C5 #{:to-m2clj}}
-     ;; m2clj writes `quote(#_zz)` back as `'#_zz`, which quotes the NEXT form.
-     "[(quote) x]"            {:C4 #{:m2-fmt}}
-     ;; clj `#(`: a comment attached to two nodes is written twice (M6); a
-     ;; discard inside a guest `#()` is dropped (the D4 residual); the close
-     ;; trivia of a guest `#()` body is dropped on the way to Clojure (G1-1).
-     "#(inc %)"               {:M6 #{:to-m1clj :to-m2clj}
-                               :D4 #{:m1-fmt :m2-fmt :m1-to-clj :m2-to-clj}
-                               :G1-1 #{:m1-to-clj :m2-to-clj}}
-     "(map #(f % 1) xs)"      {:M6 #{:to-m1clj :to-m2clj}
-                               :D4 #{:m1-fmt :m2-fmt :m1-to-clj :m2-to-clj}
-                               :G1-1 #{:m1-to-clj :m2-to-clj}}})
+  "finding → [writers claims?]. `claims?` takes a problem — `:base`, the seed
+   in the writer's source guest; `:ins`, the insertion; `:at`, its offset —
+   and says whether the loss is this finding's.
+
+   A predicate per finding rather than a list of [seed writer] pairs: a pair
+   that already fails for one reason would hide a second loss under it (the
+   Phase 0 review stripped every comment from `#(` sources under `:m1-fmt`
+   and this tier still passed). A problem no finding claims fails the test,
+   and so does a [finding writer] that claims nothing — the phase that fixes
+   a finding deletes its row, one writer at a time if need be."
+  {;; A comment between stacked markers: `#_` ;; zz `#_ a b`.
+   :H4   [#{:clj-fmt :to-m1clj :to-m2clj}
+          (fn [{:keys [ins ^String base at]}]
+            (and (comment? ins)
+                 (re-find #"#_\s*$" (subs base 0 at))
+                 (re-find #"^\s*#_" (subs base at))))]
+   ;; `(#_zz)` has no m1clj spelling while `#_` is a parsed node: m1clj's
+   ;; `()` admits a comment but not a discard, so the writer drops it.
+   :G1-2 [#{:to-m1clj :to-m2clj}
+          (fn [{:keys [ins ^String base at]}]
+            (and (discard? ins) (= "()" (subs base (dec at) (min (count base) (inc at))))))]
+   ;; m2clj collapses `(quote x)` to sugar and drops a comment ahead of x.
+   :C5   [#{:to-m2clj}
+          (fn [{:keys [ins base at]}]
+            (and (comment? ins) (before-quote-operand? base at)))]
+   ;; m2clj writes `quote(#_zz)` back as `'#_zz`, which quotes the NEXT form.
+   :C4   [#{:m2-fmt}
+          (fn [{:keys [ins ^String base at]}]
+            (and (discard? ins)
+                 (str/ends-with? (subs base 0 at) "quote(")
+                 (str/starts-with? (subs base at) ")")))]
+   ;; clj `#(`: its leading and close trivia attach to two nodes, so the
+   ;; comment is written twice.
+   :M6   [#{:to-m1clj :to-m2clj}
+          (fn [{:keys [ins ^String base at]}]
+            (and (comment? ins)
+                 (let [[_ close] (anon-fn-span base)]
+                   (or (str/starts-with? (str/triml (subs base at)) "#(")
+                       (= at close)))))]
+   ;; A discard directly inside a guest `#()` body is dropped (the D4
+   ;; residual).
+   :D4   [#{:m1-fmt :m2-fmt :m1-to-clj :m2-to-clj}
+          (fn [{:keys [ins base at]}]
+            (and (discard? ins)
+                 (let [[open close] (anon-fn-span base)]
+                   (#{(+ open 2) close} at))))]
+   ;; The close trivia of a guest `#()` body call is dropped on the way to
+   ;; Clojure.
+   :G1-1 [#{:m1-to-clj :m2-to-clj}
+          (fn [{:keys [ins base at]}]
+            (and (comment? ins)
+                 (let [[_ close] (anon-fn-span base)]
+                   (= at (dec close)))))]})
+
+(defn- claimed-by
+  "The finding that claims problem `p`, or nil."
+  [p]
+  (some (fn [[id [writers claims?]]]
+          (when (and (writers (:writer p)) (claims? p)) id))
+        mutation-known-bad))
 
 (defn- insertion-points
   "Offsets where text can go without landing inside a string, a comment or a
@@ -264,13 +324,11 @@
     :m2clj (m2/clj->m2clj seed)))
 
 (defn- mutation-problems
-  "{[seed writer] first-problem} over every insertion that leaves the forms
-   unchanged. An insertion that changes the program (`#_` in front of the
-   only form, say) says nothing about the writer."
+  "Every problem, over every insertion that leaves the forms unchanged. An
+   insertion that changes the program (`#_` in front of the only form, say)
+   says nothing about the writer."
   []
-  (reduce
-    (fn [acc [k p]] (if (contains? acc k) acc (assoc acc k p)))
-    {}
+  (vec
     (for [seed seeds
           [id from to widths write] writers
           :let [base (in-guest seed from)
@@ -282,18 +340,17 @@
           w (or widths [nil])
           :let [p (problem src from to #(write % w) (some? widths))]
           :when p]
-      [[seed id] (assoc p :src src :width w)])))
+      (assoc p :seed seed :writer id :base base :at at :ins ins :src src :width w))))
 
 (deftest inserted-trivia-survives-every-writer
-  (let [actual     (mutation-problems)
-        expected   (set (for [[seed by-finding] mutation-known-bad
-                              [_ ids] by-finding
-                              id ids]
-                          [seed id]))
-        unexpected (apply dissoc actual expected)
-        fixed      (set/difference expected (set (keys actual)))]
+  (let [problems   (mutation-problems)
+        unexpected (remove claimed-by problems)
+        claimed    (set (keep #(when-let [id (claimed-by %)] [id (:writer %)]) problems))
+        expected   (set (for [[id [writers _]] mutation-known-bad, w writers] [id w]))
+        fixed      (set/difference expected claimed)]
     (testing "no writer loses inserted trivia outside the known-bad rows"
-      (doseq [[[seed id] p] (sort-by (comp str key) unexpected)]
-        (is (nil? p) (str id " on seed " (pr-str seed) " — " (pr-str p)))))
+      (doseq [p (take 25 (sort-by (juxt :seed (comp str :writer) :at) unexpected))]
+        (is (nil? p) (str (:writer p) " on seed " (pr-str (:seed p)) " — " (pr-str (dissoc p :out)))))
+      (is (empty? unexpected) (str (count unexpected) " unclaimed problem(s)")))
     (testing "every known-bad row still fails — delete the rows a fix closes"
       (is (empty? fixed) (str "no longer failing: " (pr-str (sort-by str fixed)))))))

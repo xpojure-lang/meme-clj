@@ -272,13 +272,16 @@
        first))
 
 (defn host-path
-  "`path` with its guest extension replaced by the host extension it compiles
-   to — `app/port.m1cljc` → `app/port.cljc`. nil when no registered lang
-   claims the extension."
-  [path]
-  (when-let [[_ l] (resolve-by-extension path)]
-    (let [ext (claimed-extension l path)]
-      (str (subs path 0 (- (count path) (count ext))) (host-extension l ext)))))
+  "`path` with `lang-map`'s guest extension replaced by the host extension it
+   compiles to — `app/port.m1cljc` → `app/port.cljc`. nil when `lang-map`
+   claims no extension of `path`.
+
+   Takes the lang, like `guest-path`, rather than looking the extension up in
+   the registry: the lang is whichever one the caller resolved, and a
+   `--lang path.edn` lang is resolved without ever being registered."
+  [lang-map path]
+  (when-let [ext (claimed-extension lang-map path)]
+    (str (subs path 0 (- (count path) (count ext))) (host-extension lang-map ext))))
 
 (defn guest-path
   "`path` with its host extension replaced by `lang-map`'s first extension

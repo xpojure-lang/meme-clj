@@ -152,9 +152,12 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   whether an unquote was legal, from an `:inside-sq` flag that one call site
   set and the item-position call sites did not. The flag is gone: the walker
   keeps every unquote for the enclosing level to consume, and
-  `expand-syntax-quotes` checks the finished expansion once for an unquote
-  that nothing consumed. A top-level `~x` is still an error; its message is
-  now "Unquote (~) has no matching enclosing syntax-quote".
+  `expand-syntax-quotes` checks once, by counting backtick levels on the
+  source form, for an unquote that no level consumes. A top-level `~x` is
+  still an error; its message is now "Unquote (~) has no matching enclosing
+  syntax-quote". Counting on the source rather than looking for survivors in
+  the expansion is what keeps `` `(foo #?(:clj ~x)) `` converting: tooling
+  mode quotes the conditional whole, and its `~x` does have a backtick.
 
 - **`.m1cljc` transpiles to `.cljc` and `.m1cljs` to `.cljs`** (H8). Every
   guest extension became `.clj`, so a `.m1cljc` holding `#?(…)` turned into a
@@ -164,7 +167,13 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   `.clj`); `transpile`, `to-clj`, `to-m1clj` and `to-m2clj` derive their
   output paths from it, so `to-m1clj` of a `.cljc` now writes a `.m1cljc`.
   `build` AOT-compiles `.clj` and `.cljc` outputs and leaves `.cljs` alone,
-  and reads a `.cljc` `ns` form with reader conditionals allowed.
+  and reads a `.cljc` `ns` form with reader conditionals allowed. The table is
+  read through `meme.registry/host-extension`, `host-path` and `guest-path`,
+  each taking the lang map, so a `--lang path.edn` lang's own table is used.
+  One consequence for native Clojure: clj-lang's table maps `.cljc` to
+  `.cljc`, so `to-clj` of a `.cljc` under clj-lang rewrites that file in
+  place, reformatted, as `to-clj` of a `.clj` always has. It used to write a
+  `.clj` beside it, which then shadowed the `.cljc` on the classpath.
 
 - **A single file passed to `transpile` or `build` lands on its namespace's
   path** (M20). `transpile src/app/core.m1clj --out out` wrote

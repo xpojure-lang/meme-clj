@@ -1266,8 +1266,8 @@
 ;; Fix: error at expand-sq time when the argument of `~` is itself `~` or
 ;; `~@` — matches Clojure's reader, which rejects bare `~~x`.
 ;; Since C2 (2026-09-26 review) the `:inside-sq` flag is gone: the walker
-;; keeps every unquote and `check-no-leftover-unquotes!` is the one error
-;; site, which is what rejects `~~x` here.
+;; keeps every unquote, and the one error site — now `check-unquote-levels!`,
+;; which counts backtick levels on the source form — rejects `~~x` here.
 ;; ---------------------------------------------------------------------------
 
 (deftest double-unquote-inside-syntax-quote-rejected
@@ -1297,7 +1297,7 @@
              (lang/m1clj->forms "`~42") nil)))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue: when `~~x / `~~@x errors via check-no-leftover-unquotes!, the
+;; Scar tissue: when `~~x / `~~@x errors as an unmatched unquote, the
 ;; thrown ex-data must carry :line and :col from the source. Previously the
 ;; wrapper constructed a new CljUnquote record with no metadata, so the error
 ;; was reported as coming from line 0 / nowhere.

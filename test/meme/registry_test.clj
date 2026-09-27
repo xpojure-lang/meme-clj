@@ -377,8 +377,9 @@
     (testing "an extension not listed compiles to .clj"
       (is (= ".clj" (registry/host-extension l ".hx"))))
     (testing "both directions"
-      (is (= "a/b.cljc" (registry/host-path "a/b.hxc")))
-      (is (= "a/b.clj"  (registry/host-path "a/b.hx")))
+      (is (= "a/b.cljc" (registry/host-path l "a/b.hxc")))
+      (is (= "a/b.clj"  (registry/host-path l "a/b.hx")))
+      (is (nil? (registry/host-path l "a/b.m1clj")) "not this lang's extension")
       (is (= "a/b.hxs"  (registry/guest-path l "a/b.cljs"))))
     (testing "it is metadata, not a command"
       (is (not (some #{:host-extensions} (registry/command-keys l)))))))

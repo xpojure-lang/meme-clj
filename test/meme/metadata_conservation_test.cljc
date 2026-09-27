@@ -22,7 +22,9 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [m1clj-lang.api :as m1]
+            [m1clj-lang.form-shape :as m1-shape]
             [m2clj-lang.api :as m2]
+            [m2clj-lang.form-shape :as m2-shape]
             [meme.tools.clj.forms :as forms]
             #?@(:clj [[m1clj-lang.run :as run]])))
 
@@ -83,9 +85,25 @@
             m (gen/frequency [[2 (gen/return nil)] [1 gen-meta-map]])]
     (if (and m (iobj? x)) (with-meta x m) x)))
 
+(defn- bindings-slot
+  "The value of the `:bindings` slot `registry` decomposes `form` into, if any."
+  [registry form]
+  (when (seq? form)
+    (some (fn [[slot v]] (when (= :bindings slot) v))
+          (m1-shape/decompose registry (first form) (rest form)))))
+
+(def ^:private binding-heads
+  "Every head a guest's form-shape registry gives a `:bindings` slot — `let`,
+   `loop`, `for`, `binding`, `if-let`, … — read off the registries rather than
+   listed, so a form added there is generated here."
+  (vec (sort-by str (for [reg [m1-shape/registry m2-shape/registry]
+                          head (keys reg)
+                          :when (bindings-slot reg (list head '[a 1] 'a))]
+                      head))))
+
 (def ^:private gen-form
   "Any node may carry metadata, including the slots a form-shape decomposer
-   names: a `let` bindings vector, a `defn` name and params, a quoted form."
+   names: a bindings vector, a `defn` name and params, a quoted form."
   (gen/recursive-gen
     (fn [inner]
       (maybe-meta
@@ -94,7 +112,10 @@
            (gen/fmap #(into {} %) (gen/vector (gen/tuple gen-kw inner) 0 2))
            (gen/fmap set (gen/vector gen-kw 0 3))
            (gen/let [h gen-head as (gen/vector inner 0 3)] (apply list h as))
-           (gen/let [bv (maybe-meta (gen/fmap (fn [v] ['a v]) inner)) b inner] (list 'let bv b))
+           (gen/let [h (gen/elements (distinct binding-heads))
+                     bv (maybe-meta (gen/fmap (fn [v] ['a v]) inner))
+                     b inner]
+             (list h bv b))
            (gen/let [nm (maybe-meta gen-sym) pv (maybe-meta (gen/return '[x])) b inner] (list 'defn nm pv b))
            (gen/let [pv (maybe-meta (gen/return '[x])) b inner] (list 'fn pv b))
            (gen/let [a inner b inner c inner] (list 'if a b c))
@@ -119,10 +140,16 @@
   "m2clj writing m2clj — not its `:clj` output mode."
   #{:m2-flat :m2-canon})
 
+(defn- shape-registry
+  "The form-shape registry `writer`'s printer lays forms out with."
+  [writer]
+  (if (#{:m1-flat :m1-canon :m1-clj} writer) m1-shape/registry m2-shape/registry))
+
 (def ^:private known-bad
   "finding → (fn [writer form] → truthy when `form` hits it under `writer`)."
-  {;; A `let` bindings vector's metadata is dropped by every form printer.
-   :M12 (fn [_ f] (some #(and (seq? %) (= 'let (first %)) (user-meta (second %))) (subforms f)))
+  {;; The metadata of a `:bindings` slot is dropped by every form printer —
+   ;; every form the writer's registry gives one, not just `let`.
+   :M12 (fn [w f] (some #(user-meta (bindings-slot (shape-registry w) %)) (subforms f)))
    ;; m2clj writes a quoted list as a bare paren and drops its metadata.
    :M11 (fn [w f] (and (m2-notation-writers w)
                        (some #(and (seq? %) (= 'quote (first %)) (seq? (second %)) (user-meta (second %)))
@@ -140,11 +167,13 @@
     (every? #(or (known-bad? % f) (conserved? % f)) (keys writers))))
 
 (deftest known-bad-metadata-losses-still-fail
-  (testing "M12: the bindings vector of a let"
-    (let [f (list 'let (with-meta '[a 1] {:tag 'long}) 'a)]
-      (doseq [w (keys writers)]
-        (is (known-bad? w f))
-        (is (not (conserved? w f)) (str w " — fixed? delete the :M12 row and its predicate")))))
+  (testing "M12: the bindings vector of every binding form"
+    (is (<= 12 (count (distinct binding-heads))) (pr-str binding-heads))
+    (doseq [head (distinct binding-heads)
+            :let [f (list head (with-meta '[a 1] {:tag 'long}) 'a)]
+            w (keys writers)]
+      (is (known-bad? w f) (str head " " w))
+      (is (not (conserved? w f)) (str head " " w " — fixed? delete the :M12 row and its predicate"))))
   (testing "M11: a quoted list in m2clj"
     (let [f (list 'quote (with-meta '(a b) {:tag 'String}))]
       (doseq [w m2-notation-writers]

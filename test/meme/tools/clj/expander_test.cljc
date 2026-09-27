@@ -4,8 +4,10 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [m1clj-lang.api :as lang]
+            [m2clj-lang.api :as m2]
             [meme.tools.clj.forms :as forms]
-            [meme.tools.clj.expander :as expander]))
+            [meme.tools.clj.expander :as expander]
+            [meme.tools.clj.parser.api :as clj]))
 
 ;; ---------------------------------------------------------------------------
 ;; expand-forms — no-op path (no AST nodes)
@@ -380,6 +382,43 @@
           rc  (forms/make-reader-conditional (list :clj unq) false)]
       (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Unquote-splicing .~@."
             (expander/expand-forms [rc]))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (2026-09-26 Phase 0 review, finding 1): a `~` inside a reader
+;; conditional that sits inside a backtick has a backtick. C2 moved the
+;; unquote check onto the finished expansion, where tooling mode's quoted
+;; `(quote #?(:clj ~x))` — what Clojure's `:preserve` makes of it too — looked
+;; like an unconsumed `~x`, so `forms->clj` threw on a common cljc-macro
+;; pattern that had converted before C2. The check now counts backtick levels
+;; on the source form.
+;; ---------------------------------------------------------------------------
+
+(deftest unquote-in-a-reader-conditional-inside-a-backtick-has-a-backtick
+  (testing "tooling mode quotes the conditional whole"
+    (doseq [src ["`foo(#?(:clj ~x))" "`foo(#?@(:clj [~@xs]))"]]
+      (is (string? (lang/forms->clj (lang/m1clj->forms src))) src))
+    #?(:clj
+       (is (= (str "(clojure.core/seq (clojure.core/concat (clojure.core/list (quote foo))"
+                   " (clojure.core/list (quote #?(:clj ~x)))))")
+              (lang/forms->clj (lang/m1clj->forms "`foo(#?(:clj ~x))")))))
+    (is (string? (m2/forms->clj (m2/m2clj->forms "`foo(#?(:clj ~x :cljs ~y))"))))
+    (is (= 1 (count (expander/expand-forms
+                      (clj/clj->forms "`(let [a# #?(:clj ~jvm :cljs ~js)] a#)"))))))
+  (testing "every unquote with no backtick level left is still rejected"
+    (doseq [src ["~x" "#?(:clj ~x)" "'#?(:clj ~x)" "`~~x" "`~~@xs"
+                 ;; No syntax-quote looks inside a tagged literal.
+                 "`[#foo ~x]"]]
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
+                            #"no matching enclosing syntax-quote"
+                            (expander/expand-forms (lang/m1clj->forms src)))
+          src)))
+  (testing "and every one a level consumes is accepted"
+    (is (= ['x] (expander/expand-forms (lang/m1clj->forms "``~~x"))))
+    (is (= 1 (count (expander/expand-forms (lang/m1clj->forms "``[~~@xs]"))))))
+  (testing "an expansion error still reports ahead of the unquote check"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
+                          #"must be inside a collection"
+                          (expander/expand-forms (lang/m1clj->forms "`~@[~x]"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: syntax-quote preserves metadata on collections (RT3-F3)

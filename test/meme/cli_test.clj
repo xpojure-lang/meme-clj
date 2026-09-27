@@ -61,7 +61,7 @@
                       ["foo.meme" "foo.clj"]    ["foo.memec" "foo.cljc"]
                       ["foo.memej" "foo.clj"]   ["foo.memejs" "foo.cljs"]
                       ["foo.m2clj" "foo.clj"]   ["foo.m2cljc" "foo.cljc"] ["foo.m2cljs" "foo.cljs"]]]
-      (is (= out (registry/host-path in)) in)))
+      (is (= out (registry/host-path (second (registry/resolve-by-extension in)) in)) in)))
   (testing "host → guest"
     (let [m1 (registry/resolve-lang :m1clj)
           m2 (registry/resolve-lang :m2clj)]

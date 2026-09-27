@@ -109,13 +109,6 @@
   (let [exts (filter some? (cons (:extension lang-map) (:extensions lang-map)))]
     (fn [path] (boolean (some #(str/ends-with? path %) exts)))))
 
-(defn- guest-path-for
-  "Output path of a clj→guest conversion: the lang's extension for the
-   input's host extension (`a.cljc` → `a.m1cljc`), from the lang map's
-   extension table."
-  [lang-name]
-  (fn [path] (registry/guest-path (registry/resolve-lang lang-name) path)))
-
 ;; ---------------------------------------------------------------------------
 ;; Generic file processor
 ;; ---------------------------------------------------------------------------
@@ -328,6 +321,11 @@
    after resolution and before any file is touched. It is the hook for
    opts whose legality depends on which lang the inputs resolved to.
 
+   `:output-fn` (optional) is `(fn [lang path] → out-path)`, called with the
+   resolved lang: a converter's output extension comes from that lang's
+   extension table, and a `--lang path.edn` lang is in no registry to look
+   it up in. Omitted, output goes back to the input path.
+
    `:warn-skipped?` true names the sibling-guest files a directory walk
    dropped. Only identity-preserving commands (`format`) set it: a
    converter's target lang is a different lang by construction, so the
@@ -348,7 +346,7 @@
         {:inputs    inputs
          :pred      actual-pred
          :transform (fn [src] ((cmd l) src lopts))
-         :output-fn output-fn
+         :output-fn (when output-fn (partial output-fn l))
          :stdout    stdout
          :check     check
          :verb      verb
@@ -403,7 +401,7 @@
   "Convert Clojure files to m1clj and print to stdout or write to .m1clj files."
   [opts]
   (file-command opts
-    {:cmd :to-m1clj, :pred clj-file?, :output-fn (guest-path-for :m1clj)
+    {:cmd :to-m1clj, :pred clj-file?, :output-fn registry/guest-path
      :lang-override :m1clj
      :verb "converted", :usage "Usage: meme to-m1clj <file|dir> [--stdout]"}))
 
@@ -411,7 +409,7 @@
   "Convert Clojure files to m2clj and print to stdout or write to .m2clj files."
   [opts]
   (file-command opts
-    {:cmd :to-m2clj, :pred clj-file?, :output-fn (guest-path-for :m2clj)
+    {:cmd :to-m2clj, :pred clj-file?, :output-fn registry/guest-path
      :lang-override :m2clj
      :verb "converted", :usage "Usage: meme to-m2clj <file|dir> [--stdout]"}))
 
@@ -531,7 +529,7 @@
             out-path-for
             (fn [path]
               (let [abs (canonical path)
-                    host (registry/host-path (.getName (io/file path)))
+                    host (registry/host-path l (.getName (io/file path)))
                     host-ext (subs host (str/last-index-of host "."))
                     ns-sym (when (contains? file-inputs abs)
                              (ns-declared-by (:text (rendered path))))
@@ -546,7 +544,7 @@
                           ;; classpath path of its namespace, not on its
                           ;; basename (M20).
                           ns-sym (str (ns->path ns-sym sep) host-ext)
-                          root   (registry/host-path (subs abs (inc (count root))))
+                          root   (registry/host-path l (subs abs (inc (count root))))
                           :else  host)]
                 (str out-dir sep rel)))
             _ (check-output-collisions! expanded out-path-for)
