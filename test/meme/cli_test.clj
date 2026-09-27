@@ -719,3 +719,12 @@
         (binding [*out* (java.io.StringWriter.)]
           (cli/format-files {:file (.getAbsolutePath f) :style "clj"})))
       (is (= "(defn foo [x] (+ x 1))\n" (slurp f))))))
+
+;; R4 (Phase 2's review). The top-level writer gave a form-less file's BOM a
+;; line of its own, so the converter's output began "﻿\n#!…" and dropping
+;; a leading BOM and shebang found no shebang to drop.
+(deftest a-converter-drops-a-bom-and-shebang-with-nothing-after-them
+  (let [render #'cli/render-output
+        to-clj (fn [s] ((requiring-resolve 'm1clj-lang.api/m1clj->clj) s))]
+    (is (= "" (render to-clj "﻿#!/usr/bin/env bb\n" "a.m1clj" "a.clj")))
+    (is (= ";; c\n" (render to-clj "﻿;; c\n" "a.m1clj" "a.clj")))))

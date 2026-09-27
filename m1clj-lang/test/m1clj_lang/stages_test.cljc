@@ -295,11 +295,11 @@
       (is (forms/clj-reader-conditional? (first forms))))))
 
 ;; ---------------------------------------------------------------------------
-;; Shebang stripping
+;; A shebang is trivia
 ;; ---------------------------------------------------------------------------
 
-(deftest shebang-stripping
-  (testing "shebang line is stripped"
+(deftest shebang-is-trivia
+  (testing "a shebang line reads to no form"
     (let [ctx (run-stages "#!/usr/bin/env bb\n+(1 2)")]
       (is (= '[(+ 1 2)] (:forms ctx)))))
   (testing "shebang with \\r\\n line ending"

@@ -111,7 +111,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest run-string-shebang
-  (testing "shebang line is stripped before parsing"
+  (testing "a shebang line is trivia"
     (is (= 3 (run/run-string "#!/usr/bin/env bb meme-run\n+(1 2)"))))
   (testing "shebang-only file returns nil"
     (is (nil? (run/run-string "#!/usr/bin/env bb meme-run"))))

@@ -276,17 +276,24 @@
        :else node))
    body))
 
-(defn- lower-anon-fn [n opts]
-  ;; The `#()`'s scope is its body and the discards written before its `)`.
+(defn anon-fn-signature
+  "{:params [...] :body <AST>} of a `CljAnonFn`: the parameter vector, and the
+   body with a bare `%` renamed `%1`. The `#()`'s scope is its body and the
+   discards written before its `)`; Clojure reads a discarded form in full,
+   so a `%` in one is a parameter. Public so a printer that writes a `#()` as
+   `(fn …)` builds the same function the reader does."
+  [n]
   (let [close-discards (nodes/discards (:close-trivia n))
         _ (when-let [bad (some find-invalid-ast-percent (cons (:body n) close-discards))]
             (errors/meme-error (str "Invalid % parameter: " bad) (:pos n)))
         normalized-body (normalize-bare-percent-ast (:body n))
         params (reduce into (collect-ast-percent-params normalized-body)
-                       (map collect-ast-percent-params close-discards))
-        fn-params (forms/build-anon-fn-params params)
-        body-form (ast->form normalized-body opts)]
-    (list 'fn fn-params body-form)))
+                       (map collect-ast-percent-params close-discards))]
+    {:params (forms/build-anon-fn-params params) :body normalized-body}))
+
+(defn- lower-anon-fn [n opts]
+  (let [{:keys [params body]} (anon-fn-signature n)]
+    (list 'fn params (ast->form body opts))))
 
 (defn- lower-tagged [n opts]
   (let [tag (symbol (:tag n))

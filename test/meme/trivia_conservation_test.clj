@@ -226,6 +226,9 @@
    "[1 #?(:clj 2 :cljs 3)]" "[1 #?@(:clj [2 3])]" "(f #?(:clj 1) 2)" "{:a #?(:clj 1)}"
    "#?(:clj 1)" "[1 #:user{:a 1}]" "[1 #::{:a 1}]" "#:user{:a 1 :b 2}"
    "(f #_x y)" "[#_#_ a b c]" "[#_ #_ a b c]" "{:a 1 #_#_ :b 2 :c 3}"
+   ;; A quoted list of one element: m2clj writes it as a bare paren, whose
+   ;; head is inside it (the Phase 2 review's R2).
+   "'(a)" "(f '(a))" "(quote (a))"
    "(defn f [x] (+ x 1))" "(defn f \"doc\" [x] x)" "(let [a 1 b 2] (+ a b))"
    "(cond a b :else c)" "(case x 1 :a 2 :b :c)" "(ns foo (:require [a.b :as c]))"
    "(try (f) (catch Exception e (g e)) (finally (h)))" "(-> x (f 1) (g 2))"
@@ -260,7 +263,8 @@
 (defn- insertion-points
   "Offsets where text can go without landing inside a string, a comment or a
    char literal: both sides of whitespace, after an opener, before a closer,
-   and the two ends."
+   after a prefix operator (between `'` and its operand — the Phase 2 review
+   found a loss there that no other point reached), and the two ends."
   [^String s]
   (let [n (count s)]
     (loop [i 0 state :code acc #{0 n}]
@@ -282,6 +286,7 @@
               (Character/isWhitespace c) (recur (inc i) :code (conj acc i (inc i)))
               (#{\( \[ \{} c)            (recur (inc i) :code (conj acc (inc i)))
               (#{\) \] \}} c)            (recur (inc i) :code (conj acc i))
+              (#{\' \@ \` \^} c)         (recur (inc i) :code (conj acc (inc i)))
               :else                      (recur (inc i) :code acc))))))))
 
 (defn- in-guest [seed guest]

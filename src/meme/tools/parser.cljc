@@ -97,12 +97,16 @@
           (recur lo (dec mid)))))))
 
 (defn pos-at
-  "Compute {:line :col} for a character offset. Line/col are 1-indexed."
+  "Compute {:line :col} for a character offset. Line/col are 1-indexed. A
+   BOM at the start of the source is trivia but takes no column, as in every
+   editor: line 1 counts from after it."
   [engine offset]
   (let [line-starts (:line-starts engine)
-        line-idx (binary-search-line line-starts offset)]
+        line-idx (binary-search-line line-starts offset)
+        start (cond-> (nth line-starts line-idx)
+                (and (zero? line-idx) (:bom? engine) (pos? offset)) inc)]
     {:line (inc line-idx)
-     :col (inc (- offset (nth line-starts line-idx)))}))
+     :col (inc (- offset start))}))
 
 ;; ---------------------------------------------------------------------------
 ;; Engine state
@@ -117,6 +121,7 @@
    :pos         (volatile! 0)
    :depth       (volatile! 0)
    :line-starts (build-line-starts source)
+   :bom?        (and (pos? (count source)) (= \uFEFF (nth source 0)))
    :trivia-acc  (volatile! [])
    :spec        spec})
 

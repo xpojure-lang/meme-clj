@@ -419,7 +419,7 @@ Run `.m1clj` files or m1clj source strings.
 (m1clj-lang.run/run-string s opts)
 ```
 
-Read m1clj source string, eval each form, return the last result. Strips leading `#!` shebang lines before parsing. The second argument can be an eval function (backward compatible) or an opts map.
+Read m1clj source string, eval each form, return the last result. A leading `#!` shebang line is trivia, so line numbers count it. The second argument can be an eval function (backward compatible) or an opts map.
 
 Options (when passing a map):
 - `:eval` — eval function (default: `eval`; required on CLJS)

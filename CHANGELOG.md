@@ -214,7 +214,9 @@ child.*
   never lowered.
 - **`#()` arity counts a `%` in a discard written directly in the body**
   (H1, D4): `#(#_%2 vector(%1))` takes two arguments, and so does a discard
-  before the `#()`'s `)`.
+  before the `#()`'s `)`. `m1clj->clj` of a `#()` whose body is not a call
+  writes `(fn …)` from the same signature the reader builds, with its
+  discards and comments: `#(% #_%2)` is `(fn [%1 %2] %1 #_%2)`.
 - **A comment between stacked `#_` markers is kept** (H4) by every writer:
   `[#_ ;; keep` + newline + `#_ 1 2 3]` lost the comment.
 - **A discard no longer shifts a pairing** (M4): `{:aa 1 #_#_ :k v :b 2}`
@@ -236,10 +238,10 @@ child.*
 - **A `#()` inside a discard inside a `#()` is refused as nested**, as in
   Clojure.
 - **Line numbers after a shebang are right** (M13): the reader stripped the
-  `#!` line, newline included, before parsing, so every error, var `:line`
-  and caret after it was one line early, in `run`, `format` and `to-clj`
-  alike. A BOM and a shebang are trivia now; nothing is edited before
-  parsing.
+  `#!` line, newline included, before parsing, so every read error and caret
+  after it was one line early, in `run`, `format` and `to-clj` alike. A BOM
+  and a shebang are trivia now; nothing is edited before parsing, and a BOM
+  takes no column. (Var `:line` metadata is H3, still open for Phase 4.)
 
 *Phase 1 of the 2026-09-26 remediation — where the one reader disagreed with
 Clojure.*

@@ -444,8 +444,11 @@
     {:kept (into #{} (remove #(= :discard (second %))) @seen)
      :discards (count (filter #(= :discard (second %)) @seen))}))
 
-(defn- ast-census [root]
-  (let [kept (volatile! #{}) discards (volatile! 0)]
+(defn- ast-census
+  "The AST's side, as a multiset: trivia hung on two nodes is written twice,
+   so it counts twice (the M6 class)."
+  [root]
+  (let [kept (volatile! []) discards (volatile! 0)]
     (letfn [(walk [n]
               (when (nodes/ast-node? n)
                 (doseq [t (concat (:trivia n) (:close-trivia n) (:trailing-trivia n))]
@@ -454,15 +457,19 @@
                     (= :discard (:type t)) (do (vswap! discards inc) (walk (:node t)))))
                 (run! walk (nodes/children n))))]
       (walk root))
-    {:kept @kept :discards @discards}))
+    {:kept (frequencies @kept) :discards @discards}))
 
 (defn- check-census! [cst root]
-  (let [c (cst-census cst) a (ast-census root)]
-    (when (not= c a)
-      (throw (ex-info "Trivia census mismatch: build lost or invented trivia"
+  (let [c (cst-census cst) a (ast-census root)
+        kept-a (:kept a)]
+    (when (or (not= (:kept c) (set (keys kept-a)))
+              (some #(> % 1) (vals kept-a))
+              (not= (:discards c) (:discards a)))
+      (throw (ex-info "Trivia census mismatch: build lost, invented or duplicated trivia"
                       {:type :m1clj/trivia-census
-                       :lost (sort (remove (:kept a) (:kept c)))
-                       :invented (sort (remove (:kept c) (:kept a)))
+                       :lost (sort (remove kept-a (:kept c)))
+                       :invented (sort (remove (:kept c) (keys kept-a)))
+                       :duplicated (sort (keep (fn [[k n]] (when (> n 1) k)) kept-a))
                        :cst-discards (:discards c) :ast-discards (:discards a)})))))
 
 ;; ---------------------------------------------------------------------------

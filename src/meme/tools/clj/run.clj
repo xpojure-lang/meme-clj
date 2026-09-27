@@ -1,6 +1,7 @@
 (ns meme.tools.clj.run
-  "Clojure-surface eval pipeline. Wires commons stages, syntax-quote
-   resolution, and BOM/shebang stripping into the generic run infrastructure.
+  "Clojure-surface eval pipeline. Wires commons stages and syntax-quote
+   resolution into the generic run infrastructure. A BOM and a shebang line
+   are trivia to the reader, so nothing is stripped before parsing.
 
    Grammar-agnostic — callers must pass `:grammar` in opts. Each language
    provides a thin wrapper that injects its grammar and delegates here.
@@ -238,8 +239,8 @@
    and `*data-readers*` reflect every unit already evaluated — which is what
    `clojure.core/load` does.
 
-   A unit may yield zero forms (a top-level `#_`, a shebang sentinel, a `#?`
-   with no matching branch) or several (a top-level `#?@` splice).
+   A unit may yield zero forms (a discard after the last form, a `#?` with no
+   matching branch) or several (a top-level `#?@` splice).
 
    Public, with `split-units` above, because the REPL drives the same two
    operations over a growing input buffer. A second implementation there is

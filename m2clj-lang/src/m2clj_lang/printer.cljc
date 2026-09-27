@@ -76,13 +76,18 @@
         ;; the comment lines of the trailing whitespace.
         trailing-comments
         (if entries
-          (not-empty (into [] (keep (fn [t]
-                                      (case (:type t)
-                                        :comment (str/triml (str/trim-newline (:raw t)))
-                                        :discard (format-fn (:node t))
-                                        (:shebang :bom) (:raw t)
-                                        nil)))
-                           entries))
+          ;; A BOM is the first character of the line it is on, not a line.
+          (let [bom (when (= :bom (:type (first entries))) (:raw (first entries)))
+                lines (into [] (keep (fn [t]
+                                       (case (:type t)
+                                         :comment (str/triml (str/trim-newline (:raw t)))
+                                         :discard (format-fn (:node t))
+                                         :shebang (:raw t)
+                                         nil)))
+                            (cond-> entries bom rest))]
+            (not-empty (cond (nil? bom) lines
+                             (seq lines) (update lines 0 #(str bom %))
+                             :else [bom])))
           (some-> (:trailing-ws (meta forms)) comment-lines-from-ws))
         ;; One refusal scope per call, so a file with three unrepresentable
         ;; call heads reports three lines instead of failing on the first.
@@ -140,8 +145,10 @@
 (declare to-doc-inner)
 
 (defn- inside
-  "The children written between a node's delimiters. An M-expression call's
-   head sits outside its parens: `f(#_a)` has nothing inside before `#_a`."
+  "The children written between a node's delimiters, when it is printed in
+   its own notation. An M-expression call's head sits outside its parens:
+   `f(#_a)` has nothing inside before `#_a`. A list printed as a bare paren
+   (m2clj) has its head inside, and its callers say so."
   [node ctx]
   (if (and (instance? CljList node) (not= :clj (:mode ctx)))
     (rest (:children node))
@@ -157,19 +164,20 @@
 
    The hardlines force the enclosing group to break, so a close comment is
    never silently dropped (mirrors leading-comment behaviour)."
-  [node ctx]
-  (when-let [entries (written-trivia node :close-trivia)]
+  ([node ctx] (close-comment-doc node ctx (inside node ctx)))
+  ([node ctx inside-children]
+   (when-let [entries (written-trivia node :close-trivia)]
     (let [[doc last-type]
           (reduce (fn [[acc prev] t]
                     (if (= :comment (:type t))
                       [(render/doc-cat acc render/hardline (render/text (comment-text t))) :comment]
                       [(render/doc-cat acc
                                        (cond (= :comment prev) render/hardline
-                                             (or acc (seq (inside node ctx))) render/line)
+                                             (or acc (seq inside-children)) render/line)
                                        (to-doc-inner (:node t) ctx))
                        :discard]))
                   [nil nil] entries)]
-      (render/doc-cat doc (when (= :comment last-type) render/hardline)))))
+      (render/doc-cat doc (when (= :comment last-type) render/hardline))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Style — layout policy owned by formatters, threaded through ctx
@@ -955,8 +963,13 @@
           ;; are all discards must still collapse to `()` below, because
           ;; re-spelling THAT as a bare paren would turn `()` into
           ;; `(quote ())`.
-          (collection-doc "(" ")" (:children inner) ctx true
-                          (close-comment-doc inner ctx))
+          ;; What was written before the list goes before the bare paren
+          ;; that spells it (R3), and the list's head is inside the paren
+          ;; (R2).
+          (render/doc-cat
+            (when (written-trivia inner :trivia) (trivia-doc (:trivia inner) ctx))
+            (collection-doc "(" ")" (:children inner) ctx true
+                            (close-comment-doc inner ctx (:children inner))))
           (render/doc-cat doc-quote (to-doc-inner inner ctx))))
 
       (instance? CljDeref node)
@@ -993,16 +1006,13 @@
         (cond
           ;; :clj mode + non-list body: #(42) means (fn [] (42)) in Clojure,
           ;; which calls 42 — different semantics. Fall through to (fn ...).
-          ;; Compute %-params from the lowered body so the synthetic fn has
-          ;; the right arity. (A close comment on this rare shape is dropped.)
           (and (= mode :clj) (not (instance? CljList body)))
-          ;; Normalize bare % → %1 in the lowered body: `%` is only special
-          ;; inside #(), so emitting `(fn [%1] %)` would be uncompilable.
-          (let [body-form (forms/normalize-bare-percent (ast-lower/ast->form body))
-                params (forms/find-percent-params body-form)
-                fn-params (forms/build-anon-fn-params params)
-                fn-form (list 'fn fn-params body-form)]
-            (to-doc-form fn-form ctx))
+          ;; The reader's own signature: its parameters count a `%` in a
+          ;; discard, and its body has a bare `%` renamed, since `%` is only
+          ;; special inside #(). The body keeps its trivia, and what was
+          ;; written before the `#()`'s `)` goes before the fn's (R5).
+          (let [{:keys [params body]} (ast-lower/anon-fn-signature node)]
+            (call-doc 'fn [params body] ctx cc))
           ;; :clj mode + list body: unwrap to #(body...) to avoid double parens.
           (and (= mode :clj) (instance? CljList body))
           ;; The body's `)` and the `#(`'s are one delimiter here, so
@@ -1140,7 +1150,7 @@
               (render/doc-cat
                 (when (written-trivia arg :trivia) (trivia-doc (:trivia arg) ctx))
                 (collection-doc "(" ")" (:children arg) ctx true
-                                (close-comment-doc arg ctx)))
+                                (close-comment-doc arg ctx (:children arg))))
               (render/doc-cat doc-quote (to-doc-inner arg ctx))))
 
           ;; A call. A discard is never a child, so the head is the first
@@ -1358,6 +1368,20 @@
     (not-empty (into [] (comp (filter #(= :discard (:type %))) (keep :node))
                      (:trivia node)))))
 
+(defn- newlines-after
+  "The line breaks written between a discard and the next thing written —
+   which may be a comment, or a discard, or sit in the leading trivia of the
+   next discard: a `#_` drains the line breaks before it into its own token."
+  [ts]
+  (loop [n 0 ts (seq ts)]
+    (if-let [t (first ts)]
+      (case (:type t)
+        :newline (recur (inc n) (next ts))
+        :discard (recur n (seq (:trivia (:node t))))
+        (:comment :shebang :bom) n
+        (recur n (next ts)))
+      n)))
+
 (defn- trivia-doc
   "A Doc for a node's trivia entries, in the order they were written. A
    comment ends its line. A discard is followed by what followed it in the
@@ -1374,10 +1398,7 @@
         ;; were, the shebang on a line of its own.
         :shebang (recur (render/doc-cat acc (render/text (:raw t)) render/hardline) (next ts))
         :bom (recur (render/doc-cat acc (render/text (:raw t))) (next ts))
-        :discard (let [newlines (->> (next ts)
-                                     (take-while #(not (#{:comment :discard} (:type %))))
-                                     (filter #(= :newline (:type %)))
-                                     count)]
+        :discard (let [newlines (newlines-after (next ts))]
                    (recur (render/doc-cat acc (to-doc-inner (:node t) ctx)
                                           (case newlines
                                             0 doc-space

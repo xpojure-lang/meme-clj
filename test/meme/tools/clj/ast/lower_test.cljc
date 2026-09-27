@@ -505,3 +505,15 @@
       (is (= :m1clj/trivia-census (:type d)))
       (is (= [[3 :comment]] (vec (:lost d))))
       (is (= [1 0] [(:cst-discards d) (:ast-discards d)])))))
+
+;; G-2 (Phase 2's review). The census compared sets, so trivia hung twice —
+;; the M6 class, written twice — passed it.
+(deftest the-trivia-census-sees-a-duplicate
+  (let [cst (pratt/parse "[a ;c\n b]" clj-grammar/grammar)
+        root (ast-build/cst->ast cst)
+        comment-entry (first (filter #(= :comment (:type %)) (get-in root [:children 0 :children 1 :trivia])))
+        doubled (update-in root [:children 0 :children 0 :trivia] conj comment-entry)
+        d (try (#'meme.tools.clj.ast.build/check-census! cst doubled) nil
+               (catch #?(:clj Exception :cljs :default) e (ex-data e)))]
+    (is (= :m1clj/trivia-census (:type d)))
+    (is (seq (:duplicated d)))))

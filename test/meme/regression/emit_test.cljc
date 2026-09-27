@@ -1261,3 +1261,50 @@
   (doseq [src [";c\nf(x)(y)" "#_a\nf(x)(y)"]]
     (is (= src (lang/format-m1clj src nil)) src)
     (is (= src (m2/format-m2clj src nil)) src)))
+
+;; ---------------------------------------------------------------------------
+;; Phase 2's adversarial review.
+;; ---------------------------------------------------------------------------
+
+;; R1. The line break after a discard was counted only up to the next entry,
+;; and a line break written before the next `#_` rides on that discard's own
+;; leading trivia: consecutive discards were joined onto one line, and the
+;; comment written above the second was pulled onto the first's line.
+(deftest consecutive-discards-keep-their-lines
+  (doseq [src ["#_a\n#_b\nc" "#_old(1)\n\n;; the new version\n#_newer(2)\nnewest(3)"]]
+    (is (= src (lang/format-m1clj src nil)) src))
+  (let [src "(defn f []\n  #_(old-a)\n  ;; about b\n  #_(old-b)\n  (c))"]
+    (is (= src (clj-lang/format-clj src nil)))))
+
+;; R2. m2clj's close-trivia spacing took every list for a call, whose head
+;; sits outside its parens, so a bare paren's only element lost the space
+;; before a discard: `(f #_x)` became `(f#_x)`, the symbol `f#_x`.
+(deftest a-bare-paren-keeps-the-space-before-a-discard
+  (doseq [[src out] [["(f #_x)" "(f #_x)"] ["(:k #_x)" "(:k #_x)"] ["(1 #_x)" "(1 #_x)"]]]
+    (is (= out (m2/format-m2clj src nil)) src)
+    (is (= (m2/m2clj->forms src) (m2/m2clj->forms (m2/format-m2clj src nil))) src))
+  (is (= "(f #_x)" (m2/clj->m2clj "'(f #_x)")))
+  (is (= "(f #_x)" (m2/clj->m2clj "(quote (f #_x))"))))
+
+;; R3. m2clj's bare-paren spelling of a quoted list left out what was written
+;; before the list: `'#_x (a1)` and `';; c` + `(a1)` lost it (C5's last case).
+(deftest a-quoted-list-keeps-what-was-written-before-it
+  (doseq [[src out] [["'#_x (a1)" "#_x (a1)"] ["';; c\n(a1)" ";; c\n(a1)"]]]
+    (is (= out (m2/clj->m2clj src)) src)
+    (is (= (m2/clj->forms src) (m2/m2clj->forms (m2/clj->m2clj src))) src)))
+
+;; R5. `:clj` output of a `#()` whose body is not a call built `(fn …)` from
+;; the body alone, so a `%` in a discard was not counted — while the reader
+;; counts it, as Clojure does — and the discard and the comments were lost.
+(deftest a-non-call-anon-fn-body-converts-with-its-arity-and-trivia
+  (is (= "(fn [%1 %2] %1 #_%2)" (lang/m1clj->clj "#(% #_%2)")))
+  (is (= "(fn [%1 %2] :k #_%2)" (lang/m1clj->clj "#(:k #_%2)")))
+  (is (str/includes? (lang/m1clj->clj "#(% ;; c\n)") ";; c"))
+  (is (= "(fn [%1 %2] %1 #_%2)" (m2/m2clj->clj "#(% #_%2)"))))
+
+;; R4. The top-level writer gave a BOM a line of its own, so a form-less
+;; BOM-and-shebang file converted to "\uFEFF\n#!…": the converters, which
+;; drop a leading BOM and shebang, then found no shebang to drop.
+(deftest a-bom-starts-the-line-it-is-on
+  (is (= "\uFEFF#!/usr/bin/env bb" (lang/m1clj->clj "\uFEFF#!/usr/bin/env bb\n")))
+  (is (= "\uFEFF;; c" (lang/m1clj->clj "\uFEFF;; c\n"))))

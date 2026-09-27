@@ -2112,3 +2112,13 @@
   (doseq [read [lang/m1clj->forms clj-parser/clj->forms]]
     (is (= '[x y] (read "x #! a comment\ny")))
     (is (= '[x] (read "#!/usr/bin/env bb\nx")))))
+
+;; R6 (Phase 2's review). With the BOM trivia rather than stripped, it took a
+;; column: every position on line 1 of a BOM file was one too far right. No
+;; editor counts it.
+(deftest a-bom-takes-no-column
+  (let [col (fn [src] (try (lang/m1clj->forms src) nil
+                           (catch #?(:clj Exception :cljs :default) e (:col (ex-data e)))))]
+    (is (= 1 (col "\uFEFF[1 2 }")))
+    (is (= 6 (col "\uFEFFf(x) ]")) "the stray `]` is at column 6, as without the BOM")
+    (is (= (col "f(x) ]") (col "\uFEFFf(x) ]")))))
