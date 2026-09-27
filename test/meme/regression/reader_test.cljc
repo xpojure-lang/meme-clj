@@ -1265,6 +1265,9 @@
 ;; and leaked that record to eval instead of erroring.
 ;; Fix: error at expand-sq time when the argument of `~` is itself `~` or
 ;; `~@` — matches Clojure's reader, which rejects bare `~~x`.
+;; Since C2 (2026-09-26 review) the `:inside-sq` flag is gone: the walker
+;; keeps every unquote and `check-no-leftover-unquotes!` is the one error
+;; site, which is what rejects `~~x` here.
 ;; ---------------------------------------------------------------------------
 
 (deftest double-unquote-inside-syntax-quote-rejected

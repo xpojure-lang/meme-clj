@@ -143,6 +143,7 @@ differ between guests.
 | R41 | A discarded form is READ before it is thrown away, as `clojure.core` reads it: an error inside `#_` is still an error, and an unterminated form inside `#_` is incomplete input rather than a complete unit. Three kinds of discard are not yet read (see Known limitations) | Done |
 | R42 | A comment written directly before a node spelled with a prefix and a delimiter (`#?(`, `#?@(`, `#:ns{`, `#::{`) is kept by every writer: a node's leading trivia and position come from its first token in source order | Done |
 | R43 | Only whitespace (commas included) may separate `#?` / `#?@` / `#:ns` from its delimiter, as in Clojure; a comment there is an error with Clojure's message | Done |
+| R44 | A `~`/`~@` inside a nested syntax-quote is kept for the enclosing level to consume, in every position (list, vector, map, set), so macro-writing macros and `once-only` compile; an unquote that no backtick consumes is an error | Done |
 
 ### Printer
 

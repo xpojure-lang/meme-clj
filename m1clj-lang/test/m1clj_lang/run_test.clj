@@ -724,3 +724,52 @@
                     "defn(mine [x] x)\n"
                     "defmacro(m [] `mine(1))\n"
                     "m()"))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C2, 2026-09-26 review): `~`/`~@` in ITEM position inside a
+;; nested backtick threw, so macro-writing macros and `once-only` did not
+;; compile.
+;;
+;; The expander carried an `:inside-sq` flag telling the unquote branches
+;; whether to preserve an unquote record or to throw. One call site set it
+;; (a standalone `~`); the item-position call sites in the list, vector, map
+;; and set branches did not, so `~~v` threw "Unquote (~) not in
+;; syntax-quote" when it was an item of the inner backtick. The flag is
+;; gone: the walker always preserves an unquote for the enclosing level to
+;; consume, and the only error site is the leftover check that runs once
+;; expansion is complete — where an unquote with no backtick left to consume
+;; it really is an error.
+;; ---------------------------------------------------------------------------
+
+(deftest nested-backtick-unquotes-in-item-position
+  (testing "a macro-writing macro compiles and runs (the review's repro)"
+    (is (= 7 (run/run-string
+               "ns(c2-defconst)
+                defmacro(defconst [nm v] `defmacro(~nm [] `identity(~~v)))
+                defconst(seven 7)
+                seven()"))))
+  (testing "once-only: `~~@` in the inner backtick"
+    (is (= [9 1] (run/run-string
+                   "ns(c2-once-only)
+                    defmacro(once-only [names & body]
+                      let([gensyms repeatedly(count(names) gensym)]
+                        `let([~@interleave(gensyms repeat(`gensym()))]
+                           `let([~~@interleave(gensyms names)]
+                              ~let([~@interleave(names gensyms)]
+                                 ~@body)))))
+                    defmacro(square [x] once-only([x] `*(~x ~x)))
+                    let([n atom(0)] [square(do(swap!(n inc) 3)) @n])"))))
+  (testing "differential: each item position matches Clojure's own reader"
+    (doseq [[m1 clj] [["let([d 1] `a(`b(~inc(~d))))"   "(let [d 1] `(a `(b ~(inc ~d))))"]
+                      ["let([d 1] `a(`[b ~inc(~d)]))"   "(let [d 1] `(a `[b ~(inc ~d)]))"]
+                      ["let([d 1] `a(`{:b ~inc(~d)}))"  "(let [d 1] `(a `{:b ~(inc ~d)}))"]
+                      ["let([d 1] `a(`#{b ~inc(~d)}))"  "(let [d 1] `(a `#{b ~(inc ~d)}))"]
+                      ["let([xs [1 2]] `a(`b(~@list(~@xs))))" "(let [xs [1 2]] `(a `(b ~@(list ~@xs))))"]]]
+      (is (= (binding [*ns* (the-ns 'user)] (load-string clj))
+             (run/run-string (str "in-ns('user) " m1)))
+          m1)))
+  (testing "an unquote no backtick consumes is still an error"
+    (doseq [src ["~x" "~@xs" "`~~x" "[~x]"]]
+      (is (thrown-with-msg? Exception #"no matching enclosing syntax-quote"
+                            (run/run-string src))
+          src))))

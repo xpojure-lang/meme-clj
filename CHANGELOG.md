@@ -146,6 +146,16 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   fields in a fixed order. Trivia and position now come from the node's first
   token by source offset, so the node's `:pos` is the `#?`, not the `(`.
 
+- **Macro-writing macros and `once-only` compile** (C2). A `~` or `~@` that
+  was an ITEM of a nested backtick — `` `(defmacro ~nm [] `(identity ~~v)) ``
+  — threw "Unquote (~) not in syntax-quote". The expander decided locally
+  whether an unquote was legal, from an `:inside-sq` flag that one call site
+  set and the item-position call sites did not. The flag is gone: the walker
+  keeps every unquote for the enclosing level to consume, and
+  `expand-syntax-quotes` checks the finished expansion once for an unquote
+  that nothing consumed. A top-level `~x` is still an error; its message is
+  now "Unquote (~) has no matching enclosing syntax-quote".
+
 *Tier 1 of the 2026-09-17 second-opinion review — the two data-loss findings.*
 
 - **The formatter no longer deletes stacked discards.** `[#_#_ 1 2 3]`
