@@ -22,6 +22,7 @@
 |---|---|---|
 | 0 | Landed: checkpoint (D-1, with T3), gates G1–G5, C1, C2, H8/M20/M21, T1/T2; its adversarial review's findings closed (item 8 below) | `c7519ff` checkpoint, `2143818` G1, `358579f` C1, `e79e8aa` C2, `5e38aec` H8/M20/M21, `da1079e` G5, `c2c5315` G2–G4, `f7ac9e6` review |
 | 1 | Landed: one reader (`cst-reader` deleted; `step-read` is build → lower), P1-1, M5, M8, AST-10, AST-11 (by deletion), AST-12, READ-14, H1 in part, `:read-cond` refused by `clj->forms`; its adversarial review's findings closed (Phase 1 item 8 below) | `d1e7f07` one reader, `4380e4e` review |
+| G6 | Landed between Phases 1 and 2: the structural differential gate (item below) | the G6 commit |
 | 2–8 | Not started | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -199,6 +200,35 @@ Corrections measured while executing Phase 1.
    (C3, Phase 3); and the form printers drop metadata the user writes under a
    position key, `^{:line 5}`, which G2's generator excludes by design
    (Phase 7).
+
+**G6, added after Phase 1.** Deleting `cst-reader` took away the check
+reviews had used to find reader bugs: the two readers disagreeing. That check
+was weak — agreeing readers could both be wrong, and a disagreement still
+needed Clojure to settle it — and G3 compares tokens only. G6
+(`meme.structural-differential-test`) compares structure with Clojure
+directly: 36,789 generated sources (49 fragments in 16 contexts, alone and in
+pairs, plus written rows for stacked discards) read the way the eval path
+reads them and by `clojure.core/read`, in a clj and an m1clj column, in about
+4 s. Every disagreement is explained by a rule that pins its row count, so a
+fix shows as a count that drops. The rules name these findings, eight of them
+new:
+
+| Id | Finding | Phase |
+|---|---|---|
+| G6-1 | A top-level `#?@` splices; Clojure refuses it ("splicing not allowed at the top level") | 4 (decide: evaluation is `load`) |
+| G6-2 | A syntax-quote or unquote written as metadata, `` ^`x y ``, is taken for a map: the record's fields become metadata | 3 |
+| G6-3 | Metadata on a number written in a notation, `^:k 0xFF`, is accepted and dropped; Clojure refuses it | 3 (eval lowers plain values) |
+| G6-4 | A syntax-quoted `%` inside `#()`, ``#(f `%)``, is qualified to `ns/%1`; Clojure gensyms it | 3 |
+| G6-5 | Metadata on `()` inside a syntax-quote, `` `[^:k ()] ``, is dropped | 3 |
+| G6-6 | A conditional with no branch for the platform is counted as a collection element before selection: `{#?(:cljs 1)}` is an odd map, `#{#?(:cljs 1) #?(:cljs 1)}` a duplicate; Clojure reads `{}` and `#{}` | 3 |
+| G6-7 | Two identical `#()` are one key, `#{#(g %) #(g %)}`, because `(fn [%1] …)` has no gensym | 3 (decide) |
+| G6-8 | A syntax-quote leaves a tagged value unquoted, `` `#inst "…" ``; Clojure quotes it | 3 |
+
+The others were known: M1, H5 and D4 (Phase 2); M16, M17 (wider than the
+review found: any prefix operator, and metadata, over a conditional with no
+branch) and AST-12 (Phase 3); DIFF-6 and SQ-7 (Phase 6). One rule is not a
+finding: a `~` that no backtick consumes is refused when read, by design,
+where Clojure reads a call to the unbound `clojure.core/unquote`.
 
 ## Contents
 
@@ -483,6 +513,7 @@ them.
 | **G3 host differential** | a generated token table against `read-string` (JVM) and against `cljs.tools.reader` / `cljs.reader` (ClojureScript), both of which ship with ClojureScript; the whole table, not samples | numbers × terminators × case, chars, strings, keywords, symbols, namespaced-map prefixes, tags |
 | **G4 load parity** | the same `.clj` fixture through `clojure.core/load` and through the clj-lang runner: `(meta #'f)` `:line`/`:file`, dynamic-var state after load, `*ns*` afterwards, results, error line in a compile error | a small fixture set, one per I5 clause |
 | **G5 no vacuous passes** | the vendor gates fail on an empty corpus (T1); `fuzz-ci` fails when a target doesn't run (T2) | — |
+| **G6 structural differential** (added after Phase 1) | the eval path's reading of generated sources equals `clojure.core/read`'s: structure, types, user metadata, `#?`/`#?@`, syntax-quote, `#()`; clj and m1clj columns | fragments × contexts, alone and in pairs, plus written rows |
 
 ---
 
@@ -695,6 +726,7 @@ rows.
    - `[#_#_ a #_b c d]` → `[d]`.
    - `#(#_%2 vector(%1))` has arity 2 on every path.
    - `@#_ #{1 1} z` and `'#_ ::nosuch/k z` are errors, as in Clojure (R6).
+   - G6's M1, H5 and D4 rules explain no rows; delete them.
 
 ### Phase 3 — Evaluation is a lowering mode
 

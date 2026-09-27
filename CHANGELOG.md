@@ -659,6 +659,15 @@ the batch-by-batch record.*
   `.meme` files, and runs the m2clj writers over the m1clj files, which
   never ran on the corpus before.
 
+- **G6: the structural differential gate** (`meme.structural-differential-test`).
+  With one reader, nothing compared the eval path's reading of structure with
+  Clojure's; G3 compares tokens. G6 reads 36,789 generated sources —
+  fragments in contexts, alone and in pairs — through the eval path's stages
+  and through `clojure.core/read`, in a clj and an m1clj column, and compares
+  structure, types and user metadata. Each disagreement is explained by a
+  rule naming its finding, with a pinned row count. Eight findings are new
+  (G6-1 to G6-8, in the remediation plan).
+
 - **G2, G3, G4: the metadata, host and load gates.** G2
   (`meme.metadata-conservation-test`) puts random metadata at random
   positions — a `let` bindings vector, a `defn` name, a quoted form — through
