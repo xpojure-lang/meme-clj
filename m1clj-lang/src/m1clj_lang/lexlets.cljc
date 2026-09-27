@@ -26,3 +26,4 @@
 (def newline-consumer clj-lex/newline-consumer)
 (def comment-consumer clj-lex/comment-consumer)
 (def bom-consumer     clj-lex/bom-consumer)
+(def shebang-consumer clj-lex/shebang-consumer)

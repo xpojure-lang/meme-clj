@@ -361,6 +361,11 @@
 ;; Convenience: full pipeline
 ;; ---------------------------------------------------------------------------
 
+;; The reader never strips these: a BOM and a `#!` line are trivia, so every
+;; position indexes the text as written (M13). A writer that drops them from
+;; its OUTPUT — `meme`'s converters, whose new extension makes an interpreter
+;; line wrong — uses these two.
+
 (defn strip-bom
   "Strip a leading UTF-8 BOM (U+FEFF) from source, if present."
   [source]
@@ -390,31 +395,10 @@
         ""))
     source))
 
-(defn strip-source-preamble
-  "Strip a leading UTF-8 BOM (U+FEFF) followed by an optional #! shebang
-   line. BOM comes first: a UTF-8 file may legally begin with a BOM before
-   any shebang. Callers that want only one or the other should call the
-   narrower helpers directly."
-  [source]
-  (-> source strip-bom strip-shebang))
-
-(defn split-source-preamble
-  "Split the leading preamble (UTF-8 BOM + optional #! shebang) off `source`,
-   returning [preamble body]. `body` is exactly what strip-source-preamble
-   returns; `preamble` is the removed prefix, so (str preamble body) equals
-   the original source. Non-strings yield [\"\" source]. Used by callers
-   (e.g. `meme format`) that parse the body but must re-emit the preamble so
-   executable scripts keep their shebang/BOM."
-  [source]
-  (if (string? source)
-    (let [body (strip-source-preamble source)]
-      [(subs source 0 (- (count source) (count body))) body])
-    ["" source]))
-
 (defn run
   "Run the full pipeline: source → CST → forms."
   ([source] (run source nil))
   ([source opts]
-   (-> {:source (strip-source-preamble source) :opts opts}
+   (-> {:source source :opts opts}
        step-parse
        step-read)))

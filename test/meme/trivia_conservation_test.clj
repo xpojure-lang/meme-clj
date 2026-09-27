@@ -36,7 +36,6 @@
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.parser.grammar :as clj-grammar]
             [meme.tools.clj.expander :as expander]
-            [meme.tools.clj.stages :as stages]
             [meme.tools.parser :as parser]
             [meme.test-util :as tu]))
 
@@ -69,8 +68,7 @@
    whitespace aside — a formatter may re-indent) and the number of `#_`
    markers."
   [guest src]
-  (let [toks (cst-tokens (parser/parse (stages/strip-source-preamble src)
-                                       (get-in guests [guest :grammar])))]
+  (let [toks (cst-tokens (parser/parse src (get-in guests [guest :grammar])))]
     {:comments (->> toks (filter #(= :comment (:type %))) (map (comp str/trimr :raw)) frequencies)
      :discards (->> toks (filter #(= :discard (:type %))) count)}))
 

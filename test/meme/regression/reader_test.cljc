@@ -122,19 +122,18 @@
     (is (= "println(42)" (stages/strip-shebang "println(42)")))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue: double-shebang file — second #! line after stripping first.
-;; Bug: strip-shebang removes line 1, line 2's #! lands at pos 0, parser
-;; produces a :shebang atom, CST reader threw "Unknown atom type: :shebang".
-;; Fix: CST reader returns no-match sentinel for :shebang atoms.
+;; Scar tissue: double-shebang file. The reader stripped line 1, line 2's
+;; `#!` landed at offset 0 and was read as a second shebang — by accident.
+;; Since Phase 2 of the 2026-09-26 remediation `#!` starts a line comment
+;; wherever it is written, as in Clojure, and the first one is the shebang.
 ;; ---------------------------------------------------------------------------
 
 (deftest double-shebang-handled
   (testing "file with two shebang lines — second line ignored as shebang"
     (let [src "#!/usr/bin/env bb\n#!/not-a-shebang\nprintln(42)"
           forms (lang/m1clj->forms src)]
-      ;; strip-shebang removes line 1, parser sees line 2's #! at pos 0 as
-      ;; a :shebang atom (filtered out), then println(42) as a call.
-      (is (= 1 (count forms)) "shebang atom should be filtered, only call remains")
+      ;; Line 1 is the shebang, line 2 a `#!` comment: both trivia.
+      (is (= 1 (count forms)) "only the call remains")
       (is (list? (first forms)) "the remaining form should be a call")))
   (testing "single shebang followed by code works"
     (is (= '[x] (lang/m1clj->forms "#!/usr/bin/env bb\nx")))))
@@ -1179,8 +1178,8 @@
        (is (thrown-with-msg? Exception #"Invalid number" (lang/m1clj->forms "16rFFN"))))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue: shebang stripping in non-eval paths.
-;; stages/run strips shebang before scanning. Covered by strip-shebang-crlf above.
+;; Scar tissue: a shebang in non-eval paths. It is trivia on every path since
+;; Phase 2 of the 2026-09-26 remediation; see the M13 scar below.
 ;; ---------------------------------------------------------------------------
 
 ;; ---------------------------------------------------------------------------
@@ -2094,3 +2093,22 @@
                       [lang/m1clj->forms "#(f(%) #_#(g(%)))"]]]
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Nested #\(\) are not allowed"
                           (read src)) src)))
+
+;; M13. The reader stripped a shebang line, newline included, before parsing,
+;; so every line number after it was one short: an error on line 3 said line
+;; 2. A BOM and a shebang are trivia now, and every position indexes the text
+;; as written.
+(deftest positions-after-a-shebang-index-the-text-as-written
+  (doseq [[read src] [[lang/m1clj->forms "#!/usr/bin/env bb\n1\n[1 2"]
+                      [clj-parser/clj->forms "#!/usr/bin/env bb\n1\n#{1 1}"]
+                      [#(eval-rc-forms %) "#!/usr/bin/env bb\n1\n#{1 1}"]
+                      [lang/m1clj->forms "﻿#!/usr/bin/env bb\n1\n#{1 1}"]]]
+    (let [d (try (read src) nil (catch #?(:clj Exception :cljs :default) e (ex-data e)))]
+      (is (= 3 (:line d)) (pr-str src)))))
+
+;; `#!` starts a line comment wherever it is written, as in Clojure's reader;
+;; only the first one, at the start of the source, is the shebang.
+(deftest hash-bang-is-a-line-comment
+  (doseq [read [lang/m1clj->forms clj-parser/clj->forms]]
+    (is (= '[x y] (read "x #! a comment\ny")))
+    (is (= '[x] (read "#!/usr/bin/env bb\nx")))))

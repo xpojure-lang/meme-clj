@@ -18,8 +18,7 @@
   (:require [meme.tools.parser :as parser]
             [meme.tools.clj.parser.grammar :as grammar]
             [meme.tools.clj.ast.build :as ast-build]
-            [meme.tools.clj.ast.lower :as ast-lower]
-            [meme.tools.clj.stages :as stages]))
+            [meme.tools.clj.ast.lower :as ast-lower]))
 
 (defn parse-string
   "Parse Clojure source into a vector of CST nodes.
@@ -34,8 +33,7 @@
   ([clj-src] (parse-string clj-src nil))
   ([clj-src opts]
    {:pre [(string? clj-src)]}
-   (let [src (stages/strip-source-preamble clj-src)]
-     (parser/parse src (or (:grammar opts) grammar/grammar)))))
+   (parser/parse clj-src (or (:grammar opts) grammar/grammar))))
 
 (defn clj->ast
   "Parse Clojure source string into a `CljRoot` AST node.

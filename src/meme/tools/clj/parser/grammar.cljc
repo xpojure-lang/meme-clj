@@ -59,7 +59,8 @@
     \newline lex/newline-consumer
     \return  lex/newline-consumer
     \;       lex/comment-consumer
-    \uFEFF   lex/bom-consumer}
+    \uFEFF   lex/bom-consumer
+    \#       lex/shebang-consumer}
 
    :trivia-pred
    [[lex/whitespace-char? lex/ws-consumer]

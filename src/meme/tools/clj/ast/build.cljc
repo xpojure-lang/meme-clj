@@ -16,12 +16,6 @@
             [meme.tools.parser :as pratt]))
 
 ;; ---------------------------------------------------------------------------
-;; Sentinel — a top-level shebang atom builds no node.
-;; ---------------------------------------------------------------------------
-
-(def ^:private no-match ::no-match)
-
-;; ---------------------------------------------------------------------------
 ;; Position / trivia extraction
 ;; ---------------------------------------------------------------------------
 
@@ -178,27 +172,17 @@
       :string       (string-atom tok pos trivia)
       :char-literal (char-atom tok pos trivia)
       :regex        (regex-atom tok pos trivia)
-      :shebang      no-match
       (errors/meme-error (str "Unknown atom type: " (:type tok)) (tok-pos tok)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Children walker
 ;; ---------------------------------------------------------------------------
 
-(defn- splice-and-filter
-  "Drop shebang sentinels from a vector of read children. Reader conds are
-  preserved as records (no splicing at read time)."
-  [items]
-  (persistent!
-    (reduce (fn [acc item]
-              (if (identical? item no-match)
-                acc
-                (conj! acc item)))
-            (transient []) items)))
-
-(defn- read-children [children opts]
-  (splice-and-filter
-    (mapv #(cst->ast-node % opts) children)))
+(defn- read-children
+  "Build a vector of CST children. Reader conds are preserved as records (no
+  splicing at read time)."
+  [children opts]
+  (mapv #(cst->ast-node % opts) children))
 
 (defn- odd-entries?
   "Does a map literal's `items` hold an odd number of forms? Never, while one
@@ -462,8 +446,7 @@
          ;; one top-level unit at a time (`meme.tools.clj.run/split-units`)
          ;; hands them over as units of their own.
          {discards true, nodes false} (group-by #(= :discard (:node %)) cst)
-         children (splice-and-filter
-                    (mapv #(cst->ast-node % opts) nodes))
+         children (mapv #(cst->ast-node % opts) nodes)
          ;; The discards after the last form, then the trivia after them.
          trailing (-> (discard-entries (meta cst) opts)
                       (into (discard-entries {pratt/skipped-key discards} opts))

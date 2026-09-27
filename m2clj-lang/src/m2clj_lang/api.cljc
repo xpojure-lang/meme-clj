@@ -10,8 +10,7 @@
    The parser produces a lossless CST; cst→ast lifts it into the Clj* AST
    tier (position, trivia, and notation as fields); ast→form lowers AST
    to plain Clojure values for eval. Tooling consumers stop at the AST."
-  (:require [meme.tools.clj.stages :as stages]
-            [meme.tools.clj.ast.build :as ast-build]
+  (:require [meme.tools.clj.ast.build :as ast-build]
             [meme.tools.clj.ast.lower :as ast-lower]
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.parser :as parser]
@@ -62,8 +61,7 @@
   ([s opts]
    {:pre [(string? s)]}
    (guard-deprecated-opts! opts)
-   (let [src (stages/strip-source-preamble s)
-         cst (parser/parse src (or (:grammar opts) grammar/grammar))]
+   (let [cst (parser/parse s (or (:grammar opts) grammar/grammar))]
      (ast-build/cst->ast cst opts))))
 
 (defn m2clj->forms
@@ -203,12 +201,9 @@
   (let [ast (m2clj->ast source opts)
         children (ast-root->children-with-trailing ast)]
     (if (empty? children)
-      ;; The preamble-stripped body, not `source`. Every other branch parses
-      ;; the stripped source and so returns text with no BOM/shebang; handing
-      ;; `source` back here was the one branch that re-emitted the preamble,
-      ;; and a caller that re-attaches it (`meme format`) doubled it on every
-      ;; run until the file no longer parsed.
-      (stages/strip-source-preamble source)
+      ;; Nothing but trivia — comments, discards, a shebang, a BOM — so
+      ;; nothing to format: the text comes back as written.
+      source
       (case (:style opts)
         "flat" (fmt-flat/format-forms children)
         "clj"  (fmt-flat/format-clj children)

@@ -155,20 +155,6 @@
                 (let [tok (pratt/make-token! engine :regex start)]
                   (pratt/cst :atom {:token tok})))
 
-              ;; #! — shebang at pos 0, invalid mid-file
-              (= next-ch \!)
-              (if (zero? start)
-                (let [end (loop [i (+ start 2)]
-                            (if (or (>= i len) (lex/newline-char? (.charAt source i)))
-                              i
-                              (recur (inc i))))]
-                  (pratt/set-pos! engine end)
-                  (let [tok (pratt/make-token! engine :shebang start)]
-                    (pratt/cst :atom {:token tok})))
-                (do (pratt/advance! engine 2)
-                    (let [tok (pratt/make-token! engine :invalid start)]
-                      (pratt/cst :error {:token tok :message "Unexpected token: :invalid"}))))
-
               ;; #:
               (= next-ch \:)
               (let [end (lex/consume-keyword source len next-pos)]

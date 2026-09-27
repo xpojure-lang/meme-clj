@@ -331,11 +331,9 @@
     (let [ctx (run-stages "\"a\uFEFFb\"")]
       (is (= ["a\uFEFFb"] (:forms ctx))))))
 
-(deftest strip-source-preamble-composition
-  (testing "strip-source-preamble handles BOM + shebang atomically"
-    (is (= "+(1 2)" (stages/strip-source-preamble "\uFEFF#!/usr/bin/env bb\n+(1 2)"))))
-  (testing "strip-source-preamble is a no-op for plain source"
-    (is (= "+(1 2)" (stages/strip-source-preamble "+(1 2)"))))
+(deftest strip-bom-and-strip-shebang
+  ;; The reader no longer strips anything (M13); a writer dropping a
+  ;; preamble from its output — `meme`'s converters — uses these.
   (testing "strip-bom / strip-shebang are safe to call individually"
     (is (= "x" (stages/strip-bom "\uFEFFx")))
     (is (= "x" (stages/strip-bom "x")))

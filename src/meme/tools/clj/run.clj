@@ -199,7 +199,8 @@
 
 (defn split-units
   "Split Clojure-surface source into top-level units — one CST node each.
-   Strips BOM + shebang, then parses the whole source once.
+   Parses the whole source once; a BOM and a shebang line are trivia, so
+   every position indexes the text as written.
 
    Parsing up front is deliberate, not a leftover. Nothing in
    `meme.tools.parser` or either grammar consults `*ns*`, `*data-readers*` or
@@ -220,8 +221,7 @@
    then ends mid-form prints first and throws second, on both sides. The
    ordering change is parity, and it is pinned as such."
   [source opts]
-  (let [cst (:cst (stages/step-parse {:source (stages/strip-source-preamble source)
-                                      :opts opts}))]
+  (let [cst (:cst (stages/step-parse {:source source :opts opts}))]
     ;; The discards written after the last form ride on the root, not on a
     ;; node. Each is a unit of its own, so it is read — `#_do(` at the end of
     ;; the input is unfinished, and `#_{:a 1 :a 2}` an error — and reads to

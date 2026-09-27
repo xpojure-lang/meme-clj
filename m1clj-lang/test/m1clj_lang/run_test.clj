@@ -798,3 +798,14 @@
     (is (= (load-string "(#(vector %1 #_%2) :a :b)")
            (run/run-string "#(vector(%1) #_%2)(:a :b)"))
         "before the closing paren")))
+
+;; ---------------------------------------------------------------------------
+;; Scar (M13, 2026-09-26 review). The runner stripped a shebang line before
+;; splitting the source into units, so a runtime or read error after it was
+;; reported a line early. The shebang is trivia now.
+;; ---------------------------------------------------------------------------
+
+(deftest an-error-after-a-shebang-reports-its-own-line
+  (let [d (try (run/run-string "#!/usr/bin/env bb\n+(1 1)\n#{1 1}") nil
+               (catch Exception e (ex-data e)))]
+    (is (= 3 (:line d)))))

@@ -74,6 +74,7 @@
                                       (case (:type t)
                                         :comment (str/triml (str/trim-newline (:raw t)))
                                         :discard (format-fn (:node t))
+                                        (:shebang :bom) (:raw t)
                                         nil)))
                            entries))
           (some-> (:trailing-ws (meta forms)) comment-lines-from-ws))
@@ -115,12 +116,18 @@
        #?(:clj  (instance? meme.tools.clj.ast.nodes.AstNode x)
           :cljs (satisfies? nodes/AstNode x))))
 
+(defn- written?
+  "A trivia entry a writer writes back: a comment, a discard, a shebang or a
+   BOM. Whitespace is layout, the writer's own."
+  [t]
+  (contains? #{:comment :discard :shebang :bom} (:type t)))
+
 (defn- written-trivia
-  "The comments and discards among an AST node's trivia entries under `k`
+  "The comments, discards, shebang and BOM among an AST node's trivia entries under `k`
    (`:trivia` or `:close-trivia`), in the order they were written, or nil."
   [node k]
   (when (ast-node? node)
-    (not-empty (filterv #(#{:comment :discard} (:type %)) (get node k)))))
+    (not-empty (filterv written? (get node k)))))
 
 (defn- comment-text [t] (str/triml (str/trim-newline (:raw t))))
 
@@ -719,7 +726,7 @@
   ([head args ctx close-cmt]
    (let [mode      (:mode ctx)
          [head-trivia head] (spine-trivia head)
-         head-cmts (some #(#{:comment :discard} (:type %)) head-trivia)
+         head-cmts (some written? head-trivia)
          head-doc  (call-head-doc head ctx)
          clj?      (= mode :clj)
          body-doc
@@ -1224,6 +1231,10 @@
       (case (:type t)
         :comment (recur (render/doc-cat acc (render/text (comment-text t)) render/hardline)
                         (next ts))
+        ;; A shebang and a BOM are the file's first trivia: written as they
+        ;; were, the shebang on a line of its own.
+        :shebang (recur (render/doc-cat acc (render/text (:raw t)) render/hardline) (next ts))
+        :bom (recur (render/doc-cat acc (render/text (:raw t))) (next ts))
         :discard (let [newlines (->> (next ts)
                                      (take-while #(not (#{:comment :discard} (:type %))))
                                      (filter #(= :newline (:type %)))

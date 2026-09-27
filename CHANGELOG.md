@@ -108,6 +108,18 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Changed
 
+- **A BOM and a shebang are trivia** (Phase 2 of the 2026-09-26 remediation,
+  M13). The reader no longer strips them before parsing, and the writers keep
+  them like any other trivia: `format` writes a shebang back itself, and the
+  CLI no longer re-attaches it. The library converters (`m1clj->clj`,
+  `clj->m1clj`, …) now keep a shebang too; `meme`'s converting commands
+  (`to-clj`, `to-m1clj`, `transpile`) still drop it from their output, since
+  the new extension makes the interpreter line wrong. `#!` starts a line
+  comment wherever it is written, as in Clojure's reader — it was an error
+  anywhere but the start of a file. **Announced change:**
+  `meme.tools.clj.stages/strip-source-preamble` and `split-source-preamble`
+  are removed; `strip-bom` and `strip-shebang` remain, for writers.
+
 - **Where a discard is written back** (Phase 2 of the 2026-09-26
   remediation). A discard is followed by what followed it in the source — a
   space, a line break, or a blank line — instead of always standing apart:
@@ -223,6 +235,11 @@ child.*
   discard before `x` goes before it in `'x`.
 - **A `#()` inside a discard inside a `#()` is refused as nested**, as in
   Clojure.
+- **Line numbers after a shebang are right** (M13): the reader stripped the
+  `#!` line, newline included, before parsing, so every error, var `:line`
+  and caret after it was one line early, in `run`, `format` and `to-clj`
+  alike. A BOM and a shebang are trivia now; nothing is edited before
+  parsing.
 
 *Phase 1 of the 2026-09-26 remediation — where the one reader disagreed with
 Clojure.*

@@ -415,21 +415,12 @@
       (is (str/includes? (str out) "must be a directory")))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue (C2): a parse error in a shebang'd script reported the wrong
-;; line and highlighted the shebang line. The parser sees preamble-stripped
-;; source (positions relative to that), but error display used the original,
-;; so "line 1, col 4" pointed the caret at `#!/usr/bin/env ...`. Fix: display
-;; the same preamble-stripped source the parser parsed.
+;; Scar tissue (C2; M13): a parse error in a shebang'd script reported the
+;; wrong line and highlighted the shebang line. The first fix displayed the
+;; preamble-stripped source the parser saw. Since Phase 2 of the 2026-09-26
+;; remediation the parser sees the text as written — the shebang is trivia —
+;; so the display is the source itself and the line is the file's own.
 ;; ---------------------------------------------------------------------------
-
-(deftest error-source-strips-preamble-for-display
-  (let [error-source #'cli/error-source]
-    (testing "shebang line removed so caret/line align with the parser's view"
-      (is (= "def(x)" (error-source "#!/usr/bin/env meme run\ndef(x)"))))
-    (testing "ordinary source is unchanged (identity for no-preamble files)"
-      (is (= "(foo bar)" (error-source "(foo bar)"))))
-    (testing "non-string passes through untouched"
-      (is (nil? (error-source nil))))))
 
 (deftest run-shebang-error-points-at-code-not-shebang
   (testing "a parse error in a shebang'd script highlights the code line, not the shebang"
@@ -603,15 +594,15 @@
              (render identity "#!/usr/bin/env bb\n" "a.m1clj" "a.m1clj"))))
     (testing "a converter (out-path not= path) drops the preamble"
       (is (= "" (render identity "#!/usr/bin/env bb\n" "a.m1clj" "a.clj"))))
-    (testing "the transform never sees the preamble, so it cannot re-emit it"
+    (testing "the transform sees the text as written, and nothing is prepended"
+      ;; Since Phase 2 of the 2026-09-26 remediation a shebang is trivia the
+      ;; guest writes back itself (M13), so there is no preamble to re-attach.
       (let [seen (atom nil)]
         (render (fn [s] (reset! seen s) s) "#!/usr/bin/env bb\nbody\n" "a" "a")
-        (is (= "body\n" @seen))))
+        (is (= "#!/usr/bin/env bb\nbody\n" @seen))))
     (testing "a BOM is a preamble too — F18 was never shebang-specific"
       (is (= "﻿" (render identity "﻿" "a.m1clj" "a.m1clj"))))
-    (testing "even a transform that wrongly re-emits the preamble cannot double it"
-      ;; The structural guarantee: the body is what goes in, so there is
-      ;; nothing for a misbehaving guest to echo back.
+    (testing "a transform that echoes its input yields it once"
       (is (= "#!/usr/bin/env bb\nbody\n"
              (render identity "#!/usr/bin/env bb\nbody\n" "a" "a"))))
     (testing "idempotent: feeding the render back in produces the same bytes"

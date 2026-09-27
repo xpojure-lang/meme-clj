@@ -74,45 +74,34 @@
        (is (some? (:form-shape api/lang-map))))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue (RC3b / F18): `format-m2clj`'s no-forms branch returns the
-;; preamble-STRIPPED body, not the raw argument.
+;; Scar tissue (RC3b / F18; M13). The reader stripped a BOM and a shebang
+;; before parsing and `meme format` put them back; the no-forms branch handed
+;; its argument straight back, so a shebang-only file doubled on every run
+;; (F18), and every line number after a shebang was one short (M13). Since
+;; Phase 2 of the 2026-09-26 remediation they are trivia: the writer keeps
+;; them, exactly once, and nothing is prepended.
 ;;
-;; Every other branch parses `(strip-source-preamble source)` and so returns
-;; text with no BOM/shebang. The no-forms branch handed `source` straight
-;; back, which made the function's contract depend on whether the file
-;; happened to contain a form. `meme format` re-attaches the preamble, so on
-;; a shebang-only file it wrote shebang+shebang — and again on the next run,
-;; until the file no longer parsed.
-;;
-;; Sovereign: this is m2clj's own copy of the fix, deliberately not shared
-;; with m1clj or clj-lang. m2clj's parse of the body differs (bare parens are
-;; list literals here), so the two langs can diverge on what "no forms" means
-;; without either having to move.
+;; Sovereign: the other guests carry the same row in their own api tests.
 ;; ---------------------------------------------------------------------------
 
-(deftest format-m2clj-no-forms-branch-drops-the-preamble
-  (testing "a shebang-only file formats to the empty body"
-    (is (= "" (api/format-m2clj "#!/usr/bin/env bb\n" nil))))
-  (testing "a BOM-only file too — this was never shebang-specific"
-    (is (= "" (api/format-m2clj "﻿" nil))))
-  (testing "a preamble followed by form-less trivia keeps the trivia only"
-    (is (= "; note\n" (api/format-m2clj "#!/usr/bin/env bb\n; note\n" nil))))
-  (testing "the no-forms contract matches the branch that DOES have forms"
-    (is (= "println(1)" (api/format-m2clj "#!/usr/bin/env bb\nprintln(1)\n" nil))))
-  (testing "a bare paren IS a form in m2clj, so it takes the other branch"
-    ;; The sovereign discrimination: this input has no forms in m1clj (it is
-    ;; a parse error there) and one form here.
-    (is (= "(1 2 3)" (api/format-m2clj "#!/usr/bin/env bb\n(1 2 3)\n" nil))))
+(deftest format-m2clj-keeps-the-preamble-as-trivia
+  (testing "a file of nothing but a preamble comes back as written"
+    (doseq [src ["#!/usr/bin/env bb\n" "\uFEFF" "\uFEFF#!/usr/bin/env bb\n"
+                 "#!/usr/bin/env bb\n; note\n"]]
+      (is (= src (api/format-m2clj src nil)) (pr-str src))))
+  (testing "with a form, the preamble is written once, in front of it"
+    (is (= "#!/usr/bin/env bb\nprintln(1)" (api/format-m2clj "#!/usr/bin/env bb\nprintln(1)\n" nil)))
+    (is (= "\uFEFF#!/usr/bin/env bb\nprintln(1)"
+           (api/format-m2clj "\uFEFF#!/usr/bin/env bb\nprintln(1)\n" nil))))
   (testing "a form-less file with no preamble is returned unchanged"
     (doseq [src ["" "\n   \n" "; one\n; two\n"]]
       (is (= src (api/format-m2clj src nil)) (pr-str src))))
   (testing "a discard-only file is form-less, like a comment-only one"
     ;; RC3a made a discard a printed child, so this file stopped being
-    ;; form-less. Since Phase 2 of the 2026-09-26 remediation a discard is
-    ;; trivia, and a file of nothing but trivia is returned unchanged.
+    ;; form-less. Since Phase 2 a discard is trivia, and a file of nothing
+    ;; but trivia is returned unchanged.
     (is (= "#_a\n" (api/format-m2clj "#_a\n" nil))))
-
   (testing "idempotent — feeding the output back in is a no-op"
-    (doseq [src ["#!/usr/bin/env bb\n" "; one\n" "#_a\n" ""]]
+    (doseq [src ["#!/usr/bin/env bb\n" "#!/usr/bin/env bb\nprintln(1)\n" "; one\n" "#_a\n" ""]]
       (let [once (api/format-m2clj src nil)]
         (is (= once (api/format-m2clj once nil)) (pr-str src))))))

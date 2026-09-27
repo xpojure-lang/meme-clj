@@ -27,15 +27,6 @@
   [code]
   (throw (ex-info "" {::exit code})))
 
-(defn- error-source
-  "Source to render in a parse-error display. Every eval/format/transpile
-   path parses the *preamble-stripped* source (BOM + shebang removed), so the
-   parser's reported line/col are relative to that. Displaying the original
-   would put the caret on the shebang line and report the wrong line; show the
-   same string the parser saw so the caret lands on the offending token.
-   Identity for ordinary files (no BOM, no shebang)."
-  [src]
-  (if (string? src) (stages/strip-source-preamble src) src))
 
 ;; ---------------------------------------------------------------------------
 ;; File utilities
@@ -113,42 +104,39 @@
 ;; Generic file processor
 ;; ---------------------------------------------------------------------------
 
+(defn- converted
+  "What a converter writes: its output without the leading BOM and shebang
+   line. A new extension makes an interpreter line wrong, so `to-clj`,
+   `to-m1clj` and `transpile` drop it; `format` keeps the file's identity and
+   writes both back."
+  [text]
+  (-> text stages/strip-bom stages/strip-shebang))
+
 (defn- render-output
   "The exact bytes one input file becomes — a pure function of the source.
    No I/O and no writes, so `--check` and `--stdout` route through this and
    never reach a writer.
 
    `out-path` is where the result would be written (equal to `path` for an
-   in-place command like `format`). The leading BOM/#!-shebang preamble is
-   re-emitted only when the file keeps its identity — same path, therefore
-   same extension, so an executable .m1clj script keeps its shebang. A
-   converter changes the extension and the now-wrong preamble is
-   intentionally dropped. The decision is derived from the paths rather
-   than from which command is running, so there is one rule instead of a
-   per-command flag that has to be kept in sync.
+   in-place command like `format`). A BOM and a `#!` shebang line are trivia
+   the writers keep like any other, so an executable .m1clj script keeps its
+   shebang through `format`. A converter changes the extension, and there the
+   interpreter line is wrong: it is dropped from the output. The decision is
+   derived from the paths rather than from which command is running, so there
+   is one rule instead of a per-command flag that has to be kept in sync.
 
-   The transform receives the preamble-STRIPPED body. Every guest's
-   `format-*` strips the preamble itself before parsing, and its no-forms
-   branch handed the argument straight back — preamble included — which
-   `(str preamble …)` then doubled on every run (F18). Passing the body
-   makes that arithmetic impossible whatever the transform returns, and it
-   is why this holds on `--stdout` too, where no path comparison could ever
-   have helped.
-
-   The trailing newline belongs to the formatted BODY, not to the
-   concatenation, and is added only when the body does not already end in
+   The trailing newline belongs to the BODY — the output after any BOM and
+   shebang — and is added only when the body is not empty and does not end in
    one. Appending unconditionally grew every form-less file by one byte per
-   run — its body is its own trailing-newline-terminated trivia — so
-   `--check` on such a file never converged. Deciding on the concatenation
-   instead would put a newline after a BOM-only file's BOM, editing a file
-   that has nothing to format."
+   run, so `--check` on such a file never converged; deciding on the whole
+   output would put a newline after a BOM-only file's BOM."
   [transform src path out-path]
-  (let [[preamble body] (stages/split-source-preamble src)
-        formatted (transform body)
-        formatted (if (or (= "" formatted) (str/ends-with? formatted "\n"))
-                    formatted
-                    (str formatted "\n"))]
-    (str (when (= path out-path) preamble) formatted)))
+  (let [formatted (transform src)
+        body (converted formatted)
+        out (if (= path out-path) formatted body)]
+    (if (or (= "" body) (str/ends-with? out "\n"))
+      out
+      (str out "\n"))))
 
 (defn- check-output-collisions!
   "Fail the whole batch before ANY write when two inputs map to one output
@@ -245,7 +233,7 @@
                     ;; `Error:` blocks, so with several failures you could
                     ;; not tell which file each one came from.
                     (println (str "Error in " path ":"))
-                    (println (errors/format-error e (error-source src))))
+                    (println (errors/format-error e src)))
                   :fail))))
           results (doall (map process-one expanded))
           total   (count results)
@@ -376,7 +364,7 @@
          ;; CLI error. Matches the REPL, which already catches Throwable.
          (catch Throwable e
            (binding [*out* *err*]
-             (println (errors/format-error e (error-source source))))
+             (println (errors/format-error e source)))
            (cli-exit! 1)))))
 
 (defn repl
@@ -554,12 +542,12 @@
                 (if error
                   (binding [*out* *err*]
                     (println (str "Error in " path ":"))
-                    (println (errors/format-error error (error-source src)))
+                    (println (errors/format-error error src))
                     :fail)
                   (let [out-path (out-path-for path)
                         out-file (io/file out-path)]
                     (.mkdirs (.getParentFile out-file))
-                    (spit out-file (str text "\n"))
+                    (spit out-file (str (converted text) "\n"))
                     (println (str path " → " out-path))
                     :ok))))
             results (doall (map process-one expanded))

@@ -270,3 +270,24 @@
     (when (zero? start)
       (pratt/advance! engine 1)
       (pratt/make-trivia-token! engine :bom start))))
+
+(defn shebang-consumer
+  "`#!` consumer. `#!` starts a line comment wherever it is written, as in
+   Clojure's reader; the one at the very start of the source — offset 0, or
+   right after a BOM there — is the shebang, typed `:shebang` so a writer that
+   changes a file's extension can drop the interpreter line. A `#` not
+   followed by `!` returns nil, which stops skip-trivia! and leaves it to the
+   dispatch. Trivia rather than text stripped before parsing, so every
+   position indexes the text the user wrote (M13)."
+  [engine]
+  (let [start (pratt/cursor engine)
+        source (pratt/source-str engine)
+        len (pratt/source-len engine)]
+    (when (and (< (inc start) len) (= \! (.charAt ^String source (inc start))))
+      (let [end (loop [i (+ start 2)]
+                  (if (or (>= i len) (newline-char? (.charAt ^String source i)))
+                    i
+                    (recur (inc i))))
+            head? (or (zero? start) (and (= 1 start) (= \uFEFF (.charAt ^String source 0))))]
+        (pratt/set-pos! engine end)
+        (pratt/make-trivia-token! engine (if head? :shebang :comment) start)))))

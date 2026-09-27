@@ -224,25 +224,21 @@ The codebase has four layers:
 - **`meme.*`** — Shared runtime infrastructure (`meme.registry`, `meme.loader`) and app tier (`meme.cli`).
 
 The pipeline has composable stages (composed by `meme.tools.clj.stages`), each a `ctx → ctx` function with a `step-` prefix:
-1. **strip-source-preamble** — strip a leading UTF-8 BOM and a `#!` shebang line
-   from `:source` (for executable scripts), BOM first then shebang. Defined in
-   `meme.tools.clj.stages` as `(-> source strip-bom strip-shebang)`; called before
-   the core pipeline by `meme.tools.clj.run`, `meme.tools.clj.parser.api`, and
-   `meme.cli`. (The `format` path instead uses the sibling `split-source-preamble`,
-   which returns `[preamble body]` so the preamble can be re-emitted verbatim.)
-2. **step-parse** (`meme.tools.parser` driven by a lang-supplied grammar) — unified
+1. **step-parse** (`meme.tools.parser` driven by a lang-supplied grammar) — unified
    scanlet-parselet Pratt parser → lossless CST. Scanning (character dispatch, trivia)
    and parsing (structure) are both defined in the grammar spec. Reads directly from
-   source string. Requires `:grammar` in `:opts` — no implicit default.
-3. **step-read** (`meme.tools.clj.ast.build` → `meme.tools.clj.ast.lower`) — lowers CST to Clojure forms through the AST; the one reader. Value
+   source string. Requires `:grammar` in `:opts` — no implicit default. A UTF-8 BOM
+   and a `#!` shebang line at the start of the source are trivia tokens, so the
+   source is never edited before parsing and every position indexes it as written.
+2. **step-read** (`meme.tools.clj.ast.build` → `meme.tools.clj.ast.lower`) — lowers CST to Clojure forms through the AST; the one reader. Value
    resolution delegated to `meme.tools.clj.resolve`. No `read-string` delegation.
    Reader conditionals preserved as reader-conditional records (native
    `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional`
    polyfill on ClojureScript).
-4. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes the
+3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes the
    platform branch of `#?`/`#?@` for eval paths. Tooling paths skip this step.
    Supports `:platform` opt and `:default` fallback.
-5. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — syntax-quote AST nodes →
+4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — syntax-quote AST nodes →
    plain Clojure forms. Only needed before eval, not for tooling.
    `meme.tools.clj.stages/run` intentionally omits stages 4–5, returning AST
    nodes for tooling access.

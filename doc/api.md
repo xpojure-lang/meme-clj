@@ -531,9 +531,7 @@ Plain-forms convenience wrapper around `step-expand-syntax-quotes` that doesn't 
 (meme.tools.clj.stages/strip-shebang source)
 ```
 
-Remove a leading `#!` line from a source string. Invoked by runtime paths before `step-parse` so executable scripts (`#!/usr/bin/env bb meme run`) parse cleanly. Handles both `\n` and `\r\n` line endings. Returns the source unchanged if it does not start with `#!`.
-
-(`#!` is also valid Clojure-line-comment syntax, so the strip is conservative — it removes only a single leading line, never an interior `#!`.)
+Remove a leading `#!` line from a string. The reader never calls it: a shebang is trivia, and `#!` anywhere starts a line comment, as in Clojure. A writer dropping the interpreter line from its output uses it — `meme`'s converters do, since a new extension makes the line wrong. Handles both `\n` and `\r\n` line endings. Returns the string unchanged if it does not start with `#!`.
 
 ### strip-bom
 
@@ -541,7 +539,7 @@ Remove a leading `#!` line from a source string. Invoked by runtime paths before
 (meme.tools.clj.stages/strip-bom source)
 ```
 
-Remove a single leading UTF-8 BOM (`﻿`) from a source string. Invoked by runtime paths before `step-parse` so files saved with a BOM by Windows editors parse cleanly. Returns the source unchanged when no BOM is present. For most callers, prefer `strip-source-preamble`, which composes BOM and shebang stripping in the right order.
+Remove a single leading UTF-8 BOM (`﻿`) from a string. The reader never calls it: a BOM at the start of the source is trivia. A writer dropping it from its output uses it, before `strip-shebang`. Returns the string unchanged when no BOM is present.
 
 ### run
 
