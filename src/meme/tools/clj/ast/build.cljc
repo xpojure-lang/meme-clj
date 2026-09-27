@@ -29,8 +29,18 @@
 (defn- tok-pos [tok]
   (when tok (select-keys tok [:line :col])))
 
+(defn- leading-token
+  "The node's own first token in source order. A node spelled with a prefix
+   and a delimiter (`#?` + `(`, `#:a` + `{`) owns both, and whatever was
+   written in front of the node rides on the prefix. Ordering the fields by
+   name instead of by offset took the delimiter and deleted the comment (C1)."
+  [node]
+  (let [toks (keep #(get node %) [:token :ns :open])]
+    (when (seq toks)
+      (apply min-key :offset toks))))
+
 (defn- node-pos [node]
-  (or (tok-pos (or (:token node) (:open node) (:ns node)))
+  (or (tok-pos (leading-token node))
       {:line 1 :col 1}))
 
 (defn- trivia-from
@@ -228,12 +238,9 @@
       (errors/meme-error "Maximum nesting depth exceeded" (node-pos node))))
   (let [opts (update opts ::depth (fnil inc 0))
         pos  (node-pos node)
-        ;; CST nodes themselves don't carry trivia — trivia rides on tokens.
-        ;; For collection nodes we attach the trivia from the open delimiter.
-        open-tok (:open node)
-        token-tok (:token node)
-        leading-tok (or token-tok open-tok (:ns node))
-        trivia (trivia-from leading-tok)]
+        ;; CST nodes themselves don't carry trivia — trivia rides on tokens,
+        ;; and a node's leading trivia rides on its first one.
+        trivia (trivia-from (leading-token node))]
     (attach-skipped-discards
      (case (:node node)
 

@@ -1849,3 +1849,36 @@
     (is (= [[nil 1 nil]] (read-forms-cst "[nil 1 nil]")))
     (is (= [[nil nil]]   (lang/m1clj->forms "[nil #_x nil]")))
     (is (= [nil]         (lang/m1clj->forms "#_x nil")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C1, 2026-09-26 review): nothing but whitespace between `#?`
+;; or `#:ns` and its delimiter, as in Clojure.
+;;
+;; Clojure's reader allows whitespace (commas included) between the prefix
+;; and the delimiter and rejects anything else: `#? ;c` + newline + `(:clj 1)`
+;; is "read-cond body must be a list". The toolkit accepted the comment and
+;; moved it in front of the prefix. Once trivia is taken from the prefix,
+;; which is the first token in source order, a comment there has no owner at
+;; all, so the parser rejects it with Clojure's messages.
+;; ---------------------------------------------------------------------------
+
+(deftest only-whitespace-between-a-prefix-and-its-delimiter
+  (let [readers [["m1clj" lang/m1clj->forms] ["clj" clj-parser/clj->forms]]]
+    (testing "whitespace and commas are allowed"
+      (doseq [[guest read] readers
+              src ["#? (:clj 1)" "#?,(:clj 1)" "#?@ (:clj [1])" "#:a {:b 1}" "#:a,{:b 1}" "#:: {:b 1}"]]
+        (is (= 1 (count (read src))) (str guest ": " src))))
+    (testing "a comment is rejected with Clojure's message"
+      (doseq [[guest read] readers
+              [src msg] [["#? ;c\n(:clj 1)"      #"read-cond body must be a list"]
+                         ["#?@ ;c\n(:clj [1])"   #"read-cond body must be a list"]
+                         ["#:a ;c\n{:b 1}"       #"Namespaced map must specify a map"]
+                         ["#:: ;c\n{:b 1}"       #"Namespaced map must specify a map"]]]
+        (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) msg (read src))
+            (str guest ": " (pr-str src)))))
+    #?(:clj
+       (testing "differential: clojure.core draws the same line"
+         (doseq [src ["#? (:clj 1)" "#?,(:clj 1)" "#:a {:b 1}" "#:a,{:b 1}"]]
+           (is (some? (read-string {:read-cond :allow} src)) src))
+         (doseq [src ["#? ;c\n(:clj 1)" "#:a ;c\n{:b 1}"]]
+           (is (thrown? Exception (read-string {:read-cond :allow} src)) src))))))

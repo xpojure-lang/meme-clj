@@ -130,28 +130,15 @@
    [:m2-fmt    :m2clj :m2clj [30 80] #(m2/format-m2clj %1 {:width %2})]
    [:m2-to-clj :m2clj :clj   nil     (fn [s _] (m2/m2clj->clj s))]])
 
-(def ^:private all-writers (set (map first writers)))
-
 ;; ---------------------------------------------------------------------------
 ;; Corpus tier
 ;; ---------------------------------------------------------------------------
 
 (def ^:private corpus-known-bad
   "file → finding, for every clj-source writer (`:clj-fmt`, `:to-m1clj`,
-   `:to-m2clj`)."
-  {"src/meme/tools/clj/ast/lower.cljc"                              :C1
-   "src/meme/tools/clj/forms.cljc"                                  :C1
-   "src/meme/tools/clj/lex.cljc"                                    :C1
-   "src/meme/tools/clj/resolve.cljc"                                :C1
-   "test/vendor/malli/src/malli/clj_kondo.cljc"                     :C1
-   "test/vendor/malli/src/malli/core.cljc"                          :C1
-   "test/vendor/malli/src/malli/dev/cljs.cljc"                      :C1
-   "test/vendor/malli/src/malli/dev/cljs_kondo_preload.cljc"        :C1
-   "test/vendor/malli/src/malli/experimental.cljc"                  :C1
-   "test/vendor/malli/test/malli/generator_test.cljc"               :C1
-   "test/vendor/specter/src/clj/com/rpl/specter.cljc"               :C1
-   "test/vendor/specter/src/clj/com/rpl/specter/impl.cljc"          :C1
-   "test/vendor/specter/test/com/rpl/specter/core_test.cljc"        :C1})
+   `:to-m2clj`). Empty: C1 was the last loss the corpus shows (40 comment
+   lines in 13 files, closed in Phase 0)."
+  {})
 
 (defn- files-under [dir re]
   (->> (file-seq (io/file dir))
@@ -223,16 +210,7 @@
 (def ^:private mutation-known-bad
   "seed → {finding #{writer}}. Every seed absent here conserves under every
    writer and every insertion."
-  (let [rc {:C1 all-writers}]
-    {"[1 #?(:clj 2 :cljs 3)]" rc
-     "[1 #?@(:clj [2 3])]"    rc
-     "(f #?(:clj 1) 2)"       rc
-     "{:a #?(:clj 1)}"        rc
-     "[1 #:user{:a 1}]"       rc
-     "[1 #::{:a 1}]"          rc
-     "#?(:clj 1)"             rc
-     "#:user{:a 1 :b 2}"      rc
-     ;; A comment between the stacked markers (`#_` ;; zz `#_ a b`).
+  {;; A comment between the stacked markers (`#_` ;; zz `#_ a b`).
      "[#_ #_ a b c]"          {:H4 #{:clj-fmt :to-m1clj :to-m2clj}}
      ;; `(#_zz)` has no m1clj spelling while `#_` is a parsed node: m1clj's
      ;; `()` admits a comment but not a discard, so the writer drops it.
@@ -250,7 +228,7 @@
                                :G1-1 #{:m1-to-clj :m2-to-clj}}
      "(map #(f % 1) xs)"      {:M6 #{:to-m1clj :to-m2clj}
                                :D4 #{:m1-fmt :m2-fmt :m1-to-clj :m2-to-clj}
-                               :G1-1 #{:m1-to-clj :m2-to-clj}}}))
+                               :G1-1 #{:m1-to-clj :m2-to-clj}}})
 
 (defn- insertion-points
   "Offsets where text can go without landing inside a string, a comment or a

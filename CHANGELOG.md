@@ -109,6 +109,13 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Changed
 
+- **Only whitespace may separate `#?` / `#?@` / `#:ns` from its delimiter**,
+  as in Clojure. `#? (:clj 1)` and `#:a ,{:b 1}` still read. A comment there —
+  `#? ;c` + newline + `(:clj 1)` — is now "read-cond body must be a list" or
+  "Namespaced map must specify a map", Clojure's messages. It used to be
+  accepted and moved in front of the prefix; with the node's trivia taken from
+  its first token, it would have had no owner at all.
+
 - **Reader-conditional branches are selected by key presence and position**
   (F9). **Announced semantics change.** The matched value was derived with
   `or`, which returns nil for a branch whose value IS `nil` or `false`, so the
@@ -127,6 +134,17 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   that is a different, documented seam at the language-agnostic tier.
 
 ### Fixed
+
+*Phase 0 of the 2026-09-26 remediation (`doc/remediation-plan-2026-09-26.md`).*
+
+- **A comment directly before `#?(`, `#?@(`, `#:ns{` or `#::{` is no longer
+  deleted** (C1). Every writer did it — `format`, `to-clj`, `to-m1clj`, in all
+  three guests — and `meme format` writes in place: 40 comment lines in 13
+  files of the vendored libraries and this repo's own sources. These nodes are
+  spelled with two tokens, and the comment rides on the first, the prefix;
+  `ast/build` took the node's trivia from the delimiter because it tried the
+  fields in a fixed order. Trivia and position now come from the node's first
+  token by source offset, so the node's `:pos` is the `#?`, not the `(`.
 
 *Tier 1 of the 2026-09-17 second-opinion review — the two data-loss findings.*
 

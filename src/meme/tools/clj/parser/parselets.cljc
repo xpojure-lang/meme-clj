@@ -30,6 +30,18 @@
   (let [raw (:raw tok)]
     {:splicing? (and (>= (count raw) 3) (= "#?@" (subs raw 0 3)))}))
 
+(defn- only-whitespace-before-delimiter
+  "Clojure allows whitespace (commas included) between `#?` or `#:ns` and
+   its delimiter, and nothing else. The generic factory skips all trivia
+   there, so the Clojure rule is applied here: anything but whitespace
+   between the two tokens is an error, with Clojure's message. A comment
+   there would otherwise have no owner — the node's leading trivia rides on
+   the prefix, which comes first."
+  [node message]
+  (if (some #(not (#{:whitespace :newline} (:type %))) (:trivia/before (:open node)))
+    (pratt/cst :error {:token (:open node) :message message})
+    node))
+
 ;; ---------------------------------------------------------------------------
 ;; Tilde scanlet
 ;; ---------------------------------------------------------------------------
@@ -181,23 +193,22 @@
               (let [end (lex/consume-keyword source len next-pos)]
                 (pratt/set-pos! engine end)
                 (let [tok (pratt/make-token! engine :namespaced-map start)]
-                  ((pratt/nud-prefixed-delimited :namespaced-map \{ :open-brace \} :close-brace)
-                   engine tok)))
+                  (only-whitespace-before-delimiter
+                    ((pratt/nud-prefixed-delimited :namespaced-map \{ :open-brace \} :close-brace)
+                     engine tok)
+                    "Namespaced map must specify a map")))
 
               ;; #? or #?@
               (= next-ch \?)
-              (let [after-q (+ start 2)]
-                (if (and (< after-q len) (= (.charAt source after-q) \@))
-                  (do (pratt/set-pos! engine (+ start 3))
-                      (let [tok (pratt/make-token! engine :reader-cond start)]
-                        ((pratt/nud-prefixed-delimited :reader-cond \( :open-paren \) :close-paren
-                                                      reader-cond-extra)
-                         engine tok)))
-                  (do (pratt/set-pos! engine (+ start 2))
-                      (let [tok (pratt/make-token! engine :reader-cond start)]
-                        ((pratt/nud-prefixed-delimited :reader-cond \( :open-paren \) :close-paren
-                                                      reader-cond-extra)
-                         engine tok)))))
+              (let [after-q (+ start 2)
+                    splicing? (and (< after-q len) (= (.charAt source after-q) \@))]
+                (pratt/set-pos! engine (if splicing? (+ start 3) (+ start 2)))
+                (let [tok (pratt/make-token! engine :reader-cond start)]
+                  (only-whitespace-before-delimiter
+                    ((pratt/nud-prefixed-delimited :reader-cond \( :open-paren \) :close-paren
+                                                  reader-cond-extra)
+                     engine tok)
+                    "read-cond body must be a list")))
 
               ;; #= — Clojure reader's read-eval form. Not a real tagged
               ;; literal; meme rejects it because we don't support eval at

@@ -1160,3 +1160,31 @@
     (doseq [src ["[#_#_ 1 2 3]" "[#_#_#_ 1 2 3 4]" "#_#_a b c" "{:a 1 #_#_ :b 2 :c 3}"]]
       (let [once (lang/format-m1clj src {})]
         (is (= once (lang/format-m1clj once {})) (str "not idempotent: " src))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (C1, 2026-09-26 review): a comment directly before `#?(`,
+;; `#?@(`, `#:ns{` or `#::{` was deleted by every writer in every guest.
+;;
+;; These nodes are spelled with two tokens, a prefix (`#?`, `#:a`) and a
+;; delimiter. The comment rides on the prefix, the first token in source
+;; order; `ast/build` took the node's trivia from the delimiter instead,
+;; because it tried `:open` before `:ns`. 40 comment lines in 13 files of the
+;; vendored libraries and this repo were lost that way. The fix takes trivia
+;; and position from the first token by source offset, whatever the field.
+;; ---------------------------------------------------------------------------
+
+(deftest comment-before-a-prefixed-delimiter-survives
+  (doseq [[guest fmt] [["m1clj" #(lang/clj->m1clj %)]
+                       ["m2clj" #(m2/clj->m2clj %)]
+                       ["clj"   #(clj-lang/format-clj % {})]]
+          src ["[1\n ;; why\n #?(:clj 2)]"
+               "[1\n ;; why\n #?@(:clj [2])]"
+               "[1\n ;; why\n #:user{:a 1}]"
+               "[1\n ;; why\n #::{:a 1}]"
+               ";; why\n#?(:clj 2)"]]
+    (is (str/includes? (fmt src) ";; why") (str guest ": " (pr-str src))))
+  (testing "the m1clj formatter keeps it too"
+    (is (str/includes? (lang/format-m1clj "[1\n ;; why\n #?(:clj 2)]" {}) ";; why")))
+  (testing "the node's position is the prefix, not the delimiter"
+    (let [node (-> (lang/clj->ast "[1\n  #?(:clj 2)]") :children first :children second)]
+      (is (= {:line 2 :col 3} (:pos node))))))
