@@ -22,8 +22,9 @@
 |---|---|---|
 | 0 | Landed: checkpoint (D-1, with T3), gates G1–G5, C1, C2, H8/M20/M21, T1/T2; its adversarial review's findings closed (item 8 below) | `c7519ff` checkpoint, `2143818` G1, `358579f` C1, `e79e8aa` C2, `5e38aec` H8/M20/M21, `da1079e` G5, `c2c5315` G2–G4, `f7ac9e6` review |
 | 1 | Landed: one reader (`cst-reader` deleted; `step-read` is build → lower), P1-1, M5, M8, AST-10, AST-11 (by deletion), AST-12, READ-14, H1 in part, `:read-cond` refused by `clj->forms`; its adversarial review's findings closed (Phase 1 item 8 below) | `d1e7f07` one reader, `4380e4e` review |
-| G6 | Landed between Phases 1 and 2: the structural differential gate (item below) | the G6 commit |
-| 2–8 | Not started | — |
+| G6 | Landed between Phases 1 and 2: the structural differential gate (item below) | `037d794` |
+| 2 | Landed: a discard is trivia (I2: H4, H5, M1, M2, M4, R6, C4, D4 and H1's residual, G1-1, G1-2), M6, M13, the I3 census in build; C5 closed ahead of Phase 7; its adversarial review's findings closed (Phase 2 item 9 below) | `bc4e90b` I2, `501bc9c` M13, `937cb96` I3, `ed8f066` review |
+| 3–8 | Not started | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
 plans. Each changes what a later phase has to do.
@@ -229,6 +230,69 @@ review found: any prefix operator, and metadata, over a conditional with no
 branch) and AST-12 (Phase 3); DIFF-6 and SQ-7 (Phase 6). One rule is not a
 finding: a `~` that no backtick consumes is refused when read, by design,
 where Clojure reads a call to the unbound `clojure.core/unquote`.
+
+Corrections measured while executing Phase 2.
+
+1. **G6 came first.** Built between Phases 1 and 2 at the owner's request,
+   it guarded the phase: its M1, H5 and D4 rules explained 198 rows before
+   and none after, and it caught a regression the work introduced (a `#()`
+   hidden in a discard before a `#()`'s `)` was accepted).
+2. **Where a discard is written back had to follow the source.** Placing a
+   discard as trivia glued `#_(defn old …)` onto the next form. The printers
+   follow the line breaks recorded after a discard — a space, a line break,
+   or a blank line — counted through into the next discard's own leading
+   trivia (review R1). The layout engine writes indentation only before
+   text, so a blank line is empty at any depth.
+3. **A head-first call's leading trivia lives on its head.** `f(x)` has no
+   token before `f`, so build hangs a discard parked on a call on its head
+   (`hang-leading`), and the printers hoist trivia from the whole head spine
+   (`spine-trivia`). That also fixed a pre-existing layout break for a
+   comment before a chained call, `f(x)(y)`.
+4. **The root needed its own rule.** A discard after the last form rides on
+   the root: `split-units` hands such discards to the runner and the REPL as
+   units, `cst->ast` treats a top-level discard node as root trailing
+   trivia, and the top-level writer prints them. A discard-only file is
+   form-less, like a comment-only one.
+5. **Visible changes**, announced in the CHANGELOG: `(#_a f x)` converts to
+   m1clj as `#_a f(x)`, `(#_a)` keeps its discard, m1clj reads `(#_x)` as
+   `()`, and `#_#_a b c` formats on one line.
+6. **C5 closed here**, ahead of Phase 7: m2clj collapses a quote only when
+   nothing written around it is lost, and its bare-paren spelling writes the
+   list's leading trivia (review R3).
+7. **M13 went further than planned.** A second `#!` line had worked only by
+   accident — stripping line 1 slid it to offset 0 — so `#!` now starts a
+   line comment anywhere, as in Clojure's reader, and the first one is the
+   shebang. The library converters keep a shebang; `meme`'s converting
+   commands drop it through one rule, `converted`, which `transpile`'s own
+   write loop now shares. `strip-source-preamble` and `split-source-preamble`
+   are removed. A BOM takes no column (review R6).
+8. **The census found nothing** once Phase 2's sites were closed. It runs on
+   every read the JVM suite makes, and counts duplicates since the review
+   (G-2).
+9. **Phase 2's adversarial review** found no discard error, `#()` arity,
+   REPL or mid-file `#!` divergence from Clojure across 60+ positions, and
+   reproduced six defects and two blind spots, fixed in the review commit,
+   each with a scar measured failing on `937cb96`:
+   - **R2 (high)** — m2clj wrote `(f #_x)` as `(f#_x)`, the symbol `f#_x`:
+     its close-trivia spacing took a bare paren for a call, whose head sits
+     outside the parens.
+   - **R5** — `m1clj->clj` of a `#()` with a non-call body built `(fn …)`
+     from the body alone, so a `%` in a discard, which the reader now counts,
+     was not counted. `ast.lower/anon-fn-signature` is shared now.
+   - **R1** — consecutive discards were joined onto one line (item 2).
+   - **R3** — C5's last case (item 6).
+   - **R4** — a form-less BOM-and-shebang file kept its shebang through the
+     converters: the BOM was written as a line of its own.
+   - **R6** — a BOM took a column (item 7).
+   - **G-1** — G1 never inserted between a prefix operator and its operand
+     and had no one-element quoted list; it does now, and fails with R2/R3's
+     losses on `937cb96`. **G-2** — the census compared sets (item 8).
+
+   Two pre-existing items move to Phase 5 (I6, lexing and incompleteness
+   stated once): a char literal ends early at `#!` or `#_` — `\a#!c` reads
+   `\a` then a comment, where Clojure's token rule makes it one invalid token
+   — and `[#_]` is incomplete to the REPL where Clojure reports the stray
+   `]`.
 
 ## Contents
 
@@ -561,7 +625,7 @@ live on `main` until Phase 2 lands. See decision D-1.
 | **4** | I5: evaluation is `load` | C6, H3 (compiler), H7, M19, M24, M25 | M | 3 |
 | **5** | I6: lexing stated once | H2, H9, H12, M14, M15, M26, lexical lows | M | 1 |
 | **6** | I7: host delegation | H10, H13, M18, M23, SQ-7, DIFF-6 | S–M | 1 |
-| **7** | I4: lossless notation | C5, M7, M9, M10, M11, M12 | M | 2 |
+| **7** | I4: lossless notation | M7, M9, M10, M11, M12 (C5 closed in Phase 2) | M | 2 |
 | **8** | Docs, tests, CI | D1, D2, D4, the DOC/TEST/CI lows, the RT lows | S | all |
 
 Why this order:
@@ -788,7 +852,8 @@ rows.
    - Numbers consume a maximal `symbol-char?` run and are classified
      afterwards; delete `number-char?`.
    - A char literal is `\`, one character, then a token continuation, then
-     name validation.
+     name validation. (`\a#!c` and `[\a#_x]` are one invalid token each, as
+     in Clojure; today the literal ends at the `#` — Phase 2 review.)
    - Symbols and keywords validate the whole token, rejecting `a::b`, `:a/1`
      and `::a:`.
 2. **One number grammar** with capture groups (`resolve.cljc:195` and the
@@ -803,9 +868,11 @@ rows.
    - `parse-expr` raises "Unmatched delimiter" with the raw character at a
      stray closer (`:494-513`) (M15).
    - `(` at EOF is incomplete (PARSE-10).
+   - `[#_]` and `f(#_)` are an error at the closer, as Clojure reports the
+     stray `]`, not incomplete (Phase 2 review).
    - Delete both `check-closed!` inferences.
 5. **Clojure-parity lows** (decision D-5):
-   - `#!` as a comment mid-file
+   - `#!` as a comment mid-file (done in Phase 2, with M13)
    - `#^` as metadata
    - `##` followed by trivia
    - rejecting `#nil`/`#true` tags and `#<`
@@ -830,7 +897,8 @@ Each change gets its G3 rows.
 ### Phase 7 — Printers change notation only when lossless
 
 Implement I4 in each printer separately (sovereignty):
-- `collapsible?` at the collapse sites: C5, M7.
+- `collapsible?` at the collapse sites: M7. (C5 closed in Phase 2: m2clj
+  collapses a quote only when nothing written around it is lost.)
 - The metadata wrapper at the two bypassing paths: M11, M12.
 - Flat-only alignment: M9.
 - No truncation: M10.
@@ -871,7 +939,7 @@ Every finding in `doc/review-2026-09-26.md` maps to a phase.
 | C2 | 0 | H9 | 5 | M14 | 5 |
 | C3 | 3 | H10 | 6 | M15 | 5 |
 | C4 | 2 (verify 7) | H11 | 3 | M16 | 3 |
-| C5 | 7 | H12 | 5 | M17 | 3 |
+| C5 | 2 (planned 7) | H12 | 5 | M17 | 3 |
 | C6 | 4 | H13 | 6 | M18 | 6 |
 | H1 | 1 + 2 | M1 | 2 | M19 | 4 |
 | H2 | 5 | M2 | 1 + 2 | M20 | 0 |
