@@ -280,6 +280,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/generative_cljs_test` | Cross-platform property-based tests. |
 | `meme/vendor_roundtrip_test` | Vendor roundtrip: real-world Clojure libraries (git submodules in `test/vendor/`) roundtripped per-form through clj→m1clj→clj. JVM only. |
 | `meme/vendor_cross_check_test` | Vendor parity gate: clj-lang's parse output compared against `clojure.core/read-string` on the vendored libraries; baseline 0 divergences. JVM only. |
+| `meme/trivia_conservation_test` | G1 gate: every writer (format, to-clj, to-m1clj, to-m2clj) in every guest conserves comments, `#_` markers and forms — over the vendor corpus and repo sources, and over seeds with trivia inserted at every token boundary. Characterization tier: known losses are rows tagged by finding id. JVM only. |
 | `meme/tools/parser_test` | Generic Pratt parser engine: grammar-driven scanning, precedence, depth guards. |
 | `meme/tools/lexer_test` | Scanlet builders (wrappers that turn consume-fns into scanlet nodes). |
 | `meme/tools/run_test` | Generic run pipeline (grammar-agnostic): the split-units/prepare-unit loop, error paths, custom eval-fn halt semantics. |

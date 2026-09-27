@@ -529,6 +529,15 @@ the batch-by-batch record.*
 
 ### Internal
 
+- **G1, the trivia conservation gate** (`meme.trivia-conservation-test`).
+  Every writer in every guest must hand back every comment and every `#_`
+  marker, and the same forms, over the vendored libraries and this repo's
+  sources, and over small seeds with a comment, a discard and a stacked
+  discard inserted at every token boundary. The census is taken from the CST
+  on both sides. The vendor gates compare forms, not comments, which is how
+  C1 survived four review cycles. Known losses are rows tagged by finding id;
+  a row that stops failing fails the test.
+
 - **`registry/register-string-handler!` is now first-wins.** Previously
   later registrations silently overrode earlier ones — once `m2clj-lang`
   registered an identical `:run` string handler, load order across guests
