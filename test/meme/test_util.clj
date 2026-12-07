@@ -295,6 +295,61 @@
                             (map vector rs native)))})))))))))
 
 ;; ---------------------------------------------------------------------------
+;; The eval reader, against `clojure.core/read` with `:read-cond :allow`
+;; ---------------------------------------------------------------------------
+
+(defn- read-clj-forms-allow
+  "Every form of the file as `clojure.core/load` would read it: `:read-cond
+   :allow`, branches selected for `:clj`. `{:forms […]}` or `{:read-error msg}`."
+  [path]
+  (binding [*read-eval* false]
+    (with-open [rdr (java.io.PushbackReader. (io/reader path))]
+      (loop [forms []]
+        (let [result (try {:form (read {:read-cond :allow :eof ::eof} rdr)}
+                          (catch Exception e {:read-error (.getMessage e)}))]
+          (cond
+            (:read-error result) result
+            (= (:form result) ::eof) {:forms forms}
+            :else (recur (conj forms (:form result)))))))))
+
+(defn eval-check-file
+  "Compare the forms `eval` would be handed: the file read by the toolkit in
+   `:mode :eval` (`opts` are merged over that, for the gate's own scar) and by
+   `clojure.core/read` with `:read-cond :allow`. Both in `user`, and both with
+   `tagged-literal` as `*default-data-reader-fn*`, so a `#js` in a `.cljc`
+   reads the same on both sides instead of failing on both.
+
+   Returns `{:status …}`, one of `:ok`, `:diverged` (with `:first-divergence`),
+   `:toolkit-error` (the toolkit threw on a file Clojure reads), and
+   `:read-incomplete` (Clojure could not read the file — an alias it does not
+   know, a record literal under `*read-eval*` false; not counted)."
+  ([path] (eval-check-file path nil))
+  ([path opts]
+   (binding [*ns* (the-ns 'user)
+             *default-data-reader-fn* tagged-literal]
+     (let [clj (read-clj-forms-allow path)]
+       (if (:read-error clj)
+         {:status :read-incomplete :read-error (:read-error clj)}
+         (let [toolkit (try {:forms (clj-parser/clj->forms
+                                      (slurp path)
+                                      (merge {:mode :eval
+                                              :resolve-keyword cross-check-resolve-keyword
+                                              :resolve-symbol clj-run/default-resolve-symbol}
+                                             opts))}
+                            (catch Exception e {:error (.getMessage e)}))]
+           (if (:error toolkit)
+             {:status :toolkit-error :toolkit-error (:error toolkit)}
+             (let [expected (mapv normalize-form (:forms clj))
+                   actual (mapv normalize-form (:forms toolkit))]
+               (if (= expected actual)
+                 {:status :ok}
+                 {:status :diverged
+                  :first-divergence
+                  (or (first (keep-indexed (fn [i [a b]] (when (not= a b) {:index i :clj a :toolkit b}))
+                                           (map vector expected actual)))
+                      {:clj-count (count expected) :toolkit-count (count actual)})})))))))))
+
+;; ---------------------------------------------------------------------------
 ;; File discovery
 ;; ---------------------------------------------------------------------------
 

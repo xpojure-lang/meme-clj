@@ -20,6 +20,11 @@
    known expander limitations on nested syntax-quote / unquote that
    pre-date this work; tracked, not gated.
 
+   A third check reads the same corpus the way `eval` is handed it — the
+   reader in `:mode :eval` against `read` with `:read-cond :allow` — in
+   `the-eval-reader-reads-the-vendor-corpus-as-clojure-does`. No baseline:
+   zero divergences.
+
    Per-project divergence baselines are encoded below. The gate is a
    ratchet: lowering a baseline is good (means you fixed something),
    raising it requires explicit acknowledgment of a regression."
@@ -141,6 +146,39 @@
 (defcrosscheck "clj-http")
 (defcrosscheck "medley")
 (defcrosscheck "hiccup")
+
+;; ---------------------------------------------------------------------------
+;; The eval reader. The gate above compares TOOLING forms, expanded by the
+;; form-level expander, with `read` under `:read-cond :preserve`. Since Phase 3
+;; of the 2026-09-26 remediation that is not what `eval` is handed: the runner,
+;; the REPL and the loader read with `:mode :eval`, which selects branches and
+;; expands syntax-quotes as it lowers. This is the same corpus through that
+;; path, against what `clojure.core/load` reads — `:read-cond :allow`.
+;; ---------------------------------------------------------------------------
+
+(defn- eval-check-corpus [opts]
+  (let [files (mapcat tu/find-clj-files
+                      (filter #(.isDirectory ^java.io.File %)
+                              (.listFiles (io/file vendor-dir))))]
+    (group-by :status (map #(assoc (tu/eval-check-file % opts) :path (str %)) files))))
+
+(deftest the-eval-reader-reads-the-vendor-corpus-as-clojure-does
+  (let [{:keys [ok diverged toolkit-error read-incomplete]} (eval-check-corpus nil)]
+    (println (format "\n=== eval-reader parity === %d ok  diverged=%d  toolkit-error=%d  clj-incomplete=%d"
+                     (count ok) (count diverged) (count toolkit-error) (count read-incomplete)))
+    ;; No vacuous pass: 627 files when this was written.
+    (is (< 600 (count ok)) "the corpus is the whole corpus — git submodule update --init")
+    (doseq [{:keys [path toolkit-error]} toolkit-error]
+      (is false (str path " — Clojure reads it and the eval reader throws: " toolkit-error)))
+    (doseq [{:keys [path first-divergence]} diverged]
+      (is false (str path " — the eval reader's forms differ from Clojure's: "
+                     (pr-str first-divergence)))))
+  ;; The gate's own scar: read for another platform and it must fail, or it
+  ;; is not looking at the branches.
+  (let [{:keys [ok diverged toolkit-error]} (eval-check-corpus {:features #{:cljs}})]
+    (is (pos? (+ (count diverged) (count toolkit-error)))
+        "reading the corpus for :cljs is seen to differ from Clojure's :clj reading")
+    (is (pos? (count ok)) "and a file with no conditional reads the same")))
 
 (deftest an-empty-corpus-fails-the-gate
   ;; Scar (T1, G5). Run the gate's own assertions against an empty directory
