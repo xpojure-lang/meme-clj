@@ -95,6 +95,59 @@
   (and (clj-reader-conditional? x) (rc-splicing? x)))
 
 ;; ---------------------------------------------------------------------------
+;; Selecting a reader conditional's branch
+;;
+;; Stated once, for the two places that select: eval-mode lowering
+;; (`ast.lower`), which pulls forms from AST nodes, and the form-level
+;; `stages/step-evaluate-reader-conditionals`, which pulls them from a
+;; preserved conditional's form list.
+;; ---------------------------------------------------------------------------
+
+(def host-features
+  "The features a reader conditional is read for on this host when the caller
+   names none."
+  #?(:clj #{:clj} :cljs #{:cljs}))
+
+(def reserved-features
+  "Feature names Clojure's reader refuses."
+  #{:else :none})
+
+(defn select-branch
+  "Select a reader conditional's branch as `LispReader/readCondDelimited`
+   does. Returns `[value]`, or nil when no feature matches.
+
+   `next-form` is `(fn [suppress?])`: the conditional's next form as `[form]`,
+   or nil at its `)`. It is called once per form, in source order, and
+   `suppress?` is true for a form whose value is thrown away — Clojure reads
+   those with `*suppress-read*`, which leaves a tagged literal unresolved.
+
+   The rule is positional, and it is Clojure's, measured:
+   - Features are tried in order and `:default` is one of them, so
+     `#?(:default 1 :clj 2)` is 1.
+   - A feature is checked only until one matches: it must be a keyword and
+     not a reserved name. `[#?(:cljs 1 :else 2)]` is an error on the JVM and
+     `#?(:clj 1 :else 2)` is 1 (M16).
+   - A matching feature with no form after it is an error; a feature that
+     does not match may be last, so `[#?(:cljs)]` is `[]`.
+   - The forms are whatever `next-form` yields, so a nested conditional that
+     yields no form, or a nested `#?@` that yields several, shifts the
+     pairing exactly as it does in Clojure's reader."
+  [next-form features loc]
+  (loop []
+    (when-let [[k] (next-form false)]
+      (when-not (keyword? k)
+        (errors/meme-error (str "Feature should be a keyword: " (pr-str k)) loc))
+      (when (contains? reserved-features k)
+        (errors/meme-error (str "Feature name " k " is reserved") loc))
+      (if (or (= :default k) (contains? features k))
+        (if-let [hit (next-form false)]
+          (do (while (next-form true))
+              hit)
+          (errors/meme-error "Reader conditional must contain an even number of forms" loc))
+        (when (next-form true)
+          (recur))))))
+
+;; ---------------------------------------------------------------------------
 ;; Deferred map — a map literal whose entry count can't be known until a
 ;; splicing reader conditional (#?@) materializes.
 ;;

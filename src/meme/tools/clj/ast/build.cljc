@@ -185,14 +185,17 @@
   (mapv #(cst->ast-node % opts) children))
 
 (defn- odd-entries?
-  "Does a map literal's `items` hold an odd number of forms? Never, while one
-   of them is a `#?@`: its entry count is unknown until a platform is chosen,
-   and evaluation splices it and checks the parity then (P1-1). Clojure's
-   `:allow` reader does the same; `:preserve` rejects `{#?@(:clj [:a 1])}`,
-   which would make `meme format` refuse a file `meme run` reads."
+  "Does a map literal's `items` hold an odd number of forms, whatever the
+   platform? Not while one of them is a reader conditional: a `#?@` stands
+   for any number of forms and a `#?` for one or none, so the count is
+   unknown until a platform is chosen. Lowering checks the parity then —
+   eval mode after it selects, as Clojure's `:allow` reader does, and
+   tooling mode counting each conditional as one form, as `:preserve` does
+   (P1-1, G6-6). `{:a #?(:clj 1) #?(:cljs 2)}` is a map on both platforms;
+   refusing it here made `meme format` refuse a file `meme run` reads."
   [items]
   (and (odd? (count items))
-       (not-any? nodes/splice? items)))
+       (not-any? nodes/reader-cond? items)))
 
 ;; ---------------------------------------------------------------------------
 ;; Main walker
@@ -485,9 +488,9 @@
     (throw (ex-info
              (str "The :read-cond option is no longer supported. The toolkit "
                   "reader always preserves reader conditionals as "
-                  "CljReaderConditional records. To evaluate them for a platform, compose "
-                  "meme.tools.clj.stages/step-evaluate-reader-conditionals after "
-                  "reading, or use a guest's run-string / run-file.")
+                  "CljReaderConditional records. To read for evaluation pass "
+                  ":mode :eval (and :features) to meme.tools.clj.stages/step-read, "
+                  "or use a guest's run-string / run-file.")
              {:type  :m1clj/deprecated-opt
               :opt   :read-cond
               :value (:read-cond opts)}))))

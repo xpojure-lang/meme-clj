@@ -230,10 +230,9 @@
     (into (vec cst) (get (meta cst) pratt/skipped-key))))
 
 (defn read-unit
-  "Lower one top-level CST node to forms: read, then materialize reader
-   conditionals. Syntax quotes are NOT expanded — that is the caller's step,
-   because the REPL harness owns its own `:expand-forms` and would otherwise
-   run the expansion twice.
+  "Lower one top-level CST node to the forms `eval` takes: the reader in
+   `:eval` mode, which selects reader-conditional branches and expands
+   syntax-quotes as it lowers (`meme.tools.clj.ast.lower`).
 
    This is the half that runs INSIDE the eval loop, so `*ns*`, `ns-aliases`
    and `*data-readers*` reflect every unit already evaluated — which is what
@@ -247,16 +246,7 @@
    precisely the twin-path divergence that made the REPL and the file runner
    disagree about when `ns` takes effect."
   [node opts]
-  (:forms (-> {:cst [node] :opts opts}
-              stages/step-read
-              stages/step-evaluate-reader-conditionals)))
-
-(defn- clj-prepare-unit
-  "`read-unit`, then syntax-quote expansion — the file runner's whole
-   per-unit step, since its generic tier applies `:expand-forms` only to the
-   prelude."
-  [node opts]
-  (stages/expand-syntax-quotes (read-unit node opts) opts))
+  (:forms (stages/step-read {:cst [node] :opts (assoc opts :mode :eval)})))
 
 ;; ---------------------------------------------------------------------------
 ;; Public API
@@ -269,7 +259,8 @@
   "The operation pair handed to the generic tier, plus the shared knobs."
   [opts reader-opts]
   {:split-units split-units
-   :prepare-unit clj-prepare-unit
+   :prepare-unit read-unit
+   ;; For the prelude, which is given as forms and may hold tooling records.
    :expand-forms stages/expand-syntax-quotes
    :reader-opts reader-opts
    :eval (:eval opts)

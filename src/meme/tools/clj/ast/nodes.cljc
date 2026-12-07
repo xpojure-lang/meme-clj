@@ -177,6 +177,11 @@
   (-children [_] (into [] cat pairs))
   (-rebuild [n cs] (assoc n :pairs (vec (partition-all 2 cs)))))
 
+(defn reader-cond?
+  "Is x a reader conditional node, `#?` or `#?@`?"
+  [x]
+  (instance? CljReaderCond x))
+
 (defn splice?
   "Is x a splicing reader conditional, `#?@`?"
   [x]

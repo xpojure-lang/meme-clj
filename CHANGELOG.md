@@ -219,7 +219,40 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   to `clojure.core/fn`. The vendor parity oracle and G6 no longer equate `fn`
   with `fn*`: the head is compared.
 
-*Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode.*
+*Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode. The
+runner, the REPL and the loader read with `:mode :eval`: the reader selects
+reader-conditional branches and expands syntax-quotes as it lowers each node,
+where two passes over finished forms used to. `m1clj->forms` and the other
+tooling readers are unchanged.*
+
+- **Metadata is evaluated like everything else** (C3). The two passes never
+  walked metadata, so `def(^{:private #?(:clj false :cljs true)} v 1)` made a
+  private var (the conditional record is truthy), `^{:k 0xFF}` carried a
+  `CljRaw`, `^{:tag #?(:clj String)}` failed to compile and a syntax-quote in
+  metadata stayed a record. All four now give what Clojure gives. A `#?@`
+  inside a metadata map is spliced (AST-12), and `^#?(:clj String) s` and
+  `#'#?(:clj v)` work (M17).
+- **A reader conditional's features are checked as Clojure checks them**
+  (M16): in order, until one matches. `[#?(:cljs 1 :else 2)]` is an error on
+  the JVM — it read as `[]`, silently dropping the branch — and so is a
+  feature that is not a keyword. `#?(:clj 1 :cljs)` and `[#?(:cljs)]` are
+  accepted, as in Clojure, where every odd conditional used to be refused.
+- **A branch that is not selected does not run data readers** (H11):
+  `#?(:cljs #inst "bad" :clj 2)` is `2`. Everything else in such a branch is
+  still checked, as under Clojure's `*suppress-read*`.
+- **A collection counts what its conditionals yield** (G6-6): `{#?(:cljs 1)}`
+  is `{}` and `#{#?(:cljs 1) #?(:cljs 1)}` is `#{}` on the JVM, where they
+  were an odd map and a duplicate key. The same holds inside a conditional's
+  own body, so a nested `#?@` shifts the pairing as it does in Clojure.
+  `meme format` no longer refuses `{:a #?(:clj 1) #?(:cljs 2)}`.
+- **A conditional that yields no form cannot be the operand of a prefix**
+  (M17, decision D-3). `'#?(:cljs a) b` evaluated `(quote)` and
+  `[#_#?(:cljs 1) 2 3]` gave `[2 3]`; Clojure reads `(quote b)` and `[3]`,
+  because its prefix readers take the next form instead. Both are now an
+  error that says so, and so is a `#?@` in that position.
+- **``#(f `%)`` quotes a gensym** (G6-4), as in Clojure, not `ns/%1`.
+- **`~x` inside a discard or metadata needs a syntax-quote too.** The check
+  moved into the reader, which sees both; it used to walk forms only.
 
 - **A syntax-quote quotes what does not evaluate to itself** (G6-8):
   `` `#inst "2020-01-01" `` expands to `(quote #inst "…")`, as in Clojure, and

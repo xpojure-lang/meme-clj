@@ -1,0 +1,210 @@
+(ns meme.regression.eval-test
+  "Scar tissue: the reader in `:eval` mode (Phase 3 of the 2026-09-26
+   remediation). Evaluation used to be two passes over tooling forms —
+   `step-evaluate-reader-conditionals`, then `step-expand-syntax-quotes` — and
+   a pass over forms cannot see what the reader knew: metadata is a side
+   channel on a form, and a branch that will be thrown away looks like any
+   other. Each test here is a case one of those passes got wrong, with what
+   `clojure.core/read` under `:read-cond :allow` does stated beside it.
+
+   Portable: every source selects for an explicit `:features #{:clj}`, so the
+   ClojureScript build reads the same branches. The evaluated halves live in
+   `meme.metadata-conservation-test` (G2) and the guests' `run_test`s."
+  (:require [clojure.test :refer [deftest is testing]]
+            [m1clj-lang.api :as lang]
+            [m1clj-lang.grammar :as m1-grammar]
+            [meme.tools.clj.forms :as forms]
+            [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.parser.grammar :as clj-grammar]
+            [meme.tools.clj.stages :as stages]))
+
+(defn- read-with [grammar src opts]
+  (:forms (-> {:source src
+               :opts (merge {:grammar grammar :mode :eval :features #{:clj}} opts)}
+              stages/step-parse
+              stages/step-read)))
+
+(defn- rd
+  "`src`, native Clojure syntax, as the forms `eval` takes."
+  ([src] (rd src nil))
+  ([src opts] (read-with clj-grammar/grammar src opts)))
+
+(defn- rd-m1
+  "`src`, m1clj syntax, as the forms `eval` takes."
+  [src]
+  (read-with m1-grammar/grammar src nil))
+
+(defn- error-message [f]
+  (try (f) nil (catch #?(:clj Exception :cljs :default) e (ex-message e))))
+
+;; ---------------------------------------------------------------------------
+;; C3. The two passes walked forms and never their metadata, so a reader
+;; conditional, a `CljRaw` and a `CljSyntaxQuote` written in metadata reached
+;; `eval` as records. `def(^{:private #?(:clj false :cljs true)} v 1)` made a
+;; PRIVATE var: the record is truthy. In the AST metadata is a child node,
+;; lowered by the same recursion as everything else.
+;; ---------------------------------------------------------------------------
+
+(deftest metadata-is-lowered-like-any-other-child
+  (doseq [read [rd rd-m1]]
+    (let [m (meta (first (read "^{:k #?(:clj 1 :cljs 2) :n 0xFF :s `x :v [#?@(:clj [1 2])]} [1]")))]
+      (is (= {:k 1 :n 255 :s '(quote x) :v [1 2]} m))
+      (is (not (forms/raw? (:n m))))))
+  (testing "a conditional as the metadata itself, and under a var-quote (M17a)"
+    (is (= {:tag 'String} (meta (first (rd "^#?(:clj String :cljs js/String) s")))))
+    (is (= '[(var v)] (rd "#'#?(:clj v)"))))
+  (testing "a #?@ in a metadata map is spliced; tooling forms cannot (AST-12)"
+    (is (= {:a 1} (meta (first (rd "^{#?@(:clj [:a 1])} x")))))
+    (is (re-find #"not supported inside metadata"
+                 (error-message #(clj-parser/clj->forms "^{#?@(:clj [:a 1])} x")))))
+  (testing "a syntax-quote as metadata is checked after it expands (G6-2)"
+    (is (= {:a true} (meta (first (rd "^`:a x")))))
+    (is (re-find #"Metadata must be" (error-message #(rd "^`x y"))))))
+
+;; ---------------------------------------------------------------------------
+;; Eval forms are host values. `CljRaw` keeps `0xFF` printable as `0xFF`; it
+;; is a tooling record and nothing downstream of `eval` can use one.
+;; ---------------------------------------------------------------------------
+
+(deftest eval-forms-hold-no-notation-wrapper
+  (let [[v] (rd "[0xFF \\u0041 1e3 {:k 0x10} #{010}]")]
+    (is (= [255 \A 1000.0 {:k 16} #{8}] v))
+    (is (not-any? forms/raw? (tree-seq coll? seq v))))
+  (testing "so metadata on a notated number is refused as on any number (G6-3)"
+    (is (re-find #"Metadata cannot be applied to" (error-message #(rd "^:k 0xFF"))))))
+
+;; ---------------------------------------------------------------------------
+;; M16. The branch was chosen by looking the platform key up among the pairs.
+;; Clojure scans them in order, checks each feature until one matches, and
+;; stops checking there. A typo'd feature silently dropped code:
+;; `[#?(:cljs 1 :else 2)]` read as `[]`.
+;; ---------------------------------------------------------------------------
+
+(deftest features-are-checked-in-order-until-one-matches
+  (testing "a reserved or non-keyword feature before the match is an error"
+    (is (re-find #":else is reserved" (error-message #(rd "[#?(:cljs 1 :else 2)]"))))
+    (is (re-find #":none is reserved" (error-message #(rd "[#?(:none 1)]"))))
+    (is (re-find #"Feature should be a keyword" (error-message #(rd "[#?(\"x\" 2 :clj 1)]"))))
+    (is (re-find #"Feature should be a keyword" (error-message #(rd "#?(clj 1)")))))
+  (testing "after the match nothing is checked, as in Clojure"
+    (is (= [1] (rd "#?(:clj 1 :else 2)")))
+    (is (= [1] (rd "#?(:clj 1 \"x\" 2)")))
+    (is (= [1] (rd "#?(:clj 1 :cljs)"))))
+  (testing "a matching feature needs a form; one that does not match may be last"
+    (is (re-find #"even number of forms" (error-message #(rd "#?(:clj)"))))
+    (is (re-find #"even number of forms" (error-message #(rd "[#?(:cljs 1 :default)]"))))
+    (is (= [[]] (rd "[#?(:cljs)]"))))
+  (testing ":default is a feature like any other, in its place"
+    (is (= [1] (rd "#?(:default 1 :clj 2)")))
+    (is (= [nil] (rd "#?(:clj nil :default 99)")))))
+
+;; ---------------------------------------------------------------------------
+;; H11. Every branch was lowered in full, so a data reader ran in a branch
+;; that was then thrown away: `#?(:cljs #inst "bad" :clj 2)` threw. Clojure
+;; reads such a branch under `*suppress-read*`: everything is still checked,
+;; but a tagged literal is not resolved.
+;; ---------------------------------------------------------------------------
+
+(deftest a-branch-not-selected-is-read-with-its-tags-unresolved
+  (is (= [2] (rd "#?(:cljs #inst \"bad\" :clj 2)")))
+  (is (= [2] (rd "#?(:clj 2 :cljs #inst \"bad\")")))
+  (is (= [2] (rd-m1 "#?(:cljs #nosuch.Rec{:a 1} :clj 2)")))
+  (testing "the selected branch still resolves its own"
+    (is (re-find #"#inst" (error-message #(rd "#?(:clj #inst \"bad\" :cljs 2)")))))
+  (testing "and everything else in the other branch is still an error"
+    (doseq [src ["#?(:cljs {:a} :clj 1)" "#?(:clj 1 :cljs {:a})" "#?(:cljs #{1 1} :clj 1)"
+                 "#?(:cljs #?(:else 1) :clj 1)" "#?(:cljs ^1 x :clj 1)"]]
+      (is (some? (error-message #(rd src))) src))))
+
+;; ---------------------------------------------------------------------------
+;; G6-6. A conditional was counted as an element before it was selected:
+;; `{#?(:cljs 1)}` was an odd map and `#{#?(:cljs 1) #?(:cljs 1)}` a
+;; duplicate key, where Clojure reads `{}` and `#{}`.
+;; ---------------------------------------------------------------------------
+
+(deftest a-collection-counts-what-its-conditionals-yield
+  (is (= [{}] (rd "{#?(:cljs 1)}")))
+  (is (= [#{}] (rd "#{#?(:cljs 1) #?(:cljs 1)}")))
+  (is (= [{:a 1}] (rd "{:a #?(:clj 1) #?(:cljs 2)}")))
+  (is (= [{:a 1}] (rd "{#?@(:clj [:a 1])}")))
+  (is (= [{:n/a 1}] (rd "#:n{#?@(:clj [:a 1])}")))
+  (is (= ['(1)] (rd "(#?(:cljs f) 1)")))
+  (is (re-find #"even number of forms" (error-message #(rd "{:a #?(:cljs 1)}"))))
+  (testing "a conditional's own body is such a collection too"
+    (is (= [[1]] (rd "[#?(:cljs 1 :clj #?@(:clj [1 2]))]")))
+    (is (re-find #"Feature should be a keyword: 2"
+                 (error-message #(rd "#?(:cljs #?@(:clj [1 2]) :clj 2)"))))
+    (is (re-find #"even number of forms" (error-message #(rd "#?(:clj #?(:cljs 1))")))))
+  (testing "the lossless tier builds a map whose parity a platform decides"
+    (is (some? (clj-parser/clj->ast "{:a #?(:clj 1) #?(:cljs 2)}")))
+    (is (= "{:a #?(:clj 1) #?(:cljs 2)}" (lang/clj->m1clj "{:a #?(:clj 1) #?(:cljs 2)}")))))
+
+;; ---------------------------------------------------------------------------
+;; M17b, decision D-3. Clojure's prefix readers fetch "the next form", and a
+;; conditional with no branch for the platform is not one: `'#?(:cljs a) b`
+;; reads as `(quote b)` on the JVM, `[#_#?(:cljs 1) 2 3]` as `[3]`. The two
+;; passes left `(quote)` and `[2 3]`. Structure that depends on the platform
+;; is refused, and the message says what Clojure would have done.
+;; ---------------------------------------------------------------------------
+
+(deftest a-conditional-that-yields-no-form-cannot-be-a-prefix-operand
+  (doseq [src ["'#?(:cljs a) b" "[`#?(:cljs a) b]" "[@#?(:cljs a) b]" "[#'#?(:cljs a) b]"
+               "^#?(:cljs String) s t" "[^:k #?(:cljs a) b]" "[#_#?(:cljs 1) 2 3]"
+               "[#foo #?(:cljs 1) 2]"]]
+    (is (re-find #"no branch for #\{:clj\} where exactly one form is required"
+                 (or (error-message #(rd src)) ""))
+        src))
+  (testing "nor one that yields several"
+    (doseq [src ["['#?@(:clj [a b]) c]" "[^:k #?@(:clj [a b]) c]" "[#_#?@(:clj [a b]) c]"]]
+      (is (re-find #"needs a collection to splice into" (or (error-message #(rd src)) ""))
+          src)))
+  (testing "with a branch it is the operand"
+    (is (= '[(quote a) b] (rd "'#?(:clj a) b")))
+    (is (= '[[2 3]] (rd "[#_#?(:clj 1) 2 3]")))))
+
+;; ---------------------------------------------------------------------------
+;; Syntax-quote is expanded as its node is lowered, bottom-up, so the
+;; conditional inside it is already selected and the level of every unquote
+;; is known where it is written.
+;; ---------------------------------------------------------------------------
+
+(deftest a-syntax-quote-expands-over-selected-branches
+  (is (= '[(quote a)] (rd "`#?(:clj a :cljs b)")))
+  (is (= '[(clojure.core/seq (clojure.core/concat (clojure.core/list (quote a))
+                                                  (clojure.core/list (quote b))
+                                                  (clojure.core/list (quote c))))]
+         (rd "`(a #?@(:clj [b c]))")))
+  (is (= '[(clojure.core/apply clojure.core/hash-map
+             (clojure.core/seq (clojure.core/concat (clojure.core/list :n/a)
+                                                    (clojure.core/list 1))))]
+         (rd "`#:n{#?@(:clj [:a 1])}")))
+  (testing "no record survives, at any nesting"
+    (doseq [src ["`(a ~b ~@c)" "``(a ~~b)" "`(a `(b ~~c ~d))" "#(f `(g % ~%2))"]]
+      (is (not-any? record? (tree-seq coll? seq (rd src))) src))))
+
+(deftest an-unquote-needs-a-syntax-quote-level
+  (doseq [[src re] [["~x" #"Unquote \(~\) has no matching"]
+                    ["[~@x]" #"Unquote-splicing \(~@\) has no matching"]
+                    ["`~~x" #"Unquote \(~\) has no matching"]
+                    ["`#foo ~x" #"Unquote \(~\) has no matching"]
+                    ["^{:k ~x} y" #"Unquote \(~\) has no matching"]]]
+    (is (re-find re (or (error-message #(rd src)) "")) src)))
+
+;; ---------------------------------------------------------------------------
+;; G6-4. Clojure reads a `%` inside `#()` as the parameter's auto-gensym name,
+;; and a syntax-quote written there gensyms it AGAIN: ``#(f `%)`` quotes a
+;; symbol bound to nothing. The expansion pass saw a plain `%1` and qualified
+;; it to `ns/%1`.
+;; ---------------------------------------------------------------------------
+
+(deftest a-syntax-quoted-percent-inside-an-anon-fn-is-a-gensym
+  (let [qualify (fn [s] (if (namespace s) s (symbol "user" (name s))))
+        [[_ params [_ [_ sym1] in-vector]]] (rd "#(f `% `[%])" {:resolve-symbol qualify})
+        sym2 (first (filter #(re-find #"^p1__" (name %))
+                            (filter symbol? (tree-seq coll? seq in-vector))))]
+    (is (= '[%1] params))
+    (is (nil? (namespace sym1)) (pr-str sym1))
+    (is (re-find #"^p1__\d+__auto__$" (name sym1)))
+    (testing "each syntax-quote gensyms on its own"
+      (is (some? sym2))
+      (is (not= sym1 sym2)))))

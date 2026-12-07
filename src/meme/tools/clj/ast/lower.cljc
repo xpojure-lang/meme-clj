@@ -9,6 +9,23 @@
    tier; tooling that needs them should consume the AST directly via
    `m1clj-lang.api/m1clj->ast`. The form path is intentionally lossy.
 
+   Two modes, `:mode` in opts. They differ where Clojure's reader takes an
+   option, and nowhere else:
+
+   |                 | `:tooling` (the default)          | `:eval`                              |
+   |-----------------|-----------------------------------|--------------------------------------|
+   | `#?` / `#?@`    | a reader-conditional record       | the branch for `:features`, selected |
+   |                 |                                   | here; `#?@` splices into its parent  |
+   | syntax-quote    | a `CljSyntaxQuote` record         | expanded here, bottom-up             |
+   | numbers, chars  | `CljRaw` where notation is kept   | plain host values                    |
+
+   Evaluation is a mode of this one recursion, not a pass over its output,
+   because of what a pass cannot see. Metadata is a child node here and a
+   side channel on a form, so a pass that walked forms left a reader
+   conditional, a `CljRaw` or a syntax-quote written in metadata for `eval`
+   to find (C3). And a branch that is not selected is lowered here knowing
+   so, which is where Clojure's `*suppress-read*` applies (H11).
+
    Resolved here, not in build:
    - `::keyword` resolution via `:resolve-keyword` opt
    - tagged literal resolution via host data-readers
@@ -17,17 +34,38 @@
    - duplicate-key / odd-count map validation"
   (:require [clojure.string :as str]
             [meme.tools.clj.ast.nodes :as nodes
-             #?@(:cljs [:refer [CljSymbol CljAnonFn]])]
+             #?@(:cljs [:refer [CljSymbol CljAnonFn CljReaderCond]])]
             [meme.tools.clj.errors :as errors]
+            [meme.tools.clj.expander :as expander]
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.resolve :as resolve])
   #?(:clj (:import [meme.tools.clj.ast.nodes
-                    CljSymbol CljAnonFn])))
+                    CljSymbol CljAnonFn CljReaderCond])))
 
 (defprotocol Lowerable
   (-lower [node opts] "Lower this AST node to a Clojure form."))
 
-(declare ast->form)
+(declare ast->form lower-seq)
+
+;; ---------------------------------------------------------------------------
+;; Modes
+;; ---------------------------------------------------------------------------
+
+(defn- eval-mode? [opts] (= :eval (:mode opts)))
+
+(defn- features
+  "The features eval mode selects for: `:features`, a set; else the retired
+   single `:platform`; else the host's."
+  [opts]
+  (or (:features opts)
+      (some-> (:platform opts) hash-set)
+      forms/host-features))
+
+(defn- selecting?
+  "Does lowering `node` select a branch — that is, may it yield no form, or
+   several?"
+  [node opts]
+  (and (eval-mode? opts) (instance? CljReaderCond node)))
 
 (defn- lower-discards!
   "Lower the discards riding in `trivia` for their ERRORS, then drop them.
@@ -40,13 +78,50 @@
   [trivia opts]
   (run! #(ast->form % opts) (nodes/discards trivia)))
 
+(defn- one-form
+  "The one form a reader conditional yields where exactly one is required:
+   as the operand of a prefix (`'`, `` ` ``, `~`, `@`, `#'`, `^`, `#_`, a
+   tag), or as a whole `#()` body.
+
+   Clojure does not require it. Its prefix readers fetch 'the next form', a
+   conditional with no branch for the platform is not one, and so
+   `'#?(:cljs a) b` reads as `(quote b)` on the JVM and `[#_#?(:cljs a) b c]`
+   as `[c]`; a `#?@` there hands its first form to the prefix and the rest to
+   whatever encloses it. Emulating that makes structure depend on the
+   platform, so it is an error here, and says so (M17, decision D-3)."
+  [node fs opts]
+  (cond
+    (:splicing? node)
+    (errors/meme-error
+      (str "A splicing reader conditional (#?@) needs a collection to splice into. "
+           "Here exactly one form is required: the operand of a prefix or tag, "
+           "or a whole #() body")
+      (:pos node))
+
+    (not= 1 (count fs))
+    (errors/meme-error
+      (str "Reader conditional has no branch for " (pr-str (features opts))
+           " where exactly one form is required: the operand of a prefix or tag, "
+           "or a whole #() body. Clojure would take the next form in its place; "
+           "add a :default branch")
+      (:pos node))
+
+    :else (first fs)))
+
 (defn ast->form
-  "Lower a single AST node to a Clojure form."
+  "Lower a single AST node to a Clojure form.
+
+   In `:eval` mode a reader conditional lowers to its selected branch. It
+   must yield exactly one form here; where it may yield none or several — an
+   element of a collection, a top-level form — the collection lowers its
+   children with `lower-seq`."
   ([node] (ast->form node nil))
   ([node opts]
-   (lower-discards! (:trivia node) opts)
-   (lower-discards! (:close-trivia node) opts)
-   (-lower node opts)))
+   (if (selecting? node opts)
+     (one-form node (lower-seq node opts) opts)
+     (do (lower-discards! (:trivia node) opts)
+         (lower-discards! (:close-trivia node) opts)
+         (-lower node opts)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -93,10 +168,56 @@
     (when (seq dup-ks)
       (some #(when (contains? dup-ks (canonical-key %)) [%]) coll))))
 
+(defn- select-branch
+  "The forms an eval-mode reader conditional yields: none when no feature
+   matches, the branch's form, or for `#?@` the branch's elements.
+
+   Its body is a sequence of forms like any collection's, each child lowered
+   with `lower-seq`, so a conditional nested in it that yields no form or
+   several shifts the pairing as it does in Clojure. A form whose value is
+   thrown away is lowered all the same, for its errors, with `::suppress`
+   set: Clojure reads it under `*suppress-read*`, where everything is still
+   checked but a tagged literal is not resolved (H11)."
+  [n opts]
+  (let [pending (volatile! [])
+        remaining (volatile! (seq (nodes/children n)))
+        next-form (fn [suppress?]
+                    (loop []
+                      (if-let [fs (seq @pending)]
+                        (do (vreset! pending (vec (rest fs)))
+                            [(first fs)])
+                        (when-let [nodes @remaining]
+                          (vreset! remaining (next nodes))
+                          (vreset! pending
+                                   (lower-seq (first nodes)
+                                              (cond-> opts suppress? (assoc ::suppress true))))
+                          (recur)))))
+        hit (forms/select-branch next-form (features opts) (:pos n))
+        v (first hit)]
+    (cond
+      (nil? hit) []
+      (not (:splicing? n)) [v]
+      (sequential? v) (vec v)
+      :else (errors/meme-error
+              "Splicing reader conditional (#?@) matched a non-sequential value"
+              (:pos n)))))
+
+(defn- lower-seq
+  "Lower `node` to the vector of forms it stands for: one, except for an
+   eval-mode reader conditional, which yields its selected branch — no form,
+   one, or for `#?@` any number."
+  [node opts]
+  (if (selecting? node opts)
+    (do (lower-discards! (:trivia node) opts)
+        (lower-discards! (:close-trivia node) opts)
+        (select-branch node opts))
+    [(ast->form node opts)]))
+
 (defn- lower-children
-  "Lower a vec of AST children to forms. A discard is never a child."
+  "Lower a vec of AST children to forms. A discard is never a child. In eval
+   mode a reader conditional among them contributes its selected forms."
   [children opts]
-  (mapv #(ast->form % opts) children))
+  (into [] (mapcat #(lower-seq % opts)) children))
 
 ;; ---------------------------------------------------------------------------
 ;; Per-record lowering bodies — kept as plain defns so the dispatch stays
@@ -109,19 +230,26 @@
 (defn- lower-keyword [n opts]
   (let [{:keys [name ns auto-resolve?]} n]
     (if auto-resolve?
-      (let [raw (str "::" (when ns (str ns "/")) name)]
-        (resolve/resolve-auto-keyword raw (:pos n) (:resolve-keyword opts)))
+      (let [raw (str "::" (when ns (str ns "/")) name)
+            k (resolve/resolve-auto-keyword raw (:pos n) (:resolve-keyword opts))]
+        ;; Eval mode with no `:resolve-keyword`: the keyword resolves when the
+        ;; form is evaluated. Inside a syntax-quote the record is kept, for
+        ;; `expand-sq` to write the same call unquoted.
+        (if (and (eval-mode? opts) (forms/deferred-auto-keyword? k)
+                 (not (pos? (::sq-depth opts 0))))
+          (forms/deferred-auto-keyword->form k)
+          k))
       (if ns (keyword ns name) (keyword name)))))
 
-(defn- lower-number [n]
+(defn- lower-number [n opts]
   (let [v (resolve/resolve-number (:raw n) (:pos n))]
-    (if (forms/raw? v) v (:value n))))
+    (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
 
 (defn- lower-string [n] (:value n))
 
-(defn- lower-char [n]
+(defn- lower-char [n opts]
   (let [v (resolve/resolve-char (:raw n) (:pos n))]
-    (if (forms/raw? v) v (:value n))))
+    (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
 
 (defn- lower-regex [n]
   (let [raw (str "#\"" (:pattern n) "\"")]
@@ -171,18 +299,40 @@
     (list 'var inner)))
 
 (defn- lower-syntax-quote [n opts]
-  ;; Carries its position, like the two unquote lowerings below, so the
-  ;; expander has a fallback `loc` for anything inside the syntax-quote that
-  ;; has no position of its own.
-  (with-meta (forms/->CljSyntaxQuote (ast->form (:form n) opts))
-    (or (:pos n) {})))
+  (if (eval-mode? opts)
+    ;; Expanded here, bottom-up: the interior is lowered first, so a
+    ;; syntax-quote nested in it is already its expansion and the unquotes at
+    ;; this level are records for `expand-sq` to consume.
+    (expander/expand-syntax-quote
+      (ast->form (:form n) (update opts ::sq-depth (fnil inc 0)))
+      opts (:pos n) (::anon-params opts))
+    ;; Carries its position, like the two unquote lowerings below, so the
+    ;; expander has a fallback `loc` for anything inside the syntax-quote that
+    ;; has no position of its own.
+    (with-meta (forms/->CljSyntaxQuote (ast->form (:form n) opts))
+      (or (:pos n) {}))))
+
+(defn- unquote-operand
+  "Lower the operand of a `~` or `~@`. In eval mode each backtick opens a
+   level and each unquote consumes one: an unquote with no level left — `~x`
+   at top level, the inner `~` of `` `~~x `` — is refused here. Clojure
+   reads it as a call to the unbound `clojure.core/unquote` and fails when
+   it is evaluated."
+  [n opts what]
+  (if (eval-mode? opts)
+    (do (when-not (pos? (::sq-depth opts 0))
+          (errors/meme-error (str what " has no matching enclosing syntax-quote")
+                             (:pos n)))
+        (ast->form (:form n) (update opts ::sq-depth dec)))
+    (ast->form (:form n) opts)))
 
 (defn- lower-unquote [n opts]
-  (with-meta (forms/->CljUnquote (ast->form (:form n) opts))
+  (with-meta (forms/->CljUnquote (unquote-operand n opts "Unquote (~)"))
     (or (:pos n) {})))
 
 (defn- lower-unquote-splicing [n opts]
-  (with-meta (forms/->CljUnquoteSplicing (ast->form (:form n) opts))
+  (with-meta (forms/->CljUnquoteSplicing
+               (unquote-operand n opts "Unquote-splicing (~@)"))
     (or (:pos n) {})))
 
 (defn- ast-symbol-type
@@ -298,12 +448,22 @@
    it. The parameters are plain symbols, so nothing `fn` adds is used."
   [n opts]
   (let [{:keys [params body]} (anon-fn-signature n)]
-    (list 'fn* params (ast->form body opts))))
+    ;; `::anon-params` reaches a syntax-quote written in the body (G6-4).
+    (list 'fn* params (ast->form body (assoc opts ::anon-params params)))))
 
 (defn- lower-tagged [n opts]
   (let [tag (symbol (:tag n))
-        form (ast->form (:form n) opts)]
-    (resolve/resolve-tagged-literal tag form (:pos n))))
+        ;; Neither Clojure's syntax-quote nor this one looks inside a tagged
+        ;; literal, so an unquote written in one is consumed by nothing. A
+        ;; record literal is the exception this expander has always made: it
+        ;; expands the fields and keeps the type (see `expander/expand-sq`).
+        form (ast->form (:form n) (cond-> opts
+                                    (and (eval-mode? opts) (not (resolve/record-tag? tag)))
+                                    (assoc ::sq-depth 0)))]
+    (if (::suppress opts)
+      ;; In a branch that is not selected: `*suppress-read*` (H11).
+      (tagged-literal tag form)
+      (resolve/resolve-tagged-literal tag form (:pos n)))))
 
 (defn- lower-reader-cond [n opts]
   (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
@@ -435,13 +595,13 @@
   (-lower [n opts] (lower-keyword n opts))
 
   #?(:clj meme.tools.clj.ast.nodes.CljNumber :cljs nodes/CljNumber)
-  (-lower [n _] (lower-number n))
+  (-lower [n opts] (lower-number n opts))
 
   #?(:clj meme.tools.clj.ast.nodes.CljString :cljs nodes/CljString)
   (-lower [n _] (lower-string n))
 
   #?(:clj meme.tools.clj.ast.nodes.CljChar :cljs nodes/CljChar)
-  (-lower [n _] (lower-char n))
+  (-lower [n opts] (lower-char n opts))
 
   #?(:clj meme.tools.clj.ast.nodes.CljRegex :cljs nodes/CljRegex)
   (-lower [n _] (lower-regex n))

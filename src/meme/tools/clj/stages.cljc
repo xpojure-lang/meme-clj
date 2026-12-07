@@ -2,7 +2,12 @@
   "Composable pipeline stages for the lossless reader.
 
    Tooling pipeline: step-parse → step-read
-   Eval pipeline:    step-parse → step-read → step-evaluate-reader-conditionals → step-expand-syntax-quotes
+   Eval pipeline:    step-parse → step-read with `:mode :eval` in opts
+
+   `step-evaluate-reader-conditionals` and `step-expand-syntax-quotes` are
+   form-level functions for a caller that already holds tooling forms. The
+   runner, the REPL and the loader do not use them: a pass over forms cannot
+   reach what is written in metadata, and reads eval mode instead.
 
    Each stage is a ctx → ctx function operating on a shared context map:
 
@@ -102,10 +107,16 @@
   "Lower CST to Clojure forms: CST → AST (`ast.build`) → forms (`ast.lower`),
    the one reader every path uses. Reads :cst, writes :forms.
 
-   Reader conditionals are always preserved as CljReaderConditional records;
-   the historical :read-cond opt is no longer accepted and throws
-   :m1clj/deprecated-opt. To evaluate #?/#?@ for a target platform,
-   compose step-evaluate-reader-conditionals after this stage."
+   `:mode` in opts chooses what the forms are for (see `ast.lower`):
+   - `:tooling`, the default. Reader conditionals are records, syntax-quotes
+     are records, and a number keeps its notation in a `CljRaw`.
+   - `:eval`. The forms `eval` takes: the branch for `:features` (a set;
+     default the host's) is selected, `#?@` spliced, syntax-quotes expanded
+     with `:resolve-symbol`, and values plain. The runner, the REPL and the
+     loader read this way.
+
+   The historical :read-cond opt is no longer accepted and throws
+   :m1clj/deprecated-opt."
   [ctx]
   (check-contract! :step-read ctx)
   (let [opts (:opts ctx)]

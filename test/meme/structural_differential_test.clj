@@ -2,9 +2,9 @@
   "G6 — structural differential (the 2026-09-26 remediation plan, invariant I8).
 
    One generated table of small sources — fragments in contexts, alone and in
-   pairs — read the way the eval path reads them (parse → read → reader
-   conditionals → syntax-quote expansion, with the runner's own resolvers)
-   and by `clojure.core/read` with `:read-cond :allow`. G3 compares tokens;
+   pairs — read the way the eval path reads them (parse, then the reader in
+   `:eval` mode, with the runner's own resolvers) and by `clojure.core/read`
+   with `:read-cond :allow`. G3 compares tokens;
    this compares structure: nesting, discards, metadata, `#?`/`#?@`,
    syntax-quote, `#()`.
 
@@ -144,11 +144,10 @@
               (-> {:source s :opts {:grammar grammar
                                     :resolve-symbol clj-run/default-resolve-symbol
                                     :resolve-keyword clj-run/default-resolve-keyword}}
+                  (assoc-in [:opts :mode] :eval)
                   stages/step-parse
                   stages/step-read
-                  stages/step-evaluate-reader-conditionals
-                  stages/step-expand-syntax-quotes
-                  :forms forms/unwrap-raw vec))))
+                  :forms vec))))
 
 (defn- agree? [h t]
   (if (= :error (first h)) (= :error (first t)) (= h t)))
@@ -167,27 +166,24 @@
     ;; By design, not a finding: a `~` no backtick consumes is refused when
     ;; read. Clojure reads it as a call to the unbound `clojure.core/unquote`
     ;; and fails at eval.
-    [1592 :by-design #(has #"no matching enclosing syntax-quote" (toolkit-error %))]]
-   [:M17  ; a conditional as the operand of a prefix, or as metadata
-    [864 3 #(or (has #"(['`~@]|#'|#_) ?#\?(@|\(:cljs)" (:src %))
-                (has #"\^(\{[^}]*\} |[^\s{]+ )?#\?(@|\(:cljs)" (:src %))
-                (has #"Metadata (cannot be applied to|must be .* got) #\?" (toolkit-error %)))]]
+    [1708 :by-design #(has #"no matching enclosing syntax-quote" (toolkit-error %))]]
+   [:M17
+    ;; By design (decision D-3). A conditional that yields no form for the
+    ;; platform, or a `#?@`, as the operand of a prefix: Clojure's prefix
+    ;; readers take the next form in its place, so the structure depends on
+    ;; the platform. Refused when read, with a message that says so.
+    ;; A stacked `#_#_` or a prefix inside a map meets the same refusal
+    ;; earlier, as a missing operand or an odd map.
+    [536 :by-design #(and (toolkit-error %)
+                        (or (has #"where exactly one form is required|needs a collection to splice into"
+                                 (toolkit-error %))
+                            (has #"(['`~@]|#'|#_) ?#\?(@|\(:cljs)" (:src %))
+                            (has #"\^(\{[^}]*\} |[^\s{]+ )?#\?(@|\(:cljs)" (:src %))))]]
    [:DIFF-6  ; #' on a non-symbol is a read error; Clojure reads (var x)
-    [550 6 #(has #"var-quote\) requires a symbol" (toolkit-error %))]]
+    [542 6 #(has #"var-quote\) requires a symbol" (toolkit-error %))]]
    [:G6-1  ; a top-level #?@ splices; Clojure refuses it
     [584 4 #(has #"splicing not allowed at the top level" (host-error %))]]
-   [:G6-2  ; ^`:a x — a syntax-quote as metadata is refused before it expands
-    [6 3 #(has #"\^[`~]" (:src %))]]
-   [:AST-12  ; #?@ inside metadata is refused until Phase 3 lowers metadata
-    [148 3 #(has #"splicing is not supported inside metadata" (toolkit-error %))]]
-   [:G6-6  ; a conditional is counted as a collection element before selection
-    [144 3 #(and (has #"#\?@?\(:cljs" (:src %))
-                 (has #"even number of forms|Duplicate key: #\?" (toolkit-error %)))]]
-   [:G6-4  ; a syntax-quoted % inside #() is qualified: `ns/%1`
-    [8 3 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"%[0-9&]*\"\]"
-                (pr-str (:toolkit %)))]]
-   [:M16  ; a conditional's odd form list is not an error when read
-    [30 3 #(has #"read-cond requires an even number of forms" (host-error %))]]
+
    [:SQ-7  ; a gensym from an inner syntax-quote is not qualified by the outer
     [8 6 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"[^\"]*__auto__\"\]"
                (pr-str (:host %)))]]

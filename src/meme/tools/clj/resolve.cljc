@@ -531,16 +531,15 @@
 ;; Tagged literals
 ;; ---------------------------------------------------------------------------
 
-#?(:clj
-   (defn- record-tag?
-     "Is this a record-literal tag? Clojure's `TaggedReader` routes on the
-      symbol's NAME containing a dot, not on its namespace — measured:
-      `#foo.bar/baz 1` goes to the data readers and errors with \"No reader
-      function for tag foo.bar/baz\", while `#my.ns.Rec{…}` constructs."
-     [tag]
-     (and (symbol? tag)
-          (nil? (namespace tag))
-          (str/includes? (name tag) "."))))
+(defn record-tag?
+  "Is this a record-literal tag? Clojure's `TaggedReader` routes on the
+   symbol's NAME containing a dot, not on its namespace — measured:
+   `#foo.bar/baz 1` goes to the data readers and errors with \"No reader
+   function for tag foo.bar/baz\", while `#my.ns.Rec{…}` constructs."
+  [tag]
+  (and (symbol? tag)
+       (nil? (namespace tag))
+       (str/includes? (name tag) ".")))
 
 #?(:clj
    (defn- record-literal

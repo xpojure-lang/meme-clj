@@ -18,36 +18,21 @@
 
 (defn input-state
   "Returns :complete, :incomplete, or :invalid for the given input.
-   Runs the eval pipeline (parse, read, evaluate reader conditionals) so the
-   predicate agrees with the live REPL loop — e.g. a malformed reader
-   conditional is :invalid, not :complete. Requires `:grammar` in opts.
+   Reads as the live REPL loop reads — parse, then the reader in `:eval`
+   mode — so the predicate agrees with it: a malformed reader conditional is
+   :invalid, not :complete. Requires `:grammar` in opts.
 
    Call with `run-fn` if you need to inject a wrapped pipeline (e.g.
    pre-opts grammar injection)."
   ([s opts]
    (input-state s opts (fn [s opts]
-                         (-> {:source s :opts opts}
+                         (-> {:source s :opts (assoc opts :mode :eval)}
                              stages/step-parse
-                             stages/step-read
-                             stages/step-evaluate-reader-conditionals))))
+                             stages/step-read))))
   ([s opts run-fn]
    (repl/input-state s run-fn opts)))
 
-(defn- repl-pipeline
-  "Whole-buffer eval pipeline: parse, read, evaluate reader conditionals.
-   Syntax-quote expansion runs separately via expand-fn in the harness.
-   Caller-provided opts must include :grammar.
 
-   Retained for `input-state`, the public completeness predicate. The live
-   loop no longer uses it — it drives `clj-run/split-units` and
-   `clj-run/read-unit` instead, the same pair the file runner uses, so that a
-   `ns` or `require` typed at the prompt is in effect for the forms typed
-   after it on the same line."
-  [source opts]
-  (-> {:source source :opts opts}
-      stages/step-parse
-      stages/step-read
-      stages/step-evaluate-reader-conditionals))
 
 (defn start
   "Start a Clojure-surface REPL.

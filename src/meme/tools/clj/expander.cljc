@@ -147,7 +147,11 @@
   inside it is kept, for an enclosing backtick to consume: that is `~~v`
   inside a nested backtick."
   [form opts]
-  (expand form opts))
+  ;; Eval-mode lowering hands over an interior that is already lowered: every
+  ;; nested syntax-quote in it was expanded when its own node was, bottom-up.
+  (if (::lowered opts)
+    form
+    (expand form opts)))
 
 (defn- expand-sq-meta
   "If a form has user-visible metadata, expand it into a map literal suitable
@@ -453,6 +457,23 @@
      (tagged-literal (:tag form) (expand (:form form) opts))
 
      :else form)))
+
+(defn expand-syntax-quote
+  "Expand ONE syntax-quote, for eval-mode lowering (`ast.lower`). `form` is
+   the interior, already lowered for evaluation: plain values, branches
+   selected, and every syntax-quote nested in it expanded. Its unquotes are
+   still `CljUnquote` / `CljUnquoteSplicing` records, which this consumes.
+
+   `percent-params` are the parameters of the `#()` the syntax-quote is
+   written in, if any. Clojure reads a `%` there as the `#()`'s auto-gensym
+   parameter name, which the syntax-quote then gensyms again:
+   ``#(f `%)`` is `(fn* [p1__1#] (f (quote p1__1__2__auto__)))` — a symbol
+   bound to nothing, and not `ns/%1` (G6-4)."
+  [form opts loc percent-params]
+  (binding [*gensym-env* (volatile! {})
+            *percent-env* (when (seq percent-params)
+                            (extend-percent-scope nil percent-params))]
+    (expand-sq form (assoc opts ::lowered true) loc)))
 
 (defn- check-unquote-levels!
   "Reject a `~`/`~@` that no syntax-quote level consumes.

@@ -202,22 +202,22 @@
      "[label m1clj clj known-bad]. The m1clj and clj texts are one program."
      [["#? in a var's :private"
        "ns(g2-a) def(^{:private #?(:clj false :cljs true)} v 1) :private(meta(#'v))"
-       "(ns g2-a) (def ^{:private #?(:clj false :cljs true)} v 1) (:private (meta #'v))" :C3]
+       "(ns g2-a) (def ^{:private #?(:clj false :cljs true)} v 1) (:private (meta #'v))" nil]
       ["0xFF in a var's metadata"
        "ns(g2-b) def(^{:k 0xFF} v 1) :k(meta(#'v))"
-       "(ns g2-b) (def ^{:k 0xFF} v 1) (:k (meta #'v))" :C3]
+       "(ns g2-b) (def ^{:k 0xFF} v 1) (:k (meta #'v))" nil]
       ["#? as a def's :tag"
        "ns(g2-c) def(^{:tag #?(:clj String)} s \"abc\") .length(s)"
-       "(ns g2-c) (def ^{:tag #?(:clj String)} s \"abc\") (.length s)" :C3]
+       "(ns g2-c) (def ^{:tag #?(:clj String)} s \"abc\") (.length s)" nil]
       ["a syntax-quote in a var's metadata"
        "ns(g2-d) def(^{:k `x} v 1) :k(meta(#'v))"
-       "(ns g2-d) (def ^{:k `x} v 1) (:k (meta #'v))" :C3]
+       "(ns g2-d) (def ^{:k `x} v 1) (:k (meta #'v))" nil]
       ["#? in a literal's metadata"
        "ns(g2-e) meta(^{:k #?(:clj 1 :cljs 2)} [1])"
-       "(ns g2-e) (meta ^{:k #?(:clj 1 :cljs 2)} [1])" :C3]
+       "(ns g2-e) (meta ^{:k #?(:clj 1 :cljs 2)} [1])" nil]
       ["0xFF in a quoted form's metadata"
        "ns(g2-f) meta('^{:k 0xFF} [1])"
-       "(ns g2-f) (meta '^{:k 0xFF} [1])" :C3]
+       "(ns g2-f) (meta '^{:k 0xFF} [1])" nil]
       ["#? as a parameter's :tag"
        "ns(g2-g) defn(f [^{:tag #?(:clj String)} s] .length(s)) f(\"abc\")"
        "(ns g2-g) (defn f [^{:tag #?(:clj String)} s] (.length s)) (f \"abc\")" nil]
