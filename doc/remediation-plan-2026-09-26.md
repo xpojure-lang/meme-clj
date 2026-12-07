@@ -24,7 +24,8 @@
 | 1 | Landed: one reader (`cst-reader` deleted; `step-read` is build → lower), P1-1, M5, M8, AST-10, AST-11 (by deletion), AST-12, READ-14, H1 in part, `:read-cond` refused by `clj->forms`; its adversarial review's findings closed (Phase 1 item 8 below) | `d1e7f07` one reader, `4380e4e` review |
 | G6 | Landed between Phases 1 and 2: the structural differential gate (item below) | `037d794` |
 | 2 | Landed: a discard is trivia (I2: H4, H5, M1, M2, M4, R6, C4, D4 and H1's residual, G1-1, G1-2), M6, M13, the I3 census in build; C5 closed ahead of Phase 7; its adversarial review's findings closed (Phase 2 item 9 below) | `bc4e90b` I2, `501bc9c` M13, `937cb96` I3, `ed8f066` review |
-| 3–8 | Not started | — |
+| 3 | Landed: evaluation is a mode of lowering (I1b: C3, M16, M17 by decision D-3, AST-12, G6-2…G6-6, G6-8, the JVM half of H11), H6, M22, H3's forms half, the form stage shares the reader's rule (D-4), G6-7 by design, the ClojureScript half of H11; G3-1 closed ahead of Phase 5; G3 reads both modes; the vendor gate reads the corpus as `eval` is handed it; its adversarial review's findings closed (Phase 3 item 14 below) | `25cd6bf` G6-5/G6-8, `9926409` G6-2/G6-3, `f6d472a` eval mode, `f83e3c0` H6, `c45eca7` + `18a39f0` M22, `6caec20` H3, `75f4ec0` D-4, `041c2a8` G6-7, `a61a4cf` H11 (cljs), `d543511` docs, `f3c38a2` vendor gate, `aa6cfad` review |
+| 4–8 | Not started | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
 plans. Each changes what a later phase has to do.
@@ -293,6 +294,134 @@ Corrections measured while executing Phase 2.
    `\a` then a comment, where Clojure's token rule makes it one invalid token
    — and `[#_]` is incomplete to the REPL where Clojure reports the stray
    `]`.
+
+Corrections measured while executing Phase 3.
+
+1. **The expander was fixed first, and the mode compared against it.** G6-5
+   (`` `[^:k ()] `` lost the metadata) and G6-8 (`` `#inst "…" `` was left
+   unquoted) are rules of the syntax-quote, not of evaluation, so they
+   landed on the form-level expander (`25cd6bf`), with the shape rule
+   narrowed to `fn*`. The eval mode then calls the same `expand-sq` on a
+   form it has already lowered (`expand-syntax-quote`, which marks the form
+   `::lowered` so an unquote's operand is not expanded twice). The
+   reviewers' 137-row syntax-quote table and nested-backquote probes are
+   byte-identical before and after `f6d472a`, gensym counters aside.
+2. **Feature validation is at selection, not in build** (plan item 2).
+   Clojure does not validate a conditional's features; it validates the ones
+   it reaches. `#?(:clj 1 :else 2)` reads as `1`. `forms/select-branch`
+   checks a feature when it is its turn, as `readCondDelimited` does, and
+   tooling mode — which reaches none — checks none.
+3. **The rule is positional, and the AST can follow it.** Selection pulls
+   forms from the conditional's children one at a time: a feature that does
+   not match discards one *form*, lowered under `::suppress` (validated,
+   tags unresolved — H11), and a nested conditional that yields nothing
+   shifts the pairing, as in Clojure. A collection lowers its children by
+   `mapcat`, so `{#?(:cljs 1)}` is `{}` and a `#?@` lands in its map before
+   the parity and duplicate checks (G6-6, READ-14); eval mode builds no
+   `CljDeferredMap`. Tooling mode keeps building one (plan item 1's first
+   choice).
+4. **Syntax-quote over a conditional in tooling forms is unchanged** (plan
+   item 1's second choice, open). `forms->clj` and the form-level expander
+   still quote a conditional whole: `` `(f #?@(:clj [a b])) `` expands to
+   `(… (list (quote #?@(:clj [a b]))))`, which is not what the source
+   evaluates to. Nothing in the repository evaluates through that path any
+   more, which removes the reason given for pushing the expansion into the
+   branches; it is a defect of `forms->clj` output alone, and stays open.
+5. **D-3 is wider than M17.** A conditional that yields no form, or a `#?@`,
+   is refused as the operand of every prefix — `'`, `` ` ``, `~`, `~@`, `@`,
+   `^`, `#'`, `#_` — and as a metadata target. 536 G6 rows, pinned
+   `:by-design`. A stacked `#_#_` or a prefix inside a map meets the same
+   refusal earlier, as a missing operand or an odd map, and the rule claims
+   those by source.
+6. **H6 is a set.** `forms/host-features` is `#{:bb :clj}` under Babashka;
+   `:features` replaces the single `:platform`, which is still read.
+7. **M22 needed G3 to read both modes, and that found a hole in `f6d472a`.**
+   G3 read through `clj->forms` only, so it could not see what eval mode
+   does with a tag. It reads every row twice now. The eval column failed on
+   two rows nobody had written a test for: a string with a `\u` or octal
+   escape keeps its `CljRaw` in the node's `:value`, and `lower-string`
+   returned it — a record reached `eval`. Fixed in `c45eca7`.
+8. **`c45eca7` broke `bb test-meme`.** Fixture 15 evaluated `'#foo/bar [1 2]`,
+   the behaviour M22 removes; the tier was not run for that commit. The
+   fixture installs `tagged-literal` as `*default-data-reader-fn*` now, as a
+   Clojure file would have to (`18a39f0`). Two scars from `9926409` and
+   `f6d472a` also used hex literals and failed on ClojureScript; they are
+   portable since `c45eca7`. Every later commit ran all five tiers.
+9. **H3: three G4 rows closed.** `:var-meta` and `:compile-error-line`
+   through the loader, `:compile-error-line` through `run-file`. A list is
+   positioned at the earlier of its `(` and its head, so `f(x)` is at `f`.
+   `:var-meta` through `run-file` is M24 alone now.
+10. **D-4: the kept stage had drifted, and three tests pinned the drift.**
+    `step-evaluate-reader-conditionals` required an even count whichever
+    feature matched; Clojure reads `#?(:clj 1 :cljs)` as `1`. It selects
+    through `forms/select-branch` now. It still cannot reach metadata, and
+    says so.
+11. **G6-7 is by design.** It follows from `#()` parameters being plain
+    `%1`. What would close it — gensyms in eval mode only — is written in
+    `design-decisions.md` and not done.
+12. **The ClojureScript half of H11 was a build-time refusal.** "Never
+    lowering unselected branches" could not close it: `resolve-number`
+    refused `1N` while the AST was built. The token is kept as a
+    `CljUnsupported` and refused in `lower-number`. Deferring exposed that
+    ClojureScript refused a radix literal and a ratio *before* validating
+    them (`37r1`, `2r1N`, `1/0`); they are invalid now, as on the JVM.
+    Octal escapes were not deferred but made portable, which closes G3-1
+    ahead of Phase 5. D-8 is untouched: no value is given to `1N` or `0xFF`.
+13. **The vendor gate did not cover the eval reader "for free".** It
+    compares tooling forms through the form-level expander. A second column
+    reads the corpus in `:mode :eval` against `read` with `:read-cond
+    :allow`: 627 files equal, none diverged, 31 Clojure cannot read.
+    G6's rules after this phase: `:unquote-outside-syntax-quote` 1708 and
+    `:M17` 536 and `:G6-7` 2, by design; `:G6-1` 584 (Phase 4); `:DIFF-6`
+    542 and `:SQ-7` 8 (Phase 6).
+14. **Phase 3's adversarial review** compared eval-mode reading with
+    `read` under `:read-cond :allow`, and evaluation with `Compiler/load`,
+    over about 500 handwritten and 56,000 generated sources, 14,500
+    conversions to m1clj and m2clj, and 330 programs. It found no
+    difference in branch selection or syntax-quote expansion outside the
+    documented divergences, and no internal exception. It reproduced six
+    defects, all at the edges of the mode, fixed in the review commit with
+    scars measured failing first (23 assertions on the JVM, 19 on
+    ClojureScript):
+    - **R-F1 (high)** — `{:mode :eval}` with no `:resolve-keyword` lowered
+      `::a` to the call `(read-string "::a")`, right only where a keyword
+      is evaluated: `(case :user/a ::a 1 2)` was `2`. The host's resolvers
+      moved to `meme.tools.clj.resolve` and are eval mode's default on the
+      JVM and Babashka. Only direct callers met it; the runner always
+      passed resolvers.
+    - **R-F2 (high, ClojureScript)** — an integer beyond 2^53 was still
+      refused in build, which is item 12's defect for a literal that fix
+      missed. It is deferred like the others.
+    - **R-F3 (regression)** — `input-state` read the whole input in eval
+      mode before any of it was evaluated, so a tag, record or alias an
+      earlier form defines made the input `:invalid`. Resolution errors
+      are typed (`:m1clj/resolver-error`, `:m1clj/unresolved-tag`) and the
+      predicate leaves them to the loop. Phase 4 builds the REPL's `:read`
+      on this predicate.
+    - **R-F4 (ClojureScript, new with `a61a4cf`)** — whoever unwrapped a
+      `CljRaw` got the `CljUnsupported`: `forms->clj` printed the record.
+      The form-level expander keeps the wrapper when printing and refuses
+      by name when asked for eval-ready forms.
+    - **R-F5 (regression)** — lowering counted only `~` nodes toward the
+      syntax-quote depth; the list spelling `(clojure.core/unquote …)`
+      consumes a level too, and `` `(clojure.core/unquote ~x) `` evaluated
+      to a `CljUnquote` record.
+    - **R-F6 (ClojureScript)** — a `1N` inside a `#_` was refused; a
+      discarded form's value is not asked for.
+    - **R-F7, R-F8 (low)** — positions under `^` and in `#()` follow
+      `MetaReader` and `FnReader`; `:mode` and `:features` are checked.
+
+    Reported and not fixed here, none a regression: a data reader that
+    returns nil is accepted (Clojure: "No dispatch macro"); inside a
+    syntax-quote, user-written `:file` and `:col` metadata is stripped and
+    `~@` in a metadata map is refused; U+2028 and U+2029 inside a string
+    or comment count as line ends (H2, Phase 5).
+
+    **One finding argues for moving DIFF-6 forward.** `` `#'~v `` — the
+    idiom `(defmacro m [v] `(alter-var-root #'~v inc))` — is refused when
+    read, because `#'` requires a symbol and gets an unquote. It is in
+    Phase 6 as a reader divergence; it is a macro that works in Clojure
+    and cannot be written here.
 
 ## Contents
 
