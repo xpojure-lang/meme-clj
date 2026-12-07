@@ -35,14 +35,26 @@ def(spliced-nsmap #:car{:wheels 4 #?@(:clj [:doors 2] :default [:doors 2])})
 assert(=(4 :car/wheels(spliced-nsmap)))
 assert(=(2 :car/doors(spliced-nsmap)))
 
-;; Unknown tagged literal as top-level data — exercises step-evaluate-reader-
-;; conditionals' walk-rc tagged-literal branch (it walks every form).
+;; A tag with no reader is an error in code that is evaluated, as in Clojure
+;; ("No reader function for tag foo/bar"), unless *default-data-reader-fn*
+;; says what to make of it (M22). The runner reads one form at a time, so a
+;; form can install it for the forms after it — as it can in a .clj file.
+;; `clojure.main` binds the var per thread and Babashka does not, hence both.
+defn(default-data-reader! [f]
+  if(thread-bound?(var(*default-data-reader-fn*))
+    set!(*default-data-reader-fn* f)
+    alter-var-root(var(*default-data-reader-fn*) constantly(f))))
+default-data-reader!(tagged-literal)
+
+;; Unknown tagged literal as top-level data.
 def(tl '#foo/bar [1 2])
 assert(tagged-literal?(tl))
 assert(=('foo/bar :tag(tl)))
 
-;; Unknown tagged literal inside a (quoted) #() body — exercises
-;; walk-anon-fn-body's tagged-literal branch on the read path. Quoted so the
-;; literal stays data (a TaggedLiteral can't be embedded in compiled code).
+;; Unknown tagged literal inside a (quoted) #() body — the % scan walks into
+;; it. Quoted so the literal stays data (a TaggedLiteral can't be embedded in
+;; compiled code).
 def(quoted-anon '#(identity(#foo/bar [1 2])))
 assert(seq?(quoted-anon))
+
+default-data-reader!(nil)
