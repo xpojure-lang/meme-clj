@@ -1005,14 +1005,14 @@
             cc   (close-comment-doc node ctx)]
         (cond
           ;; :clj mode + non-list body: #(42) means (fn [] (42)) in Clojure,
-          ;; which calls 42 — different semantics. Fall through to (fn ...).
+          ;; which calls 42 — different semantics. Fall through to (fn* ...).
           (and (= mode :clj) (not (instance? CljList body)))
           ;; The reader's own signature: its parameters count a `%` in a
           ;; discard, and its body has a bare `%` renamed, since `%` is only
           ;; special inside #(). The body keeps its trivia, and what was
           ;; written before the `#()`'s `)` goes before the fn's (R5).
           (let [{:keys [params body]} (ast-lower/anon-fn-signature node)]
-            (call-doc 'fn [params body] ctx cc))
+            (call-doc 'fn* [params body] ctx cc))
           ;; :clj mode + list body: unwrap to #(body...) to avoid double parens.
           (and (= mode :clj) (instance? CljList body))
           ;; The body's `)` and the `#(`'s are one delimiter here, so

@@ -369,7 +369,7 @@ All of these work exactly as in Clojure:
 - Data literals: `[1 2 3]`, `{:a 1}`, `#{1 2 3}`, `:keyword`, `"string"`
 - Reader macros: `@deref`, `^metadata`, `#'var`, `#_discard`, `'quote`
 - `#_` is transparent to a prefix reader macro: `'#_a b` is `(quote b)`, `@#_a b` is `(deref b)`, and `^:m #_a b` puts the metadata on `b` — a discard is not a value, so the prefix binds past it, exactly as in Clojure. It takes no place anywhere else either: `{#_#_ :k v :a 1}` is `{:a 1}`, `#_#_ a b` discards both, and `(#_a)` is the empty list. The discarded form is read, so an error in it is an error, and its text is written back where it was written
-- Anonymous functions: `#(inc(%))` → `(fn [%1] (inc %1))`, `#(rand())` → `(fn [] (rand))`. Body must be a single expression. Uses m1clj syntax inside.
+- Anonymous functions: `#(inc(%))` → `(fn* [%1] (inc %1))`, `#(rand())` → `(fn* [] (rand))`. Body must be a single expression. Uses m1clj syntax inside.
 - Regex: `#"pattern"`
 - Character literals: `\a`, `\newline`, `\space`
 - Tagged literals: `#inst`, `#uuid`, and user tags via `*data-readers*`
@@ -424,7 +424,7 @@ All of these work exactly as in Clojure:
   written outside any `#()` still resolves like any other symbol.
   Example: `` `if(~test do(~@body)) ``
 
-- **`#()` uses m1clj syntax inside.** `#(inc(%))` is `(fn [%1] (inc %1))`.
+- **`#()` uses m1clj syntax inside.** `#(inc(%))` is `(fn* [%1] (inc %1))`.
   The call rule applies normally within `#()`. Use `%`, `%1`, `%2` for
   params.
 

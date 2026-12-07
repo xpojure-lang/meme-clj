@@ -224,7 +224,7 @@ the next character(s) to form the head of an M-expression:
 - `#?@(...)` — splicing reader conditional. `#?@` is the head.
 - `#(...)` — anonymous fn. `#` is the head. Body is a single m1clj
   expression; `%`, `%1`, `%2`, `%&` are collected and used to build
-  the `fn` parameter vector. `#(inc(%))` → `(fn [%1] (inc %1))`.
+  the `fn*` parameter vector. `#(inc(%))` → `(fn* [%1] (inc %1))`.
 - `#{...}` — set literal. `#` dispatches with `{`.
 - `#"..."` — regex literal.
 - `#'x` — var quote. Prefix operator.
@@ -357,7 +357,7 @@ time from the `%` params found in the body.
 
 The plain-form path (`m1clj->forms` followed by `forms->m1clj`) is
 intentionally lossy here: a `CljAnonFn` lowers to `(fn* [...] body)`,
-which prints back as `fn(...)`. Tooling that needs the original
+which prints back as `fn*(...)`. Tooling that needs the original
 notation must consume the AST tier directly via `m1clj->ast` or
 `format-m1clj`.
 
@@ -690,8 +690,11 @@ parity.
 
 Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] (inc p1__3299#))` — an
 **auto-gensym token** — so `SyntaxQuoteReader` gensyms it and the emitted form
-compiles. Every guest here deliberately lowers to `(fn [%1] (inc %1))` with
-`%1` a **plain** symbol, so the printer can reconstruct `#()`. The expander's
+compiles. Every guest here deliberately lowers to `(fn* [%1] (inc %1))` with
+`%1` a **plain** symbol, so the printer can reconstruct `#()`. The head is
+`fn*`, as in Clojure: `fn` is a macro and resolves like any symbol, so a
+namespace that excludes it and defines its own, or a local named `fn`, would
+capture every `#()` written under it. The expander's
 symbol branch then resolved it like any other symbol and emitted `user/%1`: a
 parameter symbol may not be namespace-qualified, so a syntax-quoted `#()`
 produced a form that would not macroexpand (F6). That lands on macro writing,
@@ -729,11 +732,15 @@ measured, it breaks `vendor-parity-specter`.
 ### The divergence this accepts
 
 The rule keys on **shape**, and it has to. Measured: `#(inc(%))` and a
-hand-written `fn([%1] inc(%1))` produce byte-identical forms with nil metadata,
-so the forms tier carries nothing that says which `%1` the reader generated.
-A `(fn [%1] …)` that a human wrote inside a syntax-quote is therefore
-gensymmed, where `clojure.core` gives `user/%1` — because Clojure's own `#()`
-never produces a `%1` for its reader to be confused by.
+hand-written `fn*([%1] inc(%1))` produce byte-identical forms with nil
+metadata, so the forms tier carries nothing that says which `%1` the reader
+generated. The rule matches `fn` as well as `fn*` — it was written when `#()`
+lowered to `fn`, and is pinned that way. A `(fn [%1] …)` that a human wrote
+inside a syntax-quote is therefore gensymmed, where `clojure.core` gives
+`user/%1` — because Clojure's own `#()` never produces a `%1` for its reader
+to be confused by. Now that the reader emits `fn*`, the rule could be narrowed
+to `fn*` alone, which would hand a hand-written `fn` back to Clojure's
+behaviour; that is not done here.
 
 It shows up most plainly in m2clj, whose distinguishing rule is that a bare
 paren *is* a data list: `` `(fn [%1] %1) `` is quoted data there, and it is

@@ -607,7 +607,7 @@
 ;;
 ;; Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] …)` — an auto-gensym
 ;; token — so syntax-quote gensyms it and the result compiles. Every guest here
-;; lowers to `(fn [%1] …)` with `%1` a PLAIN symbol so the printer can
+;; lowers to `(fn* [%1] …)` with `%1` a PLAIN symbol so the printer can
 ;; reconstruct `#()`, and the expander was namespace-qualifying it into
 ;; `user/%1`: an illegal parameter name, so a syntax-quoted `#()` produced a
 ;; form that would not compile.

@@ -403,7 +403,9 @@
   [skip-fn? f form]
   (cond
     ;; Nested fn boundary — only when skipping
-    (and skip-fn? (seq? form) (= 'fn (first form))) (f form)
+    ;; `fn*` is what a lowered `#()` is; `fn` is what it was before, and what
+    ;; a hand-built form may still hold.
+    (and skip-fn? (seq? form) (contains? '#{fn fn*} (first form))) (f form)
     ;; Sequential containers
     (seq? form) (with-meta (apply list (map #(walk-anon-fn-body* skip-fn? f %) form)) (meta form))
     (vector? form) (with-meta (mapv #(walk-anon-fn-body* skip-fn? f %) form) (meta form))

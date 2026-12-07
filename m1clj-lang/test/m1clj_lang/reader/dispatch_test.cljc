@@ -91,39 +91,39 @@
 
 (deftest parse-hash-paren-fn
   (let [form (first (lang/m1clj->forms "#(inc(%))"))]
-    (is (= '(fn [%1] (inc %1)) form))))
+    (is (= '(fn* [%1] (inc %1)) form))))
 
 (deftest parse-anon-fn-variants
   (testing "#(inc(%)) — single param, meme call syntax inside"
-    (is (= '[(fn [%1] (inc %1))]
+    (is (= '[(fn* [%1] (inc %1))]
            (lang/m1clj->forms "#(inc(%))"))))
   (testing "#(+(%1 %2)) — two params"
-    (is (= '[(fn [%1 %2] (+ %1 %2))]
+    (is (= '[(fn* [%1 %2] (+ %1 %2))]
            (lang/m1clj->forms "#(+(%1 %2))"))))
   (testing "#(%) — bare % is identity (returns arg, does not call it)"
-    (is (= '[(fn [%1] %1)]
+    (is (= '[(fn* [%1] %1)]
            (lang/m1clj->forms "#(%)"))))
   (testing "#(%()) — call arg as function (parens = call)"
-    (is (= '[(fn [%1] (%1))]
+    (is (= '[(fn* [%1] (%1))]
            (lang/m1clj->forms "#(%(  ))"))))
   (testing "#() inside a call"
-    (is (= '[(map (fn [%1] (inc %1)) [1 2 3])]
+    (is (= '[(map (fn* [%1] (inc %1)) [1 2 3])]
            (lang/m1clj->forms "map(#(inc(%)) [1 2 3])"))))
   (testing "#() with keyword call inside"
-    (is (= '[(fn [%1] (:name %1))]
+    (is (= '[(fn* [%1] (:name %1))]
            (lang/m1clj->forms "#(:name(%))"))))
   (testing "#(apply(str %&)) — rest param"
-    (is (= '[(fn [& %&] (apply str %&))]
+    (is (= '[(fn* [& %&] (apply str %&))]
            (lang/m1clj->forms "#(apply(str %&))"))))
   (testing "#(+(%1 %&)) — numbered + rest"
-    (is (= '[(fn [%1 & %&] (+ %1 %&))]
+    (is (= '[(fn* [%1 & %&] (+ %1 %&))]
            (lang/m1clj->forms "#(+(%1 %&))"))))
   (testing "#() with three numbered params"
-    (is (= '[(fn [%1 %2 %3] (+ %1 %2 %3))]
+    (is (= '[(fn* [%1 %2 %3] (+ %1 %2 %3))]
            (lang/m1clj->forms "#(+(%1 %2 %3))"))))
   (testing "#() with two-digit param %10"
     (let [form (first (lang/m1clj->forms "#(+(%1 %10))"))]
-      (is (= 'fn (first form)))
+      (is (= 'fn* (first form)))
       (is (= 10 (count (second form))))
       (is (= '%10 (nth (second form) 9)))))
   (testing "#() with %08 — leading-zero arg literal is rejected (matches Clojure;
@@ -131,11 +131,11 @@
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"[Ii]nvalid % parameter"
                           (lang/m1clj->forms "#(+(%1 %08))"))))
   (testing "#() zero params"
-    (is (= '[(fn [] (rand))]
+    (is (= '[(fn* [] (rand))]
            (lang/m1clj->forms "#(rand())"))))
   ;; NOTE: experimental pipeline wraps multiple #() body forms in (do ...)
   (testing "#() with multiple forms wraps in do"
-    (is (= '[(fn [] (do (a) (b)))]
+    (is (= '[(fn* [] (do (a) (b)))]
            (lang/m1clj->forms "#(a() b())"))))
   (testing "#( unterminated gives unclosed error"
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)

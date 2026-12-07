@@ -57,7 +57,7 @@
    (deftest percent-params-in-tagged-literals
      (testing "#(#mytag %) finds percent param"
        (let [form (first (lang/m1clj->forms "#(#mytag %)"))]
-         (is (= 'fn (first form)))
+         (is (= 'fn* (first form)))
          (is (= '[%1] (second form)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -525,8 +525,8 @@
        (let [forms (lang/m1clj->forms "#(+(% 0xFF))")
              expanded (expander/expand-forms forms)
              f (first expanded)]
-         (is (seq? f) "should be (fn [%1] ...)")
-         (is (= 'fn (first f)))
+         (is (seq? f) "should be (fn* [%1] ...)")
+         (is (= 'fn* (first f)))
       ;; The 0xFF should resolve to 255, not to {:value 255 :raw "0xFF"}
          (is (some #(= 255 %) (flatten (map #(if (seq? %) (seq %) [%]) (rest f))))
              "0xFF must be resolved to 255, not leaked as a CljRaw map")))))
@@ -1781,8 +1781,8 @@
 (deftest qualified-percent-symbols-are-not-anon-fn-params
   (testing "every row lowers to the same fn on both reader paths"
     (doseq [[src params body] percent-body-table]
-      (is (= (list 'fn params body) (first (clj-parser/clj->forms src))) src)
-      (is (= (list 'fn params body) (first (stages-read-clj src))) src)))
+      (is (= (list 'fn* params body) (first (clj-parser/clj->forms src))) src)
+      (is (= (list 'fn* params body) (first (stages-read-clj src))) src)))
   (testing "an UNQUALIFIED near-miss is still rejected, on both paths"
     (doseq [src ["#(%foo)" "#(%-1)" "#(%1a)" "#(%01)"]]
       (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Invalid % parameter"
@@ -2122,3 +2122,18 @@
     (is (= 1 (col "\uFEFF[1 2 }")))
     (is (= 6 (col "\uFEFFf(x) ]")) "the stray `]` is at column 6, as without the BOM")
     (is (= (col "f(x) ]") (col "\uFEFFf(x) ]")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar (V2, 2026-12-07 review). `#()` lowered to `(fn …)`. `fn` is a macro and
+;; resolves like any symbol, so a namespace that excludes it and defines its
+;; own, or a local named `fn`, captured every `#()` written under it. Clojure's
+;; reader emits `fn*`, a special form nothing shadows. The evaluated half is
+;; `an-anon-fn-is-not-captured-by-a-shadowed-fn` in `m1clj-lang.run-test`.
+;; ---------------------------------------------------------------------------
+
+(deftest an-anon-fn-lowers-to-the-special-form
+  (doseq [[read src] [[lang/m1clj->forms "#(inc(%))"]
+                      [clj-parser/clj->forms "#(inc %)"]]]
+    (is (= '[(fn* [%1] (inc %1))] (read src)) src))
+  (testing "a non-call body, which the clj writers spell out"
+    (is (= "(fn* [] 42)" (lang/m1clj->clj "#(42)")))))

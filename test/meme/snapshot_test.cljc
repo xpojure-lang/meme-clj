@@ -332,10 +332,10 @@
     (is (= {:private true} (meta form)))))
 
 (deftest form-snapshot-anon-fn
-  (is (= '[(fn [%1] (inc %1))] (forms-for "#(inc(%))")))
-  (is (= '[(fn [%1 %2] (+ %1 %2))] (forms-for "#(+(%1 %2))")))
-  (is (= '[(fn [] (rand))] (forms-for "#(rand())")))
-  (is (= '[(fn [& %&] (apply str %&))] (forms-for "#(apply(str %&))"))))
+  (is (= '[(fn* [%1] (inc %1))] (forms-for "#(inc(%))")))
+  (is (= '[(fn* [%1 %2] (+ %1 %2))] (forms-for "#(+(%1 %2))")))
+  (is (= '[(fn* [] (rand))] (forms-for "#(rand())")))
+  (is (= '[(fn* [& %&] (apply str %&))] (forms-for "#(apply(str %&))"))))
 
 (deftest form-snapshot-auto-resolve-keyword
   #?(:clj

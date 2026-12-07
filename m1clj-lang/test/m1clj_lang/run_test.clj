@@ -520,7 +520,7 @@
 ;; Scar tissue: a syntax-quoted #() compiles (F6)
 ;;
 ;; Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] …)` — an auto-gensym
-;; token — so syntax-quote gensyms it. m1clj lowers to `(fn [%1] …)` with `%1`
+;; token — so syntax-quote gensyms it. m1clj lowers to `(fn* [%1] …)` with `%1`
 ;; a plain symbol, so the printer can reconstruct `#()`, and the expander was
 ;; namespace-qualifying it into `user/%1`. A parameter symbol may not be
 ;; qualified, so the emitted form would not macroexpand — on the one capability
@@ -809,3 +809,22 @@
   (let [d (try (run/run-string "#!/usr/bin/env bb\n+(1 1)\n#{1 1}") nil
                (catch Exception e (ex-data e)))]
     (is (= 3 (:line d)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar (V2, 2026-12-07 review). `#()` lowered to `(fn …)`, and `fn` resolves
+;; like any symbol: a namespace with its own `fn`, or a local of that name,
+;; captured the literal. It lowers to `fn*` now, as in Clojure's reader.
+;; ---------------------------------------------------------------------------
+
+(deftest an-anon-fn-is-not-captured-by-a-shadowed-fn
+  (testing "a namespace that excludes `fn` and defines its own"
+    (try
+      (is (= 2 (binding [*ns* *ns*]
+                 (run/run-string
+                  (str "ns(m1clj-lang.run-test.shadowed-fn :refer-clojure(:exclude [fn]))\n"
+                       "defmacro(fn [& _] :hijacked)\n"
+                       "#(inc(%))(1)")))))
+      (finally (remove-ns 'm1clj-lang.run-test.shadowed-fn))))
+  (testing "a local named `fn`"
+    (is (= (load-string "(let [fn identity] (#(inc %) 1))")
+           (run/run-string "let([fn identity] #(inc(%))(1))")))))

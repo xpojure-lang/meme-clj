@@ -147,6 +147,7 @@ differ between guests.
 | R45 | A discard is trivia that carries a form, never a child: it takes no place in a collection, a map's pairs, a `#?(…)`, a `#:ns{…}`, a call or a `#()`, and every writer puts it back where it was written, followed by what followed it in the source | Done |
 | R45 | Each guest extension names the host extension it compiles to (`:host-extensions` in the lang map; unlisted means `.clj`). Transpile/convert output paths and the JVM loader's search order derive from that one table: `.m1cljc` ↔ `.cljc`, `.m1cljs` ↔ `.cljs`, `.clj` before `.cljc`, and no `.cljs`-hosted source on the JVM | Done |
 | R46 | A file passed to `transpile`/`build` lands on the classpath path of the namespace it declares | Done |
+| R47 | `#()` lowers to `(fn* [%1 …] body)`, the special form Clojure's reader emits, so nothing named `fn` — a namespace's own macro, a local — can capture it; the clj writers spell a non-call `#()` body the same way | Done |
 
 ### Printer
 

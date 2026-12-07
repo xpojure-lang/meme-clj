@@ -69,11 +69,11 @@
     (is (= "'{:a 1}" (flat/format-form '(quote {:a 1}))))))
 
 ;; Scar tissue (review B7, sovereign copy): :clj-mode non-list anon-fn body must
-;; normalize bare % so #(%) emits compilable (fn [%1] %1), not (fn [%1] %).
+;; normalize bare % so #(%) emits compilable (fn* [%1] %1), not (fn* [%1] %).
 (deftest anon-fn-clj-mode-bare-percent-normalized
-  (testing "#(%) → compilable (fn [%1] %1)"
-    (is (= "(fn [%1] %1)" (m2/m2clj->clj "#(%)")))
-    (is (= "(fn [%1] [%1])" (m2/m2clj->clj "#([%])"))))
+  (testing "#(%) → compilable (fn* [%1] %1)"
+    (is (= "(fn* [%1] %1)" (m2/m2clj->clj "#(%)")))
+    (is (= "(fn* [%1] [%1])" (m2/m2clj->clj "#([%])"))))
   #?(:clj
      (testing "emitted Clojure compiles to an identity fn"
        (is (= 7 ((eval (read-string (m2/m2clj->clj "#(%)"))) 7))))))
@@ -352,15 +352,15 @@
 
 (deftest anon-fn-clj-output-counts-percent-inside-reader-conditionals
   (testing "F4: arity spans every #? branch, and bare % is renamed"
-    (is (= "(fn [%1 %2] #?(:clj %1 :cljs %2))"
+    (is (= "(fn* [%1 %2] #?(:clj %1 :cljs %2))"
            (m2/m2clj->clj "#(#?(:clj % :cljs %2))" nil))))
   (testing "F4: the emitted text re-reads to the very same form"
     (let [src "#(#?(:clj % :cljs %2))"]
       (is (= (m2/m2clj->forms src)
              (m2/clj->forms (m2/m2clj->clj src nil))))))
   (testing "F4: shapes without a reader conditional are unchanged"
-    (is (= "(fn [] 42)" (m2/m2clj->clj "#(42)" nil)))
-    (is (= "(fn [%1] %1)" (m2/m2clj->clj "#(%)" nil)))))
+    (is (= "(fn* [] 42)" (m2/m2clj->clj "#(42)" nil)))
+    (is (= "(fn* [%1] %1)" (m2/m2clj->clj "#(%)" nil)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Call heads — the soundness rule (F20, F3)

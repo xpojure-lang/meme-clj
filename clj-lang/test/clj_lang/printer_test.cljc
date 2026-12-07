@@ -131,7 +131,7 @@
   (testing "non-list bare-% anon-fn body normalizes % → %1 (compilable)"
     (let [node (nodes/->CljAnonFn (nodes/->CljSymbol "%" nil nil []) nil nil nil [])
           out  (render node ##Inf)]
-      (is (= "(fn [%1] %1)" out))
+      (is (= "(fn* [%1] %1)" out))
       #?(:clj (is (= 5 ((eval (read-string out)) 5)) "compiles to the identity fn")))))
 
 ;; Scar tissue (review B5, sovereign copy): ^::foo keeps its :: (auto-resolve

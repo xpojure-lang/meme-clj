@@ -281,7 +281,7 @@
    body with a bare `%` renamed `%1`. The `#()`'s scope is its body and the
    discards written before its `)`; Clojure reads a discarded form in full,
    so a `%` in one is a parameter. Public so a printer that writes a `#()` as
-   `(fn …)` builds the same function the reader does."
+   `(fn* …)` builds the same function the reader does."
   [n]
   (let [close-discards (nodes/discards (:close-trivia n))
         _ (when-let [bad (some find-invalid-ast-percent (cons (:body n) close-discards))]
@@ -291,9 +291,14 @@
                        (map collect-ast-percent-params close-discards))]
     {:params (forms/build-anon-fn-params params) :body normalized-body}))
 
-(defn- lower-anon-fn [n opts]
+(defn- lower-anon-fn
+  "`fn*`, the special form Clojure's own reader emits — not `fn`. `fn` is a
+   macro and resolves like any symbol, so a namespace that excludes it and
+   defines its own, or a local named `fn`, captured every `#()` written under
+   it. The parameters are plain symbols, so nothing `fn` adds is used."
+  [n opts]
   (let [{:keys [params body]} (anon-fn-signature n)]
-    (list 'fn params (ast->form body opts))))
+    (list 'fn* params (ast->form body opts))))
 
 (defn- lower-tagged [n opts]
   (let [tag (symbol (:tag n))

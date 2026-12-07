@@ -964,10 +964,10 @@
     (is (= src (fmt-flat/format-forms (lang/m1clj->forms src)))
         (str src " — notation preserved verbatim")))
   (testing "heads the FORM path cannot spell back, but still re-reads sound"
-    ;; `#()` lowers to `(fn [%1] …)` and a regex compares by identity, so
+    ;; `#()` lowers to `(fn* [%1] …)` and a regex compares by identity, so
     ;; neither survives a verbatim text comparison on the form path. Both are
     ;; self-delimiting heads all the same, and RC4 must leave them alone.
-    (is (= "fn([%1] inc(%1))(x)"
+    (is (= "fn*([%1] inc(%1))(x)"
            (fmt-flat/format-forms (lang/m1clj->forms "#(inc(%))(x)"))))
     (is (= "#\"re\"(x)"
            (fmt-flat/format-forms (lang/m1clj->forms "#\"re\"(x)"))))

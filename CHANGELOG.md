@@ -200,6 +200,19 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Fixed
 
+*From the 2026-12-07 review (`doc/review-2026-12-07.md`).*
+
+- **`#()` lowers to `fn*`, not `fn`** (V2). `fn` is a macro and resolves like
+  any symbol, so a namespace that excluded it and defined its own, or a local
+  named `fn`, captured every `#()` written under it:
+  `let([fn identity] #(inc(%))(1))` did not compile, where Clojure gives `2`.
+  Every guest now emits the special form Clojure's own reader emits.
+  **Visible:** `m1clj->forms "#(inc(%))"` is `(fn* [%1] (inc %1))`, and the
+  clj writers spell a `#()` whose body is not a call as `(fn* [] 42)`. Inside
+  a syntax-quote the head stays `fn*`, as in Clojure, where it used to resolve
+  to `clojure.core/fn`. The vendor parity oracle and G6 no longer equate `fn`
+  with `fn*`: the head is compared.
+
 *Phase 2 of the 2026-09-26 remediation — a discard is trivia that carries a
 form. `#_` fetches its operand like any prefix, and wherever an expression is
 fetched a discard is stepped over and parked on what follows it; it is never a

@@ -113,8 +113,6 @@
 ;;      surface here.
 ;;
 ;; Cosmetic normalisations applied (see `normalize-form`):
-;;   • `fn*`               → `fn`            (#() expands via fn* in read-
-;;                                            string, fn in native)
 ;;   • `pN__M#`            → `<arg-N>`       (#() arg names — read-string)
 ;;   • `%N`                → `<arg-N>`       (#() arg names — native)
 ;;   • `prefix__N__auto__` → `prefix__<g>__auto__`  (auto-gensyms in `~)
@@ -165,15 +163,6 @@
 (defn- normalize-symbol [sym]
   (let [n (name sym)]
     (cond
-      ;; #() lowers via fn* in read-string and via fn in the native AST tier.
-      ;; Inside syntax-quote, native's `fn` further resolves to clojure.core/fn
-      ;; (sq-special-forms only excludes `fn*`); read-string never emits the
-      ;; resolved form because its #() expansion is already fn* (a special).
-      ;; Collapse all three to a single canonical token.
-      (or (= sym 'fn*)
-          (= sym 'clojure.core/fn))
-      'fn
-
       ;; #()'s rest-arg: native emits `%&`, read-string emits `rest__<id>#`.
       (or (= sym '%&) (re-matches rest-arg-rs-pattern n))
       '<rest>

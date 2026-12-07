@@ -580,12 +580,12 @@
         (collection-doc "#(" ")" (unwrapped-children body) ctx false
                         (close-comment-doc (update body :close-trivia #(into (vec %) (:close-trivia node))) ctx))
         ;; Non-list body: #(42) means (fn [] (42)) in Clojure, which calls
-        ;; 42 — different semantics. Written as `(fn …)` from the reader's
+        ;; 42 — different semantics. Written as `(fn* …)` from the reader's
         ;; own signature, which counts a `%` in a discard and renames a bare
         ;; `%`; the body keeps its trivia, and what was written before the
         ;; `#()`'s `)` goes before the fn's.
         (let [{:keys [params body]} (ast-lower/anon-fn-signature node)]
-          (collection-doc "(" ")" ['fn params body] ctx false (close-comment-doc node ctx)))))
+          (collection-doc "(" ")" ['fn* params body] ctx false (close-comment-doc node ctx)))))
 
     (instance? CljDiscard node)
     ;; `#_` and its form. A discard reaches the printer only as trivia —

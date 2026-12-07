@@ -156,7 +156,7 @@
   (testing "#(*(% %)) is an anonymous function — # adjacent to ("
     (let [forms (read-forms "#(*(% %))")]
       (is (= 1 (count forms)))
-      (is (= 'fn (first (first forms)))))))
+      (is (= 'fn* (first (first forms)))))))
 
 (deftest set-not-affected
   (testing "#{1 2 3} is a set — # adjacent to {"

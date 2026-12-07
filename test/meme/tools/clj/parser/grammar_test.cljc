@@ -115,11 +115,11 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest dispatch-forms
-  (testing "#() lowers to (fn [%-params] body)"
+  (testing "#() lowers to (fn* [%-params] body)"
     ;; The lowering normalises `%`/`%n` into a `(fn [...] body)` form.
     ;; We assert the structural envelope rather than the exact gensym shape.
     (let [[form] (parse-forms "#(* % %)")]
-      (is (= 'fn (first form)))
+      (is (= 'fn* (first form)))
       (is (vector? (second form)))
       (is (list? (nth form 2)))
       (is (= '* (first (nth form 2))))))

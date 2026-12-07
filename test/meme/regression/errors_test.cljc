@@ -218,7 +218,7 @@
 ;; (fn [] (do a b)), but it differs from the classic pipeline which rejected.
 (deftest anon-fn-multi-body-wraps-in-do
   (testing "#() with two expressions wraps in do"
-    (is (= '[(fn [] (do 1 2))] (lang/m1clj->forms "#(1 2)")))))
+    (is (= '[(fn* [] (do 1 2))] (lang/m1clj->forms "#(1 2)")))))
 
 #?(:clj
    (deftest unicode-escape-in-string-reports-count

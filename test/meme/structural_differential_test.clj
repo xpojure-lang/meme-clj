@@ -22,7 +22,8 @@
    wrote — or an error on both sides; messages are not compared. Positions
    are not compared (G4 owns them), nor the spelling of what Clojure writes
    as auto-gensyms: `#()` is `(fn* [p1__N#] …)` in Clojure and
-   `(fn [%1] …)` here by design (design-decisions: anon-fn parameters).
+   `(fn* [%1] …)` here by design (design-decisions: anon-fn parameters).
+   The head is compared: both sides write `fn*`.
 
    CHARACTERIZATION. Each rule in `known-bad` names a finding and pins how
    many rows it explains. A disagreement no rule explains fails; so does a
@@ -104,15 +105,11 @@
 (def ^:private position-keys #{:line :col :column :file ::forms/position})
 
 (defn- symbol-desc [s]
-  (if (#{'fn* 'clojure.core/fn} s)
-    ;; `#()`: Clojure's fn*, the toolkit's fn, and fn as a syntax-quote
-    ;; qualifies it — one design choice, three spellings.
-    [:symbol nil "fn"]
-    [:symbol (namespace s)
-     (-> (name s)
-         (str/replace #"(__(G__)?\d+)+__auto__$" "__auto__")
-         (str/replace #"^p(\d+)__\d+#$" "%$1")
-         (str/replace #"^rest__\d+#$" "%&"))]))
+  [:symbol (namespace s)
+   (-> (name s)
+       (str/replace #"(__(G__)?\d+)+__auto__$" "__auto__")
+       (str/replace #"^p(\d+)__\d+#$" "%$1")
+       (str/replace #"^rest__\d+#$" "%&"))])
 
 (defn- describe
   "A value with its type and the metadata the user wrote, recursively."
@@ -201,8 +198,8 @@
    [:SQ-7  ; a gensym from an inner syntax-quote is not qualified by the outer
     [8 6 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"[^\"]*__auto__\"\]"
                (pr-str (:host %)))]]
-   [:G6-7  ; two identical #() are one key: `(fn [%1] …)` has no gensym
-    [2 3 #(and (has #"Duplicate key: \(fn \[" (toolkit-error %)) (not (host-error %)))]]])
+   [:G6-7  ; two identical #() are one key: `(fn* [%1] …)` has no gensym
+    [2 3 #(and (has #"Duplicate key: \(fn\* \[" (toolkit-error %)) (not (host-error %)))]]])
 
 (defn- claim [row]
   (some (fn [[id [_ _ claims?]]] (when (claims? row) id)) known-bad))

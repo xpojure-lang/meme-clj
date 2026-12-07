@@ -299,7 +299,7 @@
 
 (deftest read-anon-fn-single-body
   (let [form (read1 "#(+(%1 %2))")]
-    (is (= 'fn (first form)))
+    (is (= 'fn* (first form)))
     (is (vector? (nth form 1)))
     (is (= 2 (count (nth form 1))))))
 
@@ -320,9 +320,9 @@
 ;; to the OUTER #() (Clojure's #() scoping). The eval path's reader
 ;; mis-scoped it, leaving % unbound, while there were two readers.
 (deftest anon-fn-percent-binds-across-a-nested-user-fn
-  (is (= '[(fn [%1] (reduce (fn [_ p] (parser %1)) xs))]
+  (is (= '[(fn* [%1] (reduce (fn [_ p] (parser %1)) xs))]
          (read-src "#(reduce(fn([_ p] parser(%)) xs))")))
-  (is (= '[(fn [%1] (mapv (fn [x] (vector %1 x)) coll))]
+  (is (= '[(fn* [%1] (mapv (fn [x] (vector %1 x)) coll))]
          (read-src "#(mapv(fn([x] vector(% x)) coll))"))))
 
 ;; ---------------------------------------------------------------------------

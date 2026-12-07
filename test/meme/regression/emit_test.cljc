@@ -439,11 +439,11 @@
 
 (deftest anon-fn-clj-mode-non-list-body
   (testing "m1clj->clj for #(42) — non-list body falls through to (fn ...)"
-    (is (= "(fn [] 42)" (lang/m1clj->clj "#(42)"))))
+    (is (= "(fn* [] 42)" (lang/m1clj->clj "#(42)"))))
   (testing "m1clj->clj for #(identity) — non-list body falls through to (fn ...)"
-    (is (= "(fn [] identity)" (lang/m1clj->clj "#(identity)"))))
+    (is (= "(fn* [] identity)" (lang/m1clj->clj "#(identity)"))))
   (testing "m1clj->clj for #(:foo) — non-list body falls through to (fn ...)"
-    (is (= "(fn [] :foo)" (lang/m1clj->clj "#(:foo)"))))
+    (is (= "(fn* [] :foo)" (lang/m1clj->clj "#(:foo)"))))
   (testing "m1clj->clj preserves #() shorthand for list body"
     (is (= "#(+ %1 1)" (lang/m1clj->clj "#(+(%1 1))")))))
 
@@ -823,10 +823,10 @@
 ;; % is only special inside #(); the eval path normalizes, so the textual :clj
 ;; output must too.
 (deftest anon-fn-clj-mode-bare-percent-normalized
-  (testing "#(%) :clj output emits compilable (fn [%1] %1), not bare %"
-    (is (= "(fn [%1] %1)" (lang/m1clj->clj "#(%)")))
-    (is (= "(fn [%1] [%1])" (lang/m1clj->clj "#([%])")))
-    (is (= "(fn [%1 %2] %2)" (lang/m1clj->clj "#(%2)"))))
+  (testing "#(%) :clj output emits compilable (fn* [%1] %1), not bare %"
+    (is (= "(fn* [%1] %1)" (lang/m1clj->clj "#(%)")))
+    (is (= "(fn* [%1] [%1])" (lang/m1clj->clj "#([%])")))
+    (is (= "(fn* [%1 %2] %2)" (lang/m1clj->clj "#(%2)"))))
   #?(:clj
      ;; m1clj's #(%) is identity (body is the bare symbol %); note this differs
      ;; from native Clojure's #(%) = (fn [x] (x)). Pre-fix the emitted "(fn [%1] %)"
@@ -1297,10 +1297,10 @@
 ;; the body alone, so a `%` in a discard was not counted — while the reader
 ;; counts it, as Clojure does — and the discard and the comments were lost.
 (deftest a-non-call-anon-fn-body-converts-with-its-arity-and-trivia
-  (is (= "(fn [%1 %2] %1 #_%2)" (lang/m1clj->clj "#(% #_%2)")))
-  (is (= "(fn [%1 %2] :k #_%2)" (lang/m1clj->clj "#(:k #_%2)")))
+  (is (= "(fn* [%1 %2] %1 #_%2)" (lang/m1clj->clj "#(% #_%2)")))
+  (is (= "(fn* [%1 %2] :k #_%2)" (lang/m1clj->clj "#(:k #_%2)")))
   (is (str/includes? (lang/m1clj->clj "#(% ;; c\n)") ";; c"))
-  (is (= "(fn [%1 %2] %1 #_%2)" (m2/m2clj->clj "#(% #_%2)"))))
+  (is (= "(fn* [%1 %2] %1 #_%2)" (m2/m2clj->clj "#(% #_%2)"))))
 
 ;; R4. The top-level writer gave a BOM a line of its own, so a form-less
 ;; BOM-and-shebang file converted to "\uFEFF\n#!…": the converters, which
