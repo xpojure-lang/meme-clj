@@ -295,3 +295,38 @@
     (testing "a feature that does not match needs no form after it, one that does, does"
       (is (= [] (stage "#?(:cljs)" {:platform :clj})))
       (is (re-find #"even number" (or (error-message #(stage "#?(:clj)" {:platform :clj})) ""))))))
+
+;; ---------------------------------------------------------------------------
+;; H11, the ClojureScript half. A literal ClojureScript has no value for —
+;; `1N`, `1.5M`, a ratio, and (until D-8 is decided) hex, octal and radix —
+;; was refused when the AST was BUILT, so one of them anywhere in a file made
+;; the file unreadable: `#?(:clj 0xFF :cljs 255)` could be neither formatted
+;; nor read for `:cljs`, the branch that never asks for it. medley's and
+;; malli's `.cljc` tests are such files. The refusal belongs where a value is
+;; asked for: reading the literal for evaluation, in a branch that is selected.
+;; ---------------------------------------------------------------------------
+
+#?(:cljs
+   (deftest a-literal-this-host-cannot-hold-is-refused-only-where-it-is-read
+     (doseq [lit ["1/2" "1N" "1.5M" "0xFF" "017" "2r101"]
+             :let [src (str "[#?(:clj " lit " :cljs 2)]")]]
+       (testing lit
+         (is (= [[2]] (rd src {:features #{:cljs}})) "in a branch not selected it is not read")
+         (is (re-find #"not supported in ClojureScript"
+                      (or (error-message #(rd lit {:features #{:cljs}})) ""))
+             "selected, it is refused by name")
+         (is (= src (lang/clj->m1clj src)) "tooling writes it back as it was written")
+         (let [[form] (clj-parser/clj->forms lit)]
+           (is (forms/raw? form) "and a tooling form keeps the notation, with no value")
+           (is (= lit (:raw form))))))
+     (testing "two of them are two keys"
+       (is (= 2 (count (first (clj-parser/clj->forms "#{1N 2N}"))))))))
+
+;; An octal escape is arithmetic, not a JVM feature: `cljs.tools.reader` reads
+;; `\o101` and `"\101"`, and the toolkit refused both on ClojureScript.
+(deftest an-octal-escape-reads-on-every-host
+  (is (= [["A" "A\n" (str (char 0))]] (rd "[\"\\101\" \"\\101\\n\" \"\\0\"]")))
+  (is (= [(char 65)] (rd "\\o101")))
+  (is (re-find #"out of range" (or (error-message #(rd "\"\\400\"")) "")))
+  (is (re-find #"Invalid digit" (or (error-message #(rd "\"\\18\"")) "")))
+  (is (some? (error-message #(rd "\\o400")))))

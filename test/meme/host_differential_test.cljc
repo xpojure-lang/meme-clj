@@ -151,14 +151,15 @@
      "#:a/b{:c 1}" :PARSE-9 "#:::a{:b 1}" :PARSE-9
 
      "## Inf" :PARSE-8                                        ; valid Clojure rejected
-     "a ;c\u2028b" :H2 "a ;c\u2029b" :H2}                     ; a comment ends at U+2028/2029
+     "a ;c\u2028b" :H2 "a ;c\u2029b" :H2                      ; a comment ends at U+2028/2029
+     ;; An octal escape followed by a character that is neither an octal
+     ;; digit nor a delimiter is "Invalid digit" to both hosts, and accepted.
+     "\"\\1_\"" :READ-12}
     #?(:clj
-       {"\"\\1_\"" :READ-12 "\"\\u+123\"" :READ-12     ; invalid string escapes accepted
+       {"\"\\u+123\"" :READ-12                         ; invalid string escapes accepted
         "a::b" :PARSE-9 "#:nil{:b 1}" :PARSE-9 "#:1{:b 1}" :PARSE-9}
        :cljs
-       {;; Octal escapes both hosts accept are rejected (G3-1).
-        "\\o101" :G3-1 "\"\\101\"" :G3-1 "\"\\0\"" :G3-1 "\"\\377\"" :G3-1
-        ;; `#inst` goes through `js/Date.`: local time, and no validation (H13).
+       {;; `#inst` goes through `js/Date.`: local time, and no validation (H13).
         "#inst \"2020-01-01T00:00:00\"" :H13 "#inst \"2020-02-30\"" :H13
         "#inst \"1\"" :H13 "#inst 0" :H13
         ;; An inline flag group is rejected (M23).
@@ -171,10 +172,15 @@
         "\"\\400\"" :follows-clojure "a ;c\rb" :follows-clojure})))
 
 #?(:cljs
-   (defn- cljs-refusal? [token]
-     (try (clj-parser/clj->forms (wrap token)) false
-          (catch :default e
-            (boolean (re-find #"not supported in ClojureScript" (or (ex-message e) "")))))))
+   (defn- cljs-refusal?
+     "Does the toolkit have no value for `token` on ClojureScript? Read for
+      evaluation it says so by name; a tooling form holds the token with a
+      `CljUnsupported` where the value would be."
+     [token]
+     (boolean
+       (try (some (comp forms/unsupported? :value)
+                  (filter forms/raw? (tree-seq coll? seq (clj-parser/clj->forms (wrap token)))))
+            (catch :default _ false)))))
 
 (def ^:private known-bad-tooling
   "Rows only the tooling reading disagrees on. In eval mode each is an error,
@@ -195,11 +201,21 @@
     (and number (str/includes? number "R") (reads-bare? token)) :H12
     ;; Only where both sides read the bare token as a number: the split needs
     ;; a number to split off. (`.5` is a symbol to both.)
-    (and number (host-number? number) (toolkit-number? number) (kept-in-token term)) :M14
-    ;; ClojureScript: the toolkit refuses hex, octal, radix, N, M and ratio
-    ;; literals — by name, "… not supported in ClojureScript" — that
-    ;; ClojureScript's reader reads (G3-2).
-    #?@(:cljs [(and number (reads-bare? token) (cljs-refusal? token)) :G3-2])
+    (and number (host-number? number) (toolkit-number? mode number) (kept-in-token term)) :M14
+    ;; ClojureScript: the toolkit has no value for hex, octal, radix, N, M
+    ;; and ratio literals that ClojureScript's reader reads (G3-2). Read for
+    ;; evaluation they are refused by name, "… not supported in
+    ;; ClojureScript"; a tooling form keeps the token without a value.
+    ;;
+    ;; And five the toolkit calls invalid, as Clojure does, where
+    ;; ClojureScript's reader reads a number: a zero denominator, and a radix
+    ;; literal with a digit its radix does not have (`2r101N`, `2r101a`; N is
+    ;; a digit in radix 36, not a suffix). Not findings.
+    #?@(:cljs [(and (reads-bare? token)
+                    (or (#{"1/0" "2r101N" "2r101M" "16rffN" "16rffM"} number)
+                        (= "2r101a" token)))
+               :follows-clojure
+               (and number (reads-bare? token) (cljs-refusal? token)) :G3-2])
     :else (known-bad-singles token)))
 
 ;; ---------------------------------------------------------------------------
@@ -215,7 +231,20 @@
                         (and (= :ok status) (= 1 (count forms)) (= 1 (count items))
                              (number? (second (first items))))))
         host-number? (memoize #(one-number? (host %)))
-        toolkit-number? (memoize #(one-number? (toolkit %)))
+        ;; One number TOKEN, in the mode the row is read in. On ClojureScript
+        ;; a tooling form holds `1N` with no value, and the token still ends
+        ;; where a number's does; read for evaluation it is refused, and
+        ;; there is nothing to split.
+        toolkit-number? (memoize
+                          (fn [mode s]
+                            (if (= :eval mode)
+                              (one-number? (toolkit-eval s))
+                              (let [fs (try (clj-parser/clj->forms s)
+                                            (catch #?(:clj Throwable :cljs :default) _ nil))
+                                    v (first fs)
+                                    v (if (forms/raw? v) (:value v) v)]
+                                (and (= 1 (count fs))
+                                     (or (number? v) (forms/unsupported? v)))))))
         rows (for [row table
                    :let [h (host (:token row))]
                    [mode read] [[:tooling toolkit] [:eval toolkit-eval]]

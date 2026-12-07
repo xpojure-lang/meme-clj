@@ -160,23 +160,22 @@
          (is (re-find #"#inst" (.-message e)))))))
 
 ;; ---------------------------------------------------------------------------
-;; CLJS-only: unsupported number formats must error, not silently truncate.
+;; CLJS-only: a number format ClojureScript has no value for must never be
+;; silently truncated. Read for evaluation it is an error that names the
+;; format. A tooling form keeps the token and holds no number (H11): the
+;; literal may sit in a `:clj` branch of a file that is only being formatted.
 ;; ---------------------------------------------------------------------------
 
 #?(:cljs
    (deftest cljs-unsupported-number-formats
-     (testing "BigInt N suffix"
-       (is (thrown-with-msg? js/Error #"BigInt" (lang/m1clj->forms "42N"))))
-     (testing "BigDecimal M suffix"
-       (is (thrown-with-msg? js/Error #"BigDecimal" (lang/m1clj->forms "42M"))))
-     (testing "Ratio"
-       (is (thrown-with-msg? js/Error #"Ratio" (lang/m1clj->forms "1/2"))))
-     (testing "Hex"
-       (is (thrown-with-msg? js/Error #"Hex" (lang/m1clj->forms "0xFF"))))
-     (testing "Radix"
-       (is (thrown-with-msg? js/Error #"Radix" (lang/m1clj->forms "2r1010"))))
-     (testing "Octal"
-       (is (thrown-with-msg? js/Error #"Octal" (lang/m1clj->forms "010"))))))
+     (doseq [[format src] [["BigInt" "42N"] ["BigDecimal" "42M"] ["Ratio" "1/2"]
+                           ["Hex" "0xFF"] ["Radix" "2r1010"] ["Octal" "010"]]]
+       (testing format
+         (is (thrown-with-msg? js/Error (re-pattern format)
+                               (lang/m1clj->forms src {:mode :eval})))
+         (let [[form] (lang/m1clj->forms src)]
+           (is (= src (:raw form)) "the token is kept")
+           (is (not (number? (:value form))) "and is not a number"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: error message quality improvements

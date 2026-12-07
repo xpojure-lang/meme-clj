@@ -246,6 +246,21 @@ tooling readers are unchanged.*
   the host's feature set — `#{:bb :clj}` on Babashka — in source order.
   `:features` in the reader opts names another set; the single `:platform`
   keyword is still read.
+- **ClojureScript: one `1N` no longer makes a file unreadable** (H11). A
+  literal ClojureScript has no value for — `1N`, `1.5M`, a ratio, hex,
+  octal, radix — was refused while the AST was built, so
+  `#?(:clj 0xFF :cljs 255)` could be neither formatted nor read for
+  `:cljs`. The token is now kept. `m1clj->clj`, `clj->m1clj` and the
+  formatters write it back as written; a tooling form holds it as a
+  `CljRaw` whose value is a `CljUnsupported`, never a number; and reading it
+  with `:mode :eval`, in a branch that is selected, is the same error as
+  before, by name. **Changed:** `m1clj->forms "42N"` on ClojureScript
+  returns that `CljRaw` where it threw.
+- **ClojureScript reads octal escapes** (G3-1): `\o101` and `"\101"` are
+  `A`, as on the JVM and in `cljs.tools.reader`. They were refused.
+- **ClojureScript: an invalid radix literal or a zero denominator is
+  invalid**, as on the JVM — `37r1`, `2r2`, `2r1N`, `1/0`. They were
+  reported as unsupported, which they are not: Clojure refuses them.
 - *By design, now documented* (G6-7): two `#()` with the same text in one
   set, or as two keys of one map, are refused as a duplicate key, where
   Clojure reads two functions. `#()` lowers to `(fn* [%1] …)` with plain

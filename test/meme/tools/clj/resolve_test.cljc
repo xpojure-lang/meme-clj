@@ -418,6 +418,14 @@
    (deftest clj-only-number-literals-are-rejected-on-cljs
      ;; Not F5 — these were already rejected, with their own messages. Pinned
      ;; here so the whole-token gate cannot start swallowing them instead.
+     ;; Refused where a value is asked for — read for evaluation — and never
+     ;; given one: a tooling form holds the token with no number in it (H11).
      (doseq [t ["0xFF" "077" "36rZZ" "42N" "1/2" "1.5M"]]
-       (is (thrown? js/Error (read1-num t))
-           (str t " — not a ClojureScript literal")))))
+       (is (thrown? js/Error (clj-parser/clj->forms t {:mode :eval}))
+           (str t " — not a ClojureScript literal"))
+       (is (forms/unsupported? (read1-num t))
+           (str t " — and no number in a tooling form")))
+     (testing "what Clojure calls invalid is invalid here too, not merely unsupported"
+       (doseq [t ["37r1" "1r0" "2r2" "2r1N" "1/0"]]
+         (is (thrown-with-msg? js/Error #"Invalid number" (clj-parser/clj->forms t))
+             t)))))

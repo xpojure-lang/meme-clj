@@ -68,41 +68,31 @@
                             (let [[ch' new-i] (parse-unicode-escape inner (inc i) loc)]
                               (vreset! has-unicode? true)
                               (recur new-i #?(:clj (.append sb ch') :cljs (do (.push sb ch') sb))))
-                            ;; RT3-F11: octal escapes \0-\377 in strings (JVM only, matches Clojure)
-                            #?(:clj
-                               (let [esc-int (int esc)]
-                                 (if (and (>= esc-int (int \0)) (<= esc-int (int \7)))
-                                   ;; Read up to 3 octal digits
-                                   (let [start (inc i)
-                                         end (min (+ start 3) len)
-                                         oct-end (loop [j (inc start)]
-                                                   (if (and (< j end)
-                                                            (let [c (int (nth inner j))]
-                                                              (and (>= c (int \0)) (<= c (int \7)))))
-                                                     (recur (inc j))
-                                                     j))
-                                         oct-str (subs inner start oct-end)
-                                         code (Integer/parseInt oct-str 8)]
-                                     (when (> code 0377)
-                                       (errors/meme-error (str "Octal escape out of range: \\" oct-str) loc))
-                                     ;; Clojure errors "Invalid digit" when fewer
-                                     ;; than 3 octal digits are followed by a
-                                     ;; non-octal alphanumeric (e.g. \18, \77x):
-                                     ;; the loop above stops at the bad char and
-                                     ;; would otherwise treat it as a literal,
-                                     ;; silently producing a different string.
-                                     (when (and (< (- oct-end start) 3) (< oct-end len)
-                                                (let [c (int (nth inner oct-end))]
-                                                  (or (and (>= c (int \0)) (<= c (int \9)))
-                                                      (and (>= c (int \a)) (<= c (int \z)))
-                                                      (and (>= c (int \A)) (<= c (int \Z))))))
-                                       (errors/meme-error
-                                         (str "Invalid digit: " (nth inner oct-end)) loc))
-                                     (vreset! has-unicode? true)
-                                     (recur oct-end (.append sb (char code))))
-                                   (errors/meme-error (str "Unsupported escape sequence \\" esc " in string") loc)))
-                               :cljs
-                               (errors/meme-error (str "Unsupported escape sequence \\" esc " in string") loc))))))
+                            ;; RT3-F11: octal escapes \0-\377 in strings.
+                            ;; An octal escape, `\0` to `\377`: up to three
+                            ;; octal digits. Arithmetic, so it reads on every
+                            ;; host — `cljs.tools.reader` reads it too.
+                            (if-let [oct-str (re-find #"^[0-7]{1,3}" (subs inner (inc i)))]
+                              (let [start (inc i)
+                                    oct-end (+ start (count oct-str))
+                                    code #?(:clj (Integer/parseInt oct-str 8)
+                                            :cljs (js/parseInt oct-str 8))]
+                                (when (> code 255)
+                                  (errors/meme-error (str "Octal escape out of range: \\" oct-str) loc))
+                                ;; Clojure errors "Invalid digit" when fewer
+                                ;; than 3 octal digits are followed by a
+                                ;; non-octal alphanumeric (e.g. \18, \77x):
+                                ;; the match above stops at the bad char and
+                                ;; would otherwise treat it as a literal,
+                                ;; silently producing a different string.
+                                (when (and (< (count oct-str) 3) (< oct-end len)
+                                           (re-matches #"[0-9a-zA-Z]" (str (nth inner oct-end))))
+                                  (errors/meme-error
+                                    (str "Invalid digit: " (nth inner oct-end)) loc))
+                                (vreset! has-unicode? true)
+                                (recur oct-end #?(:clj (.append sb (char code))
+                                                  :cljs (do (.push sb (char code)) sb))))
+                              (errors/meme-error (str "Unsupported escape sequence \\" esc " in string") loc))))))
                     (recur (inc i) #?(:clj (.append sb ch) :cljs (do (.push sb (str ch)) sb)))))))]
         (if @has-unicode?
           (forms/->CljRaw resolved raw)
@@ -164,15 +154,16 @@
             loc))
         (forms/->CljRaw (char code) raw))
 
-      #?@(:clj [(and (str/starts-with? name-part "o")
-                     (<= 2 (count name-part) 4))
-                (let [oct (subs name-part 1)
-                      code (try (Integer/parseInt oct 8)
-                                (catch Exception _
-                                  (errors/meme-error (str "Invalid octal character \\" name-part) loc)))]
-                  (when (> code 0377)
-                    (errors/meme-error (str "Octal character out of range: \\" name-part) loc))
-                  (forms/->CljRaw (char code) raw))])
+      ;; `\oNNN`, an octal character. Arithmetic: it reads on every host.
+      (and (str/starts-with? name-part "o")
+           (<= 2 (count name-part) 4))
+      (let [oct (subs name-part 1)
+            _ (when-not (re-matches #"[0-7]+" oct)
+                (errors/meme-error (str "Invalid octal character \\" name-part) loc))
+            code #?(:clj (Integer/parseInt oct 8) :cljs (js/parseInt oct 8))]
+        (when (> code 255)
+          (errors/meme-error (str "Octal character out of range: \\" name-part) loc))
+        (forms/->CljRaw (char code) raw))
 
       :else
       (errors/meme-error (str "Invalid character literal: " raw) loc))))
@@ -207,6 +198,15 @@
   ;; so they never reach floatPat. Without this exclusion `08` would match
   ;; `float-token-re` and read as 8.
   #"^[-+]?0[0-9]+N?$")
+
+;; A token that is a valid Clojure literal, and that this host has no value
+;; for. The refusal carries `:host-unsupported`, its bare message, so the AST
+;; builder can keep the token and leave the refusing to whoever asks for a
+;; value: a literal in a reader-conditional branch nobody selects, or in a
+;; file that is only being formatted, is never asked (H11).
+#?(:cljs
+   (defn- unsupported-on-host [message loc]
+     (errors/meme-error message (assoc loc :host-unsupported message))))
 
 (defn- valid-number-token?
   "Does `raw` match Clojure's numeric grammar in full?
@@ -374,27 +374,41 @@
            (errors/meme-error (str "Invalid number: " raw) loc)]
 
           :cljs
-          [;; BigInt N suffix — not supported in CLJS
+          [;; Radix NNrDDDD — not supported in CLJS. Checked as Clojure checks
+           ;; it first: a refusal the reader may defer (H11) must not let an
+           ;; invalid literal through with it. Before the N and M suffixes:
+           ;; `36rZZN` is a radix literal whose last digit is N, and `2r1N`
+           ;; is not a number at all.
+           (re-matches #"[+-]?\d{1,2}r[0-9a-zA-Z]+" raw)
+           (let [[_ radix digits] (re-matches #"[+-]?(\d{1,2})r([0-9a-zA-Z]+)" raw)
+                 radix (js/parseInt radix 10)]
+             (when-not (<= 2 radix 36)
+               (errors/meme-error (str "Invalid number " raw " — Radix out of range") loc))
+             (when-not (every? #(< (js/parseInt % 36) radix) digits)
+               (errors/meme-error (str "Invalid number " raw " — digit out of range for radix " radix) loc))
+             (unsupported-on-host "Radix literals are not supported in ClojureScript" loc))
+
+           ;; BigInt N suffix — not supported in CLJS
            (str/ends-with? raw "N")
-           (errors/meme-error "BigInt literals (N suffix) are not supported in ClojureScript" loc)
+           (unsupported-on-host "BigInt literals (N suffix) are not supported in ClojureScript" loc)
 
            ;; BigDecimal M suffix — not supported in CLJS
            (str/ends-with? raw "M")
-           (errors/meme-error "BigDecimal literals (M suffix) are not supported in ClojureScript" loc)
+           (unsupported-on-host "BigDecimal literals (M suffix) are not supported in ClojureScript" loc)
 
            ;; Ratio — not supported in CLJS
            (str/includes? raw "/")
-           (errors/meme-error "Ratio literals are not supported in ClojureScript" loc)
+           (do (when (re-matches #"[+-]?\d+/0+" raw)
+                 (errors/meme-error (str "Invalid number " raw " — Divide by zero") loc))
+               (unsupported-on-host "Ratio literals are not supported in ClojureScript" loc))
 
            ;; Hex — not supported in CLJS
            (or (str/starts-with? raw "0x") (str/starts-with? raw "0X")
                (str/starts-with? raw "+0x") (str/starts-with? raw "+0X")
                (str/starts-with? raw "-0x") (str/starts-with? raw "-0X"))
-           (errors/meme-error "Hex literals are not supported in ClojureScript" loc)
+           (unsupported-on-host "Hex literals are not supported in ClojureScript" loc)
 
-           ;; Radix NNrDDDD — not supported in CLJS
-           (re-matches #"[+-]?\d{1,2}r[0-9a-zA-Z]+" raw)
-           (errors/meme-error "Radix literals are not supported in ClojureScript" loc)
+
 
            ;; Octal (leading 0, not 0x, not just "0", not float) — not supported in CLJS
            (and (or (str/starts-with? raw "0") (str/starts-with? raw "-0") (str/starts-with? raw "+0"))
@@ -405,7 +419,7 @@
                 (not (str/includes? raw "."))
                 (not (str/includes? raw "e")) (not (str/includes? raw "E"))
                 (re-matches #"[+-]?0[0-7]+" raw))
-           (errors/meme-error "Octal literals are not supported in ClojureScript" loc)
+           (unsupported-on-host "Octal literals are not supported in ClojureScript" loc)
 
            ;; Invalid octal — starts with 0, contains 8 or 9 (e.g. 08, 09)
            (and (or (str/starts-with? raw "0") (str/starts-with? raw "-0") (str/starts-with? raw "+0"))

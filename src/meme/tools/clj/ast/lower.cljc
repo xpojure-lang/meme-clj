@@ -233,9 +233,18 @@
           k))
       (if ns (keyword ns name) (keyword name)))))
 
-(defn- lower-number [n opts]
-  (let [v (resolve/resolve-number (:raw n) (:pos n))]
-    (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
+(defn- lower-number
+  "A literal this host has no value for (`forms/CljUnsupported`) is refused
+   where its value is asked for: read for evaluation, in a branch that is
+   selected. A tooling form keeps the token in a `CljRaw`, and so does a
+   branch that is thrown away."
+  [n opts]
+  (if (forms/unsupported? (:value n))
+    (if (and (eval-mode? opts) (not (::suppress opts)))
+      (errors/meme-error (:message (:value n)) (:pos n))
+      (forms/->CljRaw (:value n) (:raw n)))
+    (let [v (resolve/resolve-number (:raw n) (:pos n))]
+      (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n)))))
 
 (defn- lower-string [n opts]
   ;; A string written with a `\u` or octal escape holds a `CljRaw`.

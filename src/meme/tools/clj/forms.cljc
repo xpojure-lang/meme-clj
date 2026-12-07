@@ -230,6 +230,20 @@
   "True if x is a CljRaw wrapper (preserves alternate notation for roundtrip)."
   [x] (instance? CljRaw x))
 
+;; What stands where a value would be, for a token that is a valid Clojure
+;; literal and that this host has no value for: `1N`, `1.5M` and a ratio on
+;; ClojureScript (and, until D-8 is decided, hex, octal and radix). It is the
+;; `:value` of the literal's AST node, and of the `CljRaw` a tooling form
+;; holds, so the token is kept, printed back as written, and never counted
+;; as a number. `:raw` makes two different tokens two different values —
+;; `#{1N 2N}` is not a duplicate. Reading it for evaluation is the error in
+;; `:message`. The JVM builds none.
+(defrecord CljUnsupported [raw message])
+
+(defn unsupported?
+  "True if x stands for a literal this host has no value for."
+  [x] (instance? CljUnsupported x))
+
 (defrecord CljSyntaxQuote [form])
 (defrecord CljUnquote [form])
 (defrecord CljUnquoteSplicing [form])
