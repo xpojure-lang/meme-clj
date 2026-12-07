@@ -31,14 +31,17 @@
 (deftest m2clj-bare-paren-anon-fn-data-is-gensymmed-too
   ;; KNOWN DIVERGENCE, and m2clj is where it is most visible: its whole
   ;; distinguishing rule is that a bare paren IS a data list, so
-  ;; `` `(fn [%1] %1) `` is quoted DATA, and Clojure gives `user/%1` for it.
+  ;; `` `(fn* [%1] %1) `` is quoted DATA, and Clojure gives `user/%1` for it.
   ;; The rule keys on shape because the forms tier carries no marker
   ;; distinguishing a reader-generated `%1` from a hand-written one, so the
   ;; data list is gensymmed as well. Recorded in doc/design-decisions.md; the
   ;; alternative is leaving every syntax-quoted `#()` uncompilable.
-  (let [form (run/run-string "`(fn [%1] %1)")
+  (let [form (run/run-string "`(fn* [%1] %1)")
         [_ inner] form
         [_ params] inner]
     (is (= 'quote (first form)) "a bare paren lowers to a quote — m2clj's rule")
     (is (nil? (namespace (first params)))
-        (str "gensymmed, where clojure.core would qualify: " (pr-str form)))))
+        (str "gensymmed, where clojure.core would qualify: " (pr-str form))))
+  (testing "the shape is `fn*`, the head `#()` lowers to; a hand-written fn is data"
+    (let [[_ [_ params]] (run/run-string "`(fn [%1] %1)")]
+      (is (qualified-symbol? (first params)) "qualified, as clojure.core qualifies it"))))

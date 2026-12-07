@@ -176,8 +176,6 @@
     [550 6 #(has #"var-quote\) requires a symbol" (toolkit-error %))]]
    [:G6-1  ; a top-level #?@ splices; Clojure refuses it
     [584 4 #(has #"splicing not allowed at the top level" (host-error %))]]
-   [:G6-8  ; a syntax-quote leaves a tagged value unquoted; Clojure quotes it
-    [312 3 #(has #"\[:symbol nil \"quote\"\] \[java.util.Date" (pr-str (:host %)))]]
    [:G6-2  ; a syntax-quote or unquote as metadata is taken for a map
     [174 3 #(has #"\^[`~]" (:src %))]]
    [:AST-12  ; #?@ inside metadata is refused until Phase 3 lowers metadata
@@ -192,9 +190,6 @@
                 (pr-str (:toolkit %)))]]
    [:M16  ; a conditional's odd form list is not an error when read
     [30 3 #(has #"read-cond requires an even number of forms" (host-error %))]]
-   [:G6-5  ; metadata on () inside a syntax-quote is dropped
-    [12 3 #(let [p #"with-meta\"\] \[:seq \[\[:symbol \"clojure.core\" \"list\"\]\]\]"]
-             (and (has p (pr-str (:host %))) (not (has p (pr-str (:toolkit %))))))]]
    [:SQ-7  ; a gensym from an inner syntax-quote is not qualified by the outer
     [8 6 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"[^\"]*__auto__\"\]"
                (pr-str (:host %)))]]

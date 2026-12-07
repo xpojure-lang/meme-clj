@@ -45,7 +45,7 @@
 ;;
 ;; Clojure's reader lowers `#(inc %)` to `(fn* [p1__3299#] (inc p1__3299#))` —
 ;; an AUTO-GENSYM token — so `SyntaxQuoteReader` gensyms it and the result
-;; compiles. Every guest here deliberately lowers to `(fn [%1] (inc %1))` with
+;; compiles. Every guest here deliberately lowers to `(fn* [%1] (inc %1))` with
 ;; `%1` a PLAIN symbol, so the printer can reconstruct `#()`. The expander's
 ;; symbol branch then resolved it like any other symbol and emitted `user/%1`,
 ;; an illegal parameter name — so a syntax-quoted `#()` produced a form that
@@ -59,12 +59,12 @@
 ;;
 ;; **The rule keys on SHAPE, and that is a divergence worth stating.** The
 ;; forms tier carries no marker: measured, `#(inc(%))` and a hand-written
-;; `fn([%1] inc(%1))` produce byte-identical forms with nil metadata, so the
-;; expander cannot tell them apart. A hand-written `(fn [%1] …)` inside a
+;; `fn*([%1] inc(%1))` produce byte-identical forms with nil metadata, so the
+;; expander cannot tell them apart. A hand-written `(fn* [%1] …)` inside a
 ;; syntax-quote therefore gets a gensym where Clojure gives `user/%1`.
 ;; `anon-fn-param-vector` is as narrow as a shape test can be — it matches only
-;; the vector meme's own lowering produces — and the divergence is recorded in
-;; doc/design-decisions.md.
+;; the vector meme's own lowering produces, under the one head it produces —
+;; and the divergence is recorded in doc/design-decisions.md.
 ;; ---------------------------------------------------------------------------
 
 (def ^:private ^:dynamic *percent-env*
@@ -90,8 +90,8 @@
    it binds. Otherwise nil.
 
    Narrow on purpose: the narrower the shape, the smaller the set of
-   hand-written forms the rule can misfire on. `(fn [x %1] …)` and
-   `(fn [%2] …)` are not this shape. `forms/build-anon-fn-params` is what
+   hand-written forms the rule can misfire on. `(fn* [x %1] …)` and
+   `(fn* [%2] …)` are not this shape. `forms/build-anon-fn-params` is what
    defines it."
   [v]
   (when (vector? v)
@@ -105,11 +105,11 @@
         (vec (concat fixed (when (seq rest-part) [(second rest-part)])))))))
 
 (defn- anon-fn-params
-  "The parameters `form` binds if it is an anon-fn-shaped `(fn …)` / `(fn* …)`,
-   else nil."
+  "The parameters `form` binds if it is an anon-fn-shaped `(fn* …)`, else nil.
+   `fn*` only: it is the head `#()` lowers to. A hand-written `(fn [%1] …)` is
+   an ordinary form, and its `%1` is qualified as Clojure qualifies it."
   [form]
-  (when (and (seq? form)
-             (contains? '#{fn fn* clojure.core/fn cljs.core/fn} (first form)))
+  (when (and (seq? form) (= 'fn* (first form)))
     (anon-fn-param-vector (second form))))
 
 (defn- extend-percent-scope
@@ -221,7 +221,8 @@
     ;; to resolve with the wrong *gensym-env*.
     (seq? form)
     (if (empty? form)
-      (list 'clojure.core/list)
+      ;; `()` carries metadata like any other collection (G6-5).
+      (maybe-with-meta (list 'clojure.core/list) form opts loc)
       ;; The anon-fn scope covers the ITEMS only. `maybe-with-meta` below
       ;; expands the form's own metadata — `^{:once true} (fn* [%1] …)` — which
       ;; is outside the parameters' scope, so it must not see them.
@@ -357,14 +358,15 @@
                          (list 'clojure.core/seq (cons 'clojure.core/concat items)))]
       (maybe-with-meta expansion form opts loc))
 
-    ;; nil, boolean, regex — explicit quote (matches Clojure's SyntaxQuoteReader)
-    (or (nil? form) (true? form) (false? form)
-        #?(:clj (instance? java.util.regex.Pattern form)
-           :cljs (instance? js/RegExp form)))
-    (list 'quote form)
+    ;; Keyword, number, string, char — as written. On ClojureScript a
+    ;; character is a one-character string.
+    (or (keyword? form) (number? form) (string? form) (char? form))
+    form
 
-    ;; Keyword, number, string, char — self-quoting
-    :else form))
+    ;; Everything else is quoted, as in Clojure's SyntaxQuoteReader: nil, a
+    ;; boolean, a regex, and whatever a tag read to — a Date, a UUID, a
+    ;; TaggedLiteral (G6-8).
+    :else (list 'quote form)))
 
 ;; ---------------------------------------------------------------------------
 ;; Public API

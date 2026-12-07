@@ -219,6 +219,20 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   to `clojure.core/fn`. The vendor parity oracle and G6 no longer equate `fn`
   with `fn*`: the head is compared.
 
+*Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode.*
+
+- **A syntax-quote quotes what does not evaluate to itself** (G6-8):
+  `` `#inst "2020-01-01" `` expands to `(quote #inst "…")`, as in Clojure, and
+  so does a `#uuid` or an unknown tag's `TaggedLiteral`. It was returned bare.
+  A keyword, a number, a character and a string are still written as they are.
+- **Metadata on `()` survives a syntax-quote** (G6-5): `` `[^:k ()] `` keeps
+  the `^:k`. Every other collection already did.
+- **Only `(fn* [%1] …)` is taken for a `#()` inside a syntax-quote.** The
+  shape rule that gensyms a `#()`'s parameters also matched `fn`,
+  `clojure.core/fn` and `cljs.core/fn`, from when `#()` lowered to `fn`. A
+  hand-written `` `(fn [%1] …) `` is qualified to `ns/%1` again, as Clojure
+  qualifies it.
+
 *Phase 2 of the 2026-09-26 remediation — a discard is trivia that carries a
 form. `#_` fetches its operand like any prefix, and wherever an expression is
 fetched a discard is stepped over and parked on what follows it; it is never a

@@ -632,7 +632,7 @@
   (first (expander/expand-forms [(forms/->CljSyntaxQuote form)]
                                 {:resolve-symbol test-resolver})))
 
-(defn- anon-fn [params body] (list 'fn params body))
+(defn- anon-fn [params body] (list 'fn* params body))
 
 (defn- quoted-syms
   "The symbols a syntax-quote expansion will produce, in source order, read off
@@ -645,21 +645,22 @@
   (let [acc (volatile! [])]
     ((fn walk [x]
        (cond
+         ;; `fn*` is a special form: it is quoted bare, and it is not what
+         ;; these tests count.
          (and (seq? x) (= 'quote (first x)) (symbol? (second x)))
-         (vswap! acc conj (second x))
+         (when-not (= 'fn* (second x)) (vswap! acc conj (second x)))
          (coll? x) (run! walk x)
          :else nil))
      expansion)
     @acc))
 
 (deftest anon-fn-params-are-gensymmed-not-qualified
-  (let [[head param body-head body-arg] (quoted-syms (sq-of (anon-fn '[%1] (list 'inc '%1))))]
+  (let [[param body-head body-arg] (quoted-syms (sq-of (anon-fn '[%1] (list 'inc '%1))))]
     (testing "the parameter is not namespace-qualified"
       (is (nil? (namespace param)) (str "parameter was " (pr-str param))))
     (testing "and the body refers to the same symbol"
       (is (= param body-arg)))
     (testing "while everything around it still resolves normally"
-      (is (qualified-symbol? head))
       (is (qualified-symbol? body-head)))))
 
 #?(:clj
@@ -690,7 +691,7 @@
   (is (every? qualified-symbol? (quoted-syms (sq-of ['%1])))))
 
 (deftest a-nested-fn-shadows-only-what-its-own-vector-binds
-  (let [outer (list 'fn '[%1 %2] (list 'vector (anon-fn '[%1] (list 'inc '%1)) '%2))
+  (let [outer (list 'fn* '[%1 %2] (list 'vector (anon-fn '[%1] (list 'inc '%1)) '%2))
         syms (quoted-syms (sq-of outer))
         params (filterv #(nil? (namespace %)) syms)
         ;; [outer-%1 outer-%2 inner-%1 inner-body-ref outer-%2-ref]
@@ -702,7 +703,7 @@
         "%2 is not rebound, so it still refers to the outer parameter")))
 
 (deftest the-rest-parameter-uses-clojures-base-name
-  (let [syms (quoted-syms (sq-of (list 'fn '[& %&] (list 'count '%&))))
+  (let [syms (quoted-syms (sq-of (list 'fn* '[& %&] (list 'count '%&))))
         rest-sym (first (filterv #(nil? (namespace %)) syms))]
     (is (str/starts-with? (name rest-sym) "rest__") (pr-str rest-sym))
     (is (str/ends-with? (name rest-sym) "__auto__") (pr-str rest-sym))))
@@ -714,6 +715,36 @@
     (let [syms (quoted-syms (sq-of (anon-fn params (list 'identity (first params)))))]
       (is (every? qualified-symbol? syms)
           (str (pr-str params) " -> " (pr-str syms))))))
+
+;; The shape rule matched `fn`, `clojure.core/fn` and `cljs.core/fn` as well as
+;; `fn*`, from when `#()` lowered to `(fn …)`. It lowers to `(fn* …)` now (V2),
+;; so only that head is the reader's own, and a hand-written `(fn [%1] …)` is
+;; qualified as Clojure qualifies it.
+(deftest only-the-special-form-head-is-an-anon-fn
+  (doseq [head '[fn clojure.core/fn cljs.core/fn]]
+    (let [syms (quoted-syms (sq-of (list head '[%1] (list 'inc '%1))))]
+      (is (every? qualified-symbol? syms) (str head " -> " (pr-str syms))))))
+
+;; G6-5. `` `[^:k ()] `` dropped the `^:k`: the empty-list branch returned
+;; before the metadata wrapper every other collection gets.
+(deftest metadata-on-an-empty-list-survives-a-syntax-quote
+  (is (= '(clojure.core/with-meta (clojure.core/list)
+            (clojure.core/apply clojure.core/hash-map
+              (clojure.core/seq (clojure.core/concat (clojure.core/list :k)
+                                                     (clojure.core/list (quote true))))))
+         (sq-of (with-meta () {:k true}))))
+  (is (= '(clojure.core/list) (sq-of ())) "and none is invented"))
+
+;; G6-8. A syntax-quote returned a tagged value bare, `` `#inst "…" `` as the
+;; Date itself. Clojure quotes everything but a keyword, a number, a character
+;; and a string; a bare `#uuid` in code happens to evaluate to itself, a
+;; TaggedLiteral or a symbol-holding value does not.
+(deftest a-syntax-quote-quotes-what-does-not-evaluate-to-itself
+  (let [tl (tagged-literal 'foo 1)
+        u #uuid "00000000-0000-0000-0000-000000000000"]
+    (is (= (list 'quote tl) (sq-of tl)))
+    (is (= (list 'quote u) (sq-of u)))
+    (is (= [:k 1 "s" \a] (mapv sq-of [:k 1 "s" \a])) "self-evaluating atoms stay bare")))
 
 ;; ---------------------------------------------------------------------------
 ;; 2026-09-17 F3: a defrecord satisfies `map?`, so every walker's generic map

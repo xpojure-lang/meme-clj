@@ -584,17 +584,21 @@
 
 (deftest an-anon-fn-shaped-data-list-is-gensymmed-too
   ;; KNOWN DIVERGENCE, pinned deliberately. The forms tier carries no marker:
-  ;; `#(inc(%))` and a hand-written `fn([%1] inc(%1))` produce byte-identical
+  ;; `#(inc(%))` and a hand-written `fn*([%1] inc(%1))` produce byte-identical
   ;; forms with nil metadata, so the rule has to key on shape and cannot tell a
   ;; reader-generated parameter from a hand-written one. Clojure gives
   ;; `user/%1` here, because its own `#()` never produces a `%1` in the first
   ;; place. Recorded in doc/design-decisions.md under known divergences.
-  (let [[_ params] (run/run-string "`fn([%1] inc(%1))")]
+  (let [[_ params] (run/run-string "`fn*([%1] inc(%1))")]
     (is (nil? (namespace (first params)))
         "gensymmed, where clojure.core would qualify it"))
-  (testing "but a vector that is NOT the anon-fn shape is left alone"
+  (testing "a hand-written fn is not the shape: `#()` lowers to fn*, not fn (V2)"
+    (let [[_ params] (run/run-string "`fn([%1] inc(%1))")
+          [_ o-params] (eval (read-string "`(fn [%1] (inc %1))"))]
+      (is (= o-params params) "qualified, as clojure.core qualifies it")))
+  (testing "and a vector that is NOT the anon-fn shape is left alone"
     ;; The narrowness of `anon-fn-param-vector` is what bounds the divergence.
-    (doseq [src ["`fn([x %1] identity(x))" "`fn([%2] identity(%2))"]]
+    (doseq [src ["`fn*([x %1] identity(x))" "`fn*([%2] identity(%2))"]]
       (let [[_ params] (run/run-string src)]
         (is (every? #(qualified-symbol? %) params)
             (str src " -> " (pr-str params)))))))

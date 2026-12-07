@@ -734,25 +734,24 @@ measured, it breaks `vendor-parity-specter`.
 The rule keys on **shape**, and it has to. Measured: `#(inc(%))` and a
 hand-written `fn*([%1] inc(%1))` produce byte-identical forms with nil
 metadata, so the forms tier carries nothing that says which `%1` the reader
-generated. The rule matches `fn` as well as `fn*` — it was written when `#()`
-lowered to `fn`, and is pinned that way. A `(fn [%1] …)` that a human wrote
-inside a syntax-quote is therefore gensymmed, where `clojure.core` gives
-`user/%1` — because Clojure's own `#()` never produces a `%1` for its reader
-to be confused by. Now that the reader emits `fn*`, the rule could be narrowed
-to `fn*` alone, which would hand a hand-written `fn` back to Clojure's
-behaviour; that is not done here.
+generated. The rule matches `fn*` only, the head `#()` lowers to. A
+`(fn* [%1] …)` that a human wrote inside a syntax-quote is therefore
+gensymmed, where `clojure.core` gives `user/%1` — because Clojure's own `#()`
+never produces a `%1` for its reader to be confused by. A hand-written
+`(fn [%1] …)` is not the shape, and is qualified as in Clojure. (The rule
+matched `fn` too while `#()` lowered to `fn`.)
 
 It shows up most plainly in m2clj, whose distinguishing rule is that a bare
-paren *is* a data list: `` `(fn [%1] %1) `` is quoted data there, and it is
-gensymmed all the same. The same applies to m1clj's `` `'fn([%1] %1) `` and to
-`fn*`. A macro emitting such a list as a *value* gets an
-expansion-time-varying symbol instead of a stable one.
+paren *is* a data list: `` `(fn* [%1] %1) `` is quoted data there, and it is
+gensymmed all the same. The same applies to m1clj's `` `'fn*([%1] %1) ``. A
+macro emitting such a list as a *value* gets an expansion-time-varying symbol
+instead of a stable one.
 
 This is accepted rather than worked around, for two reasons. The alternative
 is leaving every syntax-quoted `#()` uncompilable, which is the finding. And
 the exposure is bounded by how narrow the shape test is: `anon-fn-param-vector`
 matches only the vector meme's own lowering produces — `[%1 %2 … %N]`,
-optionally `& %&` — so `(fn [x %1] …)` and `(fn [%2] …)` are untouched. Pinned
+optionally `& %&` — so `(fn* [x %1] …)` and `(fn* [%2] …)` are untouched. Pinned
 in both directions by `an-anon-fn-shaped-data-list-is-gensymmed-too`.
 
 ## Known divergences from Clojure's reader
