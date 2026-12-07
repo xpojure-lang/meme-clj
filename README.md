@@ -50,12 +50,19 @@ are expected; the plural is the point.
 
 ## Installation
 
-Add to `deps.edn`:
+<!-- Update this section when releasing — source of truth is src/meme/version.txt -->
+The latest release, **5.0.0** (tag `v5.0.0`), predates the m1clj rename: it
+ships the `meme-lang` namespaces and the `.meme` extension, and has none of
+the API this README describes.
 
-<!-- Update version below when releasing — source of truth is src/meme/version.txt -->
+To use what is documented here, depend on `main` as a git dependency in
+`deps.edn`:
+
 ```clojure
-io.github.xpojure-lang/meme-clj {:mvn/version "5.0.0"}
+io.github.xpojure-lang/meme-clj {:git/sha "<full sha of a commit on main>"}
 ```
+
+`main` reports itself as `6.0.0-SNAPSHOT`.
 
 Or clone and use directly:
 

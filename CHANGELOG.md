@@ -108,6 +108,12 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
 
 ### Changed
 
+- **`main` reports itself as `6.0.0-SNAPSHOT`** (V1 of the 2026-12-07 review).
+  `version.txt` still said `5.0.0`, the release that predates the m1clj
+  rename, so `meme version` on `main` could not be told from it and a deploy
+  would have aimed at a version already taken. The README's install section
+  now says what 5.0.0 contains and how to depend on `main`.
+
 - **A BOM and a shebang are trivia** (Phase 2 of the 2026-09-26 remediation,
   M13). The reader no longer strips them before parsing, and the writers keep
   them like any other trivia: `format` writes a shebang back itself, and the
