@@ -517,3 +517,23 @@
                (catch #?(:clj Exception :cljs :default) e (ex-data e)))]
     (is (= :m1clj/trivia-census (:type d)))
     (is (seq (:duplicated d)))))
+
+;; H6. The eval path selected for one platform keyword, `:clj` on Babashka,
+;; so `#?(:bb …)` was never taken there: `bb meme run` printed the `:clj`
+;; branch of a file whose `:bb` branch `bb` itself runs. A host has a SET of
+;; features — Babashka's is `#{:bb :clj}` — and Clojure matches them in the
+;; order the conditional is written. This namespace runs on the JVM, under
+;; Babashka (`bb test-portable`) and on ClojureScript, and each asserts its own.
+(deftest eval-mode-selects-for-the-hosts-features
+  (let [rd (fn [src] (-> (pratt/parse src clj-grammar/grammar)
+                         (ast-build/cst->ast nil)
+                         (ast-lower/ast->forms {:mode :eval})))
+        host #?(:clj (if (System/getProperty "babashka.version") :bb :clj)
+                :cljs :cljs)]
+    (is (= [host] (rd "#?(:bb :bb :cljs :cljs :clj :clj)")))
+    (is (= [(if (= :cljs host) :cljs :clj)] (rd "#?(:clj :clj :bb :bb :cljs :cljs)"))
+        "in source order: Babashka takes a :clj branch written first")
+    (testing ":features names another set"
+      (is (= [:x] (-> (pratt/parse "#?(:bb 1 :clj 2 :mine :x)" clj-grammar/grammar)
+                      (ast-build/cst->ast nil)
+                      (ast-lower/ast->forms {:mode :eval :features #{:mine}})))))))

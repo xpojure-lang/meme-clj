@@ -105,8 +105,11 @@
 
 (def host-features
   "The features a reader conditional is read for on this host when the caller
-   names none."
-  #?(:clj #{:clj} :cljs #{:cljs}))
+   names none. Babashka's are `#{:bb :clj}`, as in its own reader: a file's
+   `:bb` branch is taken there, and a `:clj` branch where there is none or
+   where `:clj` is written first (H6)."
+  #?(:clj (if (System/getProperty "babashka.version") #{:bb :clj} #{:clj})
+     :cljs #{:cljs}))
 
 (def reserved-features
   "Feature names Clojure's reader refuses."

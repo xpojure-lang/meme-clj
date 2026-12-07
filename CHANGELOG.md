@@ -240,6 +240,12 @@ tooling readers are unchanged.*
 - **A branch that is not selected does not run data readers** (H11):
   `#?(:cljs #inst "bad" :clj 2)` is `2`. Everything else in such a branch is
   still checked, as under Clojure's `*suppress-read*`.
+- **Babashka takes a `:bb` branch** (H6). `bb meme run` selected for `:clj`
+  alone, so `#?(:bb println("bb") :clj println("clj"))` printed `clj` where
+  the same form in a `.cljc` run by `bb` prints `bb`. The reader selects for
+  the host's feature set — `#{:bb :clj}` on Babashka — in source order.
+  `:features` in the reader opts names another set; the single `:platform`
+  keyword is still read.
 - **A collection counts what its conditionals yield** (G6-6): `{#?(:cljs 1)}`
   is `{}` and `#{#?(:cljs 1) #?(:cljs 1)}` is `#{}` on the JVM, where they
   were an odd map and a duplicate key. The same holds inside a conditional's
