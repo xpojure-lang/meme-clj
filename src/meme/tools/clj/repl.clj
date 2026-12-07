@@ -20,7 +20,9 @@
   "Returns :complete, :incomplete, or :invalid for the given input.
    Reads as the live REPL loop reads — parse, then the reader in `:eval`
    mode — so the predicate agrees with it: a malformed reader conditional is
-   :invalid, not :complete. Requires `:grammar` in opts.
+   :invalid, not :complete. Input whose only fault is a name that does not
+   resolve — an unknown tag, record class or `::alias/` — is :complete: the
+   loop evaluates it and reports that. Requires `:grammar` in opts.
 
    Call with `run-fn` if you need to inject a wrapped pipeline (e.g.
    pre-opts grammar injection)."
@@ -30,7 +32,21 @@
                              stages/step-parse
                              stages/step-read))))
   ([s opts run-fn]
-   (repl/input-state s run-fn opts)))
+   ;; The whole input is read before any of it is evaluated, so a tag, a
+   ;; record or an alias that an EARLIER form of the same input defines is
+   ;; not resolvable yet: `(defrecord R [a]) #user.R{:a 1}`. Whether it
+   ;; resolves is the live loop's to find out, form by form, and its error to
+   ;; print. Here the question is only whether the input is all there, and it
+   ;; is — parsing, which is what finds an unfinished form, is over before
+   ;; anything is resolved.
+   (repl/input-state s
+                     (fn [s opts]
+                       (try (run-fn s opts)
+                            (catch Exception e
+                              (when-not (contains? #{:m1clj/resolver-error :m1clj/unresolved-tag}
+                                                   (:type (ex-data e)))
+                                (throw e)))))
+                     opts)))
 
 
 

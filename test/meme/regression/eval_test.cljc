@@ -19,8 +19,13 @@
             [meme.tools.clj.stages :as stages]))
 
 (defn- read-with [grammar src opts]
+  ;; `:resolve-symbol identity`: on the JVM eval mode qualifies a
+  ;; syntax-quoted symbol against `*ns*` unless told otherwise, and these
+  ;; expectations are the same on every host.
   (:forms (-> {:source src
-               :opts (merge {:grammar grammar :mode :eval :features #{:clj}} opts)}
+               :opts (merge {:grammar grammar :mode :eval :features #{:clj}
+                             :resolve-symbol identity}
+                            opts)}
               stages/step-parse
               stages/step-read)))
 
@@ -256,8 +261,8 @@
   (is (= {:line 2 :column 1} (meta (first (rd-m1 "\nf(x)")))) "a call is at its head")
   (let [[[_ inner]] (rd "(f\n  (g))")]
     (is (= {:line 2 :column 3} (meta inner))))
-  (testing "beside the metadata the user wrote"
-    (is (= {:k true :line 1 :column 5} (meta (first (rd "^:k (f)"))))))
+  (testing "beside the metadata the user wrote — at the marker, as in Clojure"
+    (is (= {:k true :line 1 :column 1} (meta (first (rd "^:k (f)"))))))
   (testing "the empty list carries none, as in Clojure, and nor does a vector"
     (is (nil? (meta (first (rd "()")))))
     (is (nil? (meta (first (rd "[f]"))))))
@@ -330,3 +335,100 @@
   (is (re-find #"out of range" (or (error-message #(rd "\"\\400\"")) "")))
   (is (re-find #"Invalid digit" (or (error-message #(rd "\"\\18\"")) "")))
   (is (some? (error-message #(rd "\\o400")))))
+
+;; ===========================================================================
+;; Phase 3's adversarial review. Each test below is a defect it reproduced.
+;; ===========================================================================
+
+;; R-F1. With `:mode :eval` and no `:resolve-keyword`, `::a` lowered to the
+;; CALL `(clojure.core/read-string "::a")` — right only where a keyword is
+;; evaluated. `(case :user/a ::a 1 2)` evaluated to 2, `'[::a]` held a list,
+;; `#::{:a 1}` lost its namespace, `^::a []` was refused. The runner always
+;; passed a resolver, so only a direct caller met it. Eval mode on the JVM and
+;; Babashka now resolves against `*ns*` when the caller names no resolver, as
+;; Clojure's reader does, and qualifies syntax-quoted symbols the same way.
+#?(:clj
+   (deftest eval-mode-resolves-against-the-current-namespace-by-default
+     (let [rd (fn [src] (binding [*ns* (the-ns 'user)]
+                          (clj-parser/clj->forms src {:mode :eval})))]
+       (is (= '[(case :user/a :user/a 1 2)] (rd "(case :user/a ::a 1 2)")))
+       (is (= '[(quote [:user/a])] (rd "'[::a]")))
+       (is (= [{:user/a 1}] (rd "#::{:a 1}")))
+       (is (= {:user/a true} (meta (first (rd "^::a []")))))
+       (is (= '[(quote user/x)] (rd "`x")) "and a syntax-quoted symbol")
+       (is (= '[(quote clojure.core/inc)] (rd "`inc")))
+       (testing "an alias the namespace does not have is Clojure's error"
+         (is (re-find #"Invalid token: ::nosuch/a"
+                      (or (error-message #(rd "::nosuch/a")) ""))))
+       (testing "a resolver the caller names is the one used"
+         (is (= [:mine/a] (clj-parser/clj->forms "::a" {:mode :eval
+                                                        :resolve-keyword (fn [_] :mine/a)})))))
+     (testing "tooling forms still defer"
+       (is (forms/deferred-auto-keyword? (first (clj-parser/clj->forms "::a")))))))
+
+;; R-F8. `{:mode :evaluate}` silently returned tooling forms, and a `:features`
+;; that is not a set selected by index — `[:clj]` took the `:default` branch.
+(deftest reader-opts-are-checked-at-the-door
+  (is (re-find #":mode" (or (error-message #(clj-parser/clj->forms "1" {:mode :evaluate})) "")))
+  (is (re-find #":features" (or (error-message #(rd "#?(:clj 1 :default 2)" {:features [:clj]})) "")))
+  (is (= [1] (clj-parser/clj->forms "1" {:mode :tooling})))
+  (is (= [1] (rd "#?(:clj 1 :default 2)" {:features #{:clj}}))))
+
+;; R-F5. An unquote spelled as a list consumes a syntax-quote level, in
+;; Clojure and in `expand-sq`; lowering counted only `~` nodes. So the `~x` of
+;; `` `(clojure.core/unquote ~x) `` was let through as if a backtick remained
+;; for it, and `run-string` returned the internal record
+;; `#meme.tools.clj.forms.CljUnquote{:form x}` as the program's value.
+(deftest a-list-spelled-unquote-consumes-a-level
+  (doseq [src ["`(clojure.core/unquote ~x)" "`[(clojure.core/unquote-splicing ~[1 2])]"]]
+    (is (re-find #"no matching enclosing syntax-quote" (or (error-message #(rd src)) "")) src))
+  (testing "with a second backtick there is a level for it"
+    (is (not-any? forms/unquote?
+                  (tree-seq coll? seq (rd "``(clojure.core/unquote ~x)")))))
+  (testing "outside a syntax-quote it is an ordinary call"
+    (is (= '[(clojure.core/unquote x)] (rd "(clojure.core/unquote x)")))))
+
+;; R-F7. Where a list is, to Clojure's reader. `^:m (a)` is at its `^`, the
+;; outermost one — that is the `:column` of a var defined `^:private (def …)`
+;; and what `(meta &form)` shows a macro — and so are `^:m ()` and `^:m #(…)`,
+;; which carry a position only because a marker gave them one. The body of
+;; `#(f %)` is at its paren, one column after the `#`.
+(deftest positions-follow-clojures-reader
+  (is (= {:m true :line 1 :column 3} (meta (first (rd "  ^:m (a)")))))
+  (is (= {:a true :b true :line 1 :column 1} (meta (first (rd "^:a   ^:b (x)")))))
+  (is (= {:m true :line 1 :column 1} (meta (first (rd "^:m ()")))))
+  (is (= {:m true} (meta (first (rd "^:m [a]")))) "a vector has none")
+  (is (= {:line 99 :column 7} (meta (first (rd "^{:line 99 :column 7} (a)"))))
+      "what the user wrote wins")
+  (let [[[_ _ body]] (rd " #(f %)")]
+    (is (= {:line 1 :column 3} (meta body))))
+  (let [[f] (rd "^:m #(f %)")]
+    (is (= {:m true :line 1 :column 1} (meta f)))
+    (is (= {:line 1 :column 6} (meta (nth f 2)))))
+  (testing "an m1clj body is at its head"
+    (let [[[_ _ body]] (rd-m1 "#(inc(%))")]
+      (is (= {:line 1 :column 3} (meta body))))))
+
+#?(:cljs
+   (deftest review-findings-on-clojurescript
+     ;; R-F2. An integer beyond 2^53 was refused while the AST was built —
+     ;; the defect H11 names, for a literal the first fix did not defer.
+     (testing "an integer ClojureScript cannot hold, in a branch not selected"
+       (let [src "[#?(:clj 9223372036854775807 :cljs 1)]"]
+         (is (= [[1]] (rd src {:features #{:cljs}})))
+         (is (= src (lang/clj->m1clj src)))
+         (is (re-find #"safe integer range"
+                      (or (error-message #(rd "9223372036854775807" {:features #{:cljs}})) "")))))
+     ;; R-F6. The value of a discarded form is never asked for.
+     (testing "a literal with no value here, discarded"
+       (is (= [[2]] (rd "[#_1N 2]" {:features #{:cljs}})))
+       (is (= [[2]] (rd "[#_(mask 0xFF) 2]" {:features #{:cljs}}))))
+     ;; R-F4. A tooling form holds the token; whoever unwrapped the `CljRaw`
+     ;; got the `CljUnsupported` record — `forms->clj` printed it.
+     (testing "the token is written back by forms->clj too"
+       (is (= "(f 1N 0xFF)" (lang/forms->clj (lang/m1clj->forms "f(1N 0xFF)")))))
+     (testing "and the form-level expander, asked for eval-ready forms, refuses it by name"
+       (is (re-find #"not supported in ClojureScript"
+                    (or (error-message #(stages/expand-syntax-quotes (clj-parser/clj->forms "[1 0xFF]") {})) ""))))
+     (testing "a duplicate is reported as written"
+       (is (re-find #"Duplicate key: 1N$|Duplicate key: 1N " (or (error-message #(clj-parser/clj->forms "#{1N 1N}")) ""))))))

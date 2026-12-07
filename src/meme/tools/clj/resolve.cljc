@@ -262,7 +262,7 @@
                      (clojure.lang.BigInt/fromBigInteger (java.math.BigInteger. ^String raw))))
          :cljs (let [n (js/parseInt raw 10)]
                  (when (> (js/Math.abs n) 9007199254740991)
-                   (errors/meme-error
+                   (unsupported-on-host
                     (str "Integer " raw " exceeds JavaScript safe integer range (Number.MAX_SAFE_INTEGER) — value would lose precision")
                     loc))
                  n))
@@ -447,7 +447,7 @@
                      (clojure.lang.BigInt/fromBigInteger (java.math.BigInteger. ^String raw))))
          :cljs (let [n (js/parseInt raw 10)]
                  (when (> (js/Math.abs n) 9007199254740991)
-                   (errors/meme-error
+                   (unsupported-on-host
                     (str "Integer " raw " exceeds JavaScript safe integer range (Number.MAX_SAFE_INTEGER) — value would lose precision")
                     loc))
                  n)))
@@ -542,6 +542,141 @@
     alias))
 
 ;; ---------------------------------------------------------------------------
+;; The host's resolvers: `::kw` and syntax-quoted symbols against `*ns*`
+;; ---------------------------------------------------------------------------
+;;
+;; What Clojure's own reader does with the namespace it is reading in. The
+;; reader uses them in `:mode :eval` when the caller names no resolver (so a
+;; direct `(clj->forms src {:mode :eval})` reads as `read-string` does), and
+;; `meme.tools.clj.run` re-exports them as `default-resolve-keyword` and
+;; `default-resolve-symbol`. JVM and Babashka: ClojureScript has no `*ns*` to
+;; read against.
+
+#?(:clj
+   (def ^:private sq-special-forms
+     "Clojure compiler special forms — must stay unqualified in syntax-quote."
+     #{'def 'if 'do 'let* 'fn* 'loop* 'try 'catch 'finally 'recur
+       'quote 'var 'throw 'new 'set! 'monitor-enter 'monitor-exit
+       'deftype* 'reify* 'letfn* 'case* 'clojure.core/import* '& '.}))
+
+#?(:clj
+   (defn host-resolve-symbol
+     "Resolve a symbol for syntax-quote, matching Clojure's SyntaxQuoteReader.
+
+     Cases (in order):
+       `.method`        →  passthrough (interop call)
+       `Foo.`           →  `pkg.Foo.`     (constructor — resolve class, keep dot)
+       `Class/member`   →  `pkg.Class/member` (static call — resolve namespace
+                                               as class)
+       `alias/var`      →  `full.ns/var`  (namespace alias → aliased ns name)
+       `ns/var`         →  passthrough    (already fully-qualified, not an alias)
+       special form    →  passthrough    (compiler primitives)
+       `name`           →  resolve via `*ns*`'s mappings (var → defining ns,
+                          class → fully-qualified, otherwise current ns)"
+     [sym]
+     (let [n (name sym)
+           ns-str (namespace sym)
+           ctor? (and (> (count n) 1)
+                      (str/ends-with? n ".")
+                      (not= n "."))]
+       (cond
+         (str/starts-with? n ".") sym
+
+         ctor?
+         (let [base (subs n 0 (dec (count n)))
+               base-sym (symbol base)
+               resolved (ns-resolve *ns* base-sym)]
+           (if (class? resolved)
+             (symbol (str (.getName ^Class resolved) "."))
+             sym))
+
+         ;; Namespace-prefixed. Resolution order matches SyntaxQuoteReader:
+         ;;   1. ns component resolves to a class → Class/member static call,
+         ;;      rewrite ns to the fully-qualified class name (class wins, so a
+         ;;      name that is both a class and an alias resolves to the class);
+         ;;   2. ns component is a namespace alias → rewrite to the aliased ns's
+         ;;      full name (applies whether or not `n` names a var there);
+         ;;   3. otherwise passthrough (already fully-qualified).
+         ns-str
+         (let [ns-sym   (symbol ns-str)
+               resolved (try (ns-resolve *ns* ns-sym)
+                             (catch Exception _ nil))]
+           (cond
+             (class? resolved)
+             (symbol (.getName ^Class resolved) n)
+
+             :else
+             (if-let [alias-ns (get (ns-aliases *ns*) ns-sym)]
+               (symbol (name (ns-name alias-ns)) n)
+               sym)))
+
+         (contains? sq-special-forms sym) sym
+
+         :else
+         (if-let [resolved (ns-resolve *ns* sym)]
+           (cond
+             ;; Name the var that was RESOLVED, not the local spelling that found
+             ;; it. `:refer [join] :rename {join combine}` makes `combine` resolve
+             ;; to `clojure.string/join`; taking the namespace from the var and the
+             ;; name from the symbol produced `clojure.string/combine`, which does
+             ;; not exist, and a macro using it failed with "No such var".
+             ;; `meta` rather than `.-ns` interop: Var meta carries both :ns and
+             ;; :name, is portable, and keeps this file clean of the host-field
+             ;; access that host_interop_guard_test polices for Babashka.
+             (var? resolved)
+             (let [m (meta resolved)]
+               (symbol (name (ns-name (:ns m))) (name (:name m))))
+             (class? resolved)
+             (symbol (.getName ^Class resolved))
+             :else sym)
+           ;; Unresolved unqualified symbol. Two cases:
+           ;;   • Contains a `.` — treat as already-qualified class name
+           ;;     (e.g. `cljs.core.async.impl.protocols.Channel`). RS does
+           ;;     the same — adding *ns*/ would mis-attribute it.
+           ;;   • Otherwise — assume it's a var defined later or in a
+           ;;     CLJS-only branch; qualify with *ns*.
+           (if (str/includes? n ".")
+             sym
+             (symbol (name (ns-name *ns*)) n)))))))
+
+#?(:clj
+   (defn host-resolve-keyword
+     "Clojure-surface `::kw` resolver, matching `clojure.core/read-string`:
+
+       `::name`        →  `:<current-ns>/name`
+       `::alias/name`  →  `:<aliased-ns>/name`
+       `::nosuch/name` →  throws `Invalid token: ::nosuch/name`
+
+     The third case is the one worth stating. It used to fall back to
+     `(keyword \"nosuch\" \"name\")`, which is lenient where Clojure is strict, and
+     the leniency is not symmetric between paths: on a tooling path it produces a
+     keyword nobody asked for, but on the EVAL path it would replace a currently
+     correct throw with a silently wrong value baked into compiled code. Measured
+     against the oracle, Clojure resolves through `ns-aliases` ONLY — a loaded
+     namespace with no alias (`::clojure.string/x`) throws too — and it throws
+     even for a `::alias/kw` sitting in a reader-conditional branch that is not
+     selected. Both of those are parity, not regressions.
+
+     The throw carries no `:incomplete` key, so `meme.tools.repl/input-state`
+     classifies it `:invalid` and the REPL re-prompts instead of hanging. The
+     `:m1clj/resolver-error` type is what `resolve/resolve-auto-keyword` keys on
+     to re-throw with the source location attached and no second message wrapped
+     around this one."
+     [raw]
+     (let [s (subs raw 2)]
+       (if-let [idx (str/index-of s "/")]
+         (let [alias-str (subs s 0 idx)
+               kw-name (subs s (inc idx))
+               alias-ns (get (ns-aliases *ns*) (symbol alias-str))]
+           (if alias-ns
+             (keyword (str alias-ns) kw-name)
+             (throw (ex-info (str "Invalid token: " raw)
+                             {:type :m1clj/resolver-error
+                              :token raw
+                              :alias alias-str}))))
+         (keyword (str (ns-name *ns*)) s)))))
+
+;; ---------------------------------------------------------------------------
 ;; Tagged literals
 ;; ---------------------------------------------------------------------------
 
@@ -627,7 +762,7 @@
                     (errors/meme-error
                       (str "Cannot construct record " tag ": no such record "
                            "class, or its constructor refused the value")
-                      loc)
+                      (assoc loc :type :m1clj/unresolved-tag :tag tag))
                     (tagged-literal tag data)))
               (let [reader (or (get *data-readers* tag)
                              (get default-data-readers tag))]
@@ -642,7 +777,8 @@
                 ;; What the default reader throws is the caller's own error,
                 ;; as in Clojure.
                 *default-data-reader-fn* (*default-data-reader-fn* tag value)
-                :else (errors/meme-error (str "No reader function for tag " tag) loc))))
+                :else (errors/meme-error (str "No reader function for tag " tag)
+                                         (assoc loc :type :m1clj/unresolved-tag :tag tag)))))
        :cljs (cond
                ;; #inst — ISO 8601 string → js/Date
                (= tag 'inst)
@@ -667,7 +803,8 @@
                         (assoc loc :cause e))))
 
                strict?
-               (errors/meme-error (str "No reader function for tag " tag) loc)
+               (errors/meme-error (str "No reader function for tag " tag)
+                                  (assoc loc :type :m1clj/unresolved-tag :tag tag))
 
                :else
                (tagged-literal tag data))))))

@@ -327,16 +327,21 @@
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue (RC2b / Q1): with the strict resolver, an unregistered
 ;; `::alias/kw` throws. The error carries no `:incomplete` key, so `input-state`
-;; classifies it `:invalid` and the live loop prints the error and re-prompts —
-;; rather than printing "  .. " forever, waiting for input that can never
-;; complete something already known to be wrong.
+;; never classifies it `:incomplete` and the live loop prints the error and
+;; re-prompts — rather than printing "  .. " forever, waiting for input that
+;; can never complete something already known to be wrong.
+;;
+;; It was `:invalid` until Phase 3's review (R-F3). It is `:complete` now: an
+;; alias can be one an earlier form of the same input creates, which the
+;; predicate cannot know and the loop finds out. See
+;; `input-state-leaves-resolution-to-the-loop`.
 ;; ---------------------------------------------------------------------------
 
-(deftest input-state-unknown-auto-keyword-alias-is-invalid
+(deftest input-state-unknown-auto-keyword-alias-is-never-incomplete
   (let [opts {:grammar grammar/grammar
               :resolve-keyword clj-run/default-resolve-keyword}]
-    (testing "an unregistered alias is :invalid, never :incomplete"
-      (is (= :invalid (clj-repl/input-state "::nosuch-alias-xyz/kw" opts))))
+    (testing "an unregistered alias is :complete — the loop reports it — never :incomplete"
+      (is (= :complete (clj-repl/input-state "::nosuch-alias-xyz/kw" opts))))
     (testing "a bare ::kw is :complete — it resolves against the current ns"
       (is (= :complete (clj-repl/input-state "::plain" opts))))
     (testing "a registered alias is :complete"
@@ -349,3 +354,22 @@
       ;; The control: if the resolver error leaked an :incomplete key, this
       ;; assertion would still pass while the one above silently flipped.
       (is (= :incomplete (clj-repl/input-state "+(1 2" opts))))))
+
+;; Phase 3 review, R-F3. `input-state` reads the whole input before any of it
+;; is evaluated. Read in eval mode, it called input `:invalid` that the live
+;; loop evaluates: a tag, a record or an alias that an EARLIER form of the same
+;; input defines is not resolvable yet. Whether those resolve is the loop's to
+;; find out, form by form; the input is complete.
+(deftest input-state-leaves-resolution-to-the-loop
+  (is (= :complete (input-state "def(^::private x 1) x")))
+  (is (= :complete (input-state "meta(^::tag [])")))
+  (is (= :complete (input-state "ns(f1.a) defrecord(R [a]) #f1.a.R{:a 1}")))
+  (is (= :complete (input-state "set!(*data-readers* assoc(*data-readers* 'my/t inc)) #my/t 1")))
+  (is (= :complete (input-state "require('[clojure.string :as s]) ::s/x")))
+  (testing "a tag nothing defines is the loop's error to print, not a reason to wait or to refuse"
+    (is (= :complete (input-state "#nosuch/tag 1"))))
+  (testing "what is wrong whatever is evaluated stays :invalid"
+    (is (= :invalid (input-state "#?(:clj)")))
+    (is (= :invalid (input-state "{:a 1 :a 2}"))))
+  (testing "and unfinished input stays :incomplete, resolution or not"
+    (is (= :incomplete (input-state "#nosuch/tag [")))))

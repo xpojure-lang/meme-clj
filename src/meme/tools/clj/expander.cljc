@@ -139,6 +139,21 @@
 
 (declare ^:private expand-sq)
 
+(defn- unwrap-raw
+  "The plain value of a `CljRaw` — unless it has none. On ClojureScript a
+   tooling form holds `1N` as a `CljRaw` whose value is a `CljUnsupported`.
+   Asked for eval-ready forms (`:expand-auto-keywords`, which
+   `step-expand-syntax-quotes` sets) that is the reader's own refusal, by
+   name; asked only to expand what will be printed (`forms->clj`), the
+   wrapper is kept and the printer writes the token back."
+  [form opts]
+  (let [v (:value form)]
+    (cond
+      (not (forms/unsupported? v)) v
+      (:expand-auto-keywords opts) (errors/meme-error (:message v)
+                                                      (select-keys (meta form) [:line :col]))
+      :else form)))
+
 (defn- expand-unquoted-form
   "Process the form inside `~`/`~@` (which lives in NORMAL evaluation
   context, not surrounded by ` `).  Calls back to the outer walker so any
@@ -265,7 +280,7 @@
 
     ;; CljRaw — unwrap to plain value for expansion
     ;; Must be before map? because defrecords satisfy (map? x)
-    (forms/raw? form) (:value form)
+    (forms/raw? form) (unwrap-raw form opts)
 
     ;; CljAutoKeyword — pass through unchanged in syntax-quote context.
     ;; Must be before map? because defrecords satisfy (map? x).
@@ -390,7 +405,7 @@
   ([form opts]
    (cond
      (forms/raw? form)
-     (:value form)
+     (unwrap-raw form opts)
 
      ;; CljAutoKeyword — expand to (read-string "::foo") when :expand-auto-keywords
      ;; is set in opts (eval path), otherwise pass through (text-to-text path).

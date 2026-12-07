@@ -148,7 +148,7 @@
   (merge
     {"\\uZZZZ" :M14 "\\a-b" :M14                          ; char tokens end early
      ":a/1" :PARSE-9 "::a:" :PARSE-9                          ; invalid tokens accepted
-     "#:a/b{:c 1}" :PARSE-9 "#:::a{:b 1}" :PARSE-9
+     "#:a/b{:c 1}" :PARSE-9
 
      "## Inf" :PARSE-8                                        ; valid Clojure rejected
      "a ;c\u2028b" :H2 "a ;c\u2029b" :H2                      ; a comment ends at U+2028/2029
@@ -159,7 +159,8 @@
        {"\"\\u+123\"" :READ-12                         ; invalid string escapes accepted
         "a::b" :PARSE-9 "#:nil{:b 1}" :PARSE-9 "#:1{:b 1}" :PARSE-9}
        :cljs
-       {;; `#inst` goes through `js/Date.`: local time, and no validation (H13).
+       {"#:::a{:b 1}" :PARSE-9
+        ;; `#inst` goes through `js/Date.`: local time, and no validation (H13).
         "#inst \"2020-01-01T00:00:00\"" :H13 "#inst \"2020-02-30\"" :H13
         "#inst \"1\"" :H13 "#inst 0" :H13
         ;; An inline flag group is rejected (M23).
@@ -186,6 +187,10 @@
   "Rows only the tooling reading disagrees on. In eval mode each is an error,
    as on the host."
   {"#nil 1" :READ-13 "#<Object@1234> 1" :READ-13   ; invalid tags accepted
+   ;; An invalid token accepted. Read for evaluation on the JVM its alias is
+   ;; looked up, as the host looks it up, and there is none. (ClojureScript
+   ;; has no namespace to look in: pinned in both modes there, below.)
+   #?@(:clj ["#:::a{:b 1}" :PARSE-9])
    ;; By design: tooling forms keep a tag that has no reader as a
    ;; TaggedLiteral, so a printer can write it back. The host refuses it, and
    ;; so does eval mode (M22).

@@ -246,6 +246,31 @@ tooling readers are unchanged.*
   the host's feature set — `#{:bb :clj}` on Babashka — in source order.
   `:features` in the reader opts names another set; the single `:platform`
   keyword is still read.
+- *Found by Phase 3's adversarial review, in this phase's own work:*
+  - **`{:mode :eval}` read `::a` as a call** when the caller named no
+    resolver: `(case :user/a ::a 1 2)` evaluated to `2`, `'[::a]` held a
+    list, `#::{:a 1}` lost its namespace. On JVM/Babashka eval mode now
+    resolves `::kw` and syntax-quoted symbols against `*ns*` by default, as
+    Clojure's reader does. `run-string`, the REPL and the loader always
+    passed resolvers and were not affected.
+  - **An unquote spelled as a list let a `~` through**:
+    `` `(clojure.core/unquote ~x) `` evaluated to the internal record
+    `CljUnquote`. It is the located error it was before Phase 3.
+  - **`input-state` called complete input `:invalid`** when a later form
+    used a tag, record or alias that an earlier form of the same input
+    defines. A name that does not resolve is the loop's to report; the
+    input is `:complete`. (Changed: a lone `::nosuch/kw` is `:complete`,
+    was `:invalid`; it was never `:incomplete`.)
+  - **A list's position follows Clojure's reader**: `^:m (a)` is at its
+    `^`, `^:m ()` and `^:m #(…)` have a position, and the body of `#(f %)`
+    is at its paren.
+  - **Reader options are checked**: an unknown `:mode` and a `:features`
+    that is not a set are errors. `{:mode :evaluate}` read as tooling and
+    `{:features [:clj]}` selected the wrong branch, silently.
+  - **ClojureScript**: an integer beyond 2^53 in a branch that is not
+    selected, and a `1N` inside a `#_` discard, no longer make a file
+    unreadable; `forms->clj` writes `1N` back instead of printing the
+    internal record; a duplicate `1N` key is reported as `1N`.
 - **ClojureScript: one `1N` no longer makes a file unreadable** (H11). A
   literal ClojureScript has no value for — `1N`, `1.5M`, a ratio, hex,
   octal, radix — was refused while the AST was built, so

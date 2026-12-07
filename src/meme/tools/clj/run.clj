@@ -15,140 +15,30 @@
    files) is opt-in via `:resolve-lang-for-path` — programmatic callers
    that pass a real `.m1clj` path don't need it; the CLI wires it.
    JVM/Babashka only."
-  (:require [clojure.string :as str]
-            [meme.tools.run :as run]
+  (:require [meme.tools.run :as run]
             [meme.loader :as loader]
             [meme.tools.clj.stages :as stages]
+            [meme.tools.clj.resolve :as resolve]
             [meme.tools.parser :as pratt]))
 
 ;; ---------------------------------------------------------------------------
-;; Syntax-quote symbol resolution (Clojure's SyntaxQuoteReader)
+;; The host's resolvers
 ;; ---------------------------------------------------------------------------
+;;
+;; Both live in `meme.tools.clj.resolve`, where the reader itself can reach
+;; them: read in `:mode :eval` with no resolver named, it resolves as
+;; Clojure's reader does, against `*ns*`. These are the names the runner, the
+;; REPL and embedders have always used.
 
-(def ^:private sq-special-forms
-  "Clojure compiler special forms — must stay unqualified in syntax-quote."
-  #{'def 'if 'do 'let* 'fn* 'loop* 'try 'catch 'finally 'recur
-    'quote 'var 'throw 'new 'set! 'monitor-enter 'monitor-exit
-    'deftype* 'reify* 'letfn* 'case* 'clojure.core/import* '& '.})
-
-(defn default-resolve-symbol
+(def default-resolve-symbol
   "Resolve a symbol for syntax-quote, matching Clojure's SyntaxQuoteReader.
+   See `meme.tools.clj.resolve/host-resolve-symbol`."
+  resolve/host-resolve-symbol)
 
-  Cases (in order):
-    `.method`        →  passthrough (interop call)
-    `Foo.`           →  `pkg.Foo.`     (constructor — resolve class, keep dot)
-    `Class/member`   →  `pkg.Class/member` (static call — resolve namespace
-                                            as class)
-    `alias/var`      →  `full.ns/var`  (namespace alias → aliased ns name)
-    `ns/var`         →  passthrough    (already fully-qualified, not an alias)
-    special form    →  passthrough    (compiler primitives)
-    `name`           →  resolve via `*ns*`'s mappings (var → defining ns,
-                       class → fully-qualified, otherwise current ns)"
-  [sym]
-  (let [n (name sym)
-        ns-str (namespace sym)
-        ctor? (and (> (count n) 1)
-                   (str/ends-with? n ".")
-                   (not= n "."))]
-    (cond
-      (str/starts-with? n ".") sym
-
-      ctor?
-      (let [base (subs n 0 (dec (count n)))
-            base-sym (symbol base)
-            resolved (ns-resolve *ns* base-sym)]
-        (if (class? resolved)
-          (symbol (str (.getName ^Class resolved) "."))
-          sym))
-
-      ;; Namespace-prefixed. Resolution order matches SyntaxQuoteReader:
-      ;;   1. ns component resolves to a class → Class/member static call,
-      ;;      rewrite ns to the fully-qualified class name (class wins, so a
-      ;;      name that is both a class and an alias resolves to the class);
-      ;;   2. ns component is a namespace alias → rewrite to the aliased ns's
-      ;;      full name (applies whether or not `n` names a var there);
-      ;;   3. otherwise passthrough (already fully-qualified).
-      ns-str
-      (let [ns-sym   (symbol ns-str)
-            resolved (try (ns-resolve *ns* ns-sym)
-                          (catch Exception _ nil))]
-        (cond
-          (class? resolved)
-          (symbol (.getName ^Class resolved) n)
-
-          :else
-          (if-let [alias-ns (get (ns-aliases *ns*) ns-sym)]
-            (symbol (name (ns-name alias-ns)) n)
-            sym)))
-
-      (contains? sq-special-forms sym) sym
-
-      :else
-      (if-let [resolved (ns-resolve *ns* sym)]
-        (cond
-          ;; Name the var that was RESOLVED, not the local spelling that found
-          ;; it. `:refer [join] :rename {join combine}` makes `combine` resolve
-          ;; to `clojure.string/join`; taking the namespace from the var and the
-          ;; name from the symbol produced `clojure.string/combine`, which does
-          ;; not exist, and a macro using it failed with "No such var".
-          ;; `meta` rather than `.-ns` interop: Var meta carries both :ns and
-          ;; :name, is portable, and keeps this file clean of the host-field
-          ;; access that host_interop_guard_test polices for Babashka.
-          (var? resolved)
-          (let [m (meta resolved)]
-            (symbol (name (ns-name (:ns m))) (name (:name m))))
-          (class? resolved)
-          (symbol (.getName ^Class resolved))
-          :else sym)
-        ;; Unresolved unqualified symbol. Two cases:
-        ;;   • Contains a `.` — treat as already-qualified class name
-        ;;     (e.g. `cljs.core.async.impl.protocols.Channel`). RS does
-        ;;     the same — adding *ns*/ would mis-attribute it.
-        ;;   • Otherwise — assume it's a var defined later or in a
-        ;;     CLJS-only branch; qualify with *ns*.
-        (if (str/includes? n ".")
-          sym
-          (symbol (name (ns-name *ns*)) n))))))
-
-;; ---------------------------------------------------------------------------
-;; Auto-resolve keyword resolution (Clojure's LispReader)
-;; ---------------------------------------------------------------------------
-
-(defn default-resolve-keyword
-  "Clojure-surface `::kw` resolver, matching `clojure.core/read-string`:
-
-    `::name`        →  `:<current-ns>/name`
-    `::alias/name`  →  `:<aliased-ns>/name`
-    `::nosuch/name` →  throws `Invalid token: ::nosuch/name`
-
-  The third case is the one worth stating. It used to fall back to
-  `(keyword \"nosuch\" \"name\")`, which is lenient where Clojure is strict, and
-  the leniency is not symmetric between paths: on a tooling path it produces a
-  keyword nobody asked for, but on the EVAL path it would replace a currently
-  correct throw with a silently wrong value baked into compiled code. Measured
-  against the oracle, Clojure resolves through `ns-aliases` ONLY — a loaded
-  namespace with no alias (`::clojure.string/x`) throws too — and it throws
-  even for a `::alias/kw` sitting in a reader-conditional branch that is not
-  selected. Both of those are parity, not regressions.
-
-  The throw carries no `:incomplete` key, so `meme.tools.repl/input-state`
-  classifies it `:invalid` and the REPL re-prompts instead of hanging. The
-  `:m1clj/resolver-error` type is what `resolve/resolve-auto-keyword` keys on
-  to re-throw with the source location attached and no second message wrapped
-  around this one."
-  [raw]
-  (let [s (subs raw 2)]
-    (if-let [idx (str/index-of s "/")]
-      (let [alias-str (subs s 0 idx)
-            kw-name (subs s (inc idx))
-            alias-ns (get (ns-aliases *ns*) (symbol alias-str))]
-        (if alias-ns
-          (keyword (str alias-ns) kw-name)
-          (throw (ex-info (str "Invalid token: " raw)
-                          {:type :m1clj/resolver-error
-                           :token raw
-                           :alias alias-str}))))
-      (keyword (str (ns-name *ns*)) s))))
+(def default-resolve-keyword
+  "Clojure-surface `::kw` resolver, matching `clojure.core/read-string`.
+   See `meme.tools.clj.resolve/host-resolve-keyword`."
+  resolve/host-resolve-keyword)
 
 ;; ---------------------------------------------------------------------------
 ;; Pipeline

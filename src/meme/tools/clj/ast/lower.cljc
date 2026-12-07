@@ -53,6 +53,35 @@
 
 (defn- eval-mode? [opts] (= :eval (:mode opts)))
 
+(defn- prepare
+  "Check the reader's opts once, at the door, and give `:mode :eval` its
+   defaults. A mode that is not a mode, or features that are not a set, are
+   refused: `{:mode :evaluate}` read as tooling and `{:features [:clj]}`
+   selected by index, both silently.
+
+   In eval mode on the JVM and Babashka, a `::kw` and a syntax-quoted symbol
+   resolve against `*ns*` when the caller names no resolver, as Clojure's
+   reader resolves them. Deferring `::a` to a `(read-string \"::a\")` call
+   is right only where a keyword is evaluated: quoted, in a `case`, as a map
+   namespace or as metadata it is a different program."
+  [opts]
+  (if (::prepared opts)
+    opts
+    (let [{:keys [mode features]} opts]
+      (when-not (contains? #{nil :tooling :eval} mode)
+        (errors/meme-error (str "Unknown reader :mode " (pr-str mode)
+                                " — it is :tooling (the default) or :eval")
+                           {}))
+      (when-not (or (nil? features) (set? features))
+        (errors/meme-error (str "Reader :features must be a set of keywords — got "
+                                (pr-str features))
+                           {}))
+      (cond-> (assoc opts ::prepared true)
+        #?@(:clj [(and (= :eval mode) (not (:resolve-keyword opts)))
+                  (assoc :resolve-keyword resolve/host-resolve-keyword)
+                  (and (= :eval mode) (not (:resolve-symbol opts)))
+                  (assoc :resolve-symbol resolve/host-resolve-symbol)])))))
+
 (defn- selecting?
   "Does lowering `node` select a branch — that is, may it yield no form, or
    several?"
@@ -68,7 +97,10 @@
    delimiter, at the end of the file — and `#_do(` is incomplete to the
    REPL. A discard is trivia, so every node lowers the ones it carries."
   [trivia opts]
-  (run! #(ast->form % opts) (nodes/discards trivia)))
+  ;; `::discarded`: lowered for its errors, and its value is not asked for —
+  ;; so a literal this host has no value for is not refused in it. A tag is
+  ;; still resolved: Clojure reads `[#_#foo 1 2]` as an error.
+  (run! #(ast->form % (assoc opts ::discarded true)) (nodes/discards trivia)))
 
 (defn- one-form
   "The one form a reader conditional yields where exactly one is required:
@@ -109,11 +141,12 @@
    children with `lower-seq`."
   ([node] (ast->form node nil))
   ([node opts]
-   (if (selecting? node opts)
-     (one-form node (lower-seq node opts) opts)
-     (do (lower-discards! (:trivia node) opts)
-         (lower-discards! (:close-trivia node) opts)
-         (-lower node opts)))))
+   (let [opts (prepare opts)]
+     (if (selecting? node opts)
+       (one-form node (lower-seq node opts) opts)
+       (do (lower-discards! (:trivia node) opts)
+           (lower-discards! (:close-trivia node) opts)
+           (-lower node opts))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -130,7 +163,10 @@
    messages (here and in the reader-conditional stage) show the resolved
    value rather than the CljRaw wrapper record."
   [k]
-  (if (forms/raw? k) (:value k) k))
+  (let [v (if (forms/raw? k) (:value k) k)]
+    ;; A token this host has no value for is its own key, and prints as it
+    ;; was written. No symbol a user can write is spelled like a number.
+    (if (forms/unsupported? v) (symbol (:raw v)) v)))
 
 (defn find-duplicate
   "Return `[element]` for the first element of coll whose canonical-key form
@@ -240,7 +276,7 @@
    branch that is thrown away."
   [n opts]
   (if (forms/unsupported? (:value n))
-    (if (and (eval-mode? opts) (not (::suppress opts)))
+    (if (and (eval-mode? opts) (not (::suppress opts)) (not (::discarded opts)))
       (errors/meme-error (:message (:value n)) (:pos n))
       (forms/->CljRaw (:value n) (:raw n)))
     (let [v (resolve/resolve-number (:raw n) (:pos n))]
@@ -269,11 +305,27 @@
    and a compile error's location from (H3). A call written `f(x)` is at its
    head. Tooling forms carry no position: they are compared and printed."
   [n opts]
-  (let [items (lower-children (:children n) opts)
+  (let [children (:children n)
+        head (first children)
+        ;; Inside a syntax-quote, an unquote spelled as a list —
+        ;; `(clojure.core/unquote x)` — is an unquote to Clojure's
+        ;; `SyntaxQuoteReader` and to `expand-sq`, and consumes a level like
+        ;; one. Counting only `~` nodes let the `~x` of
+        ;; `` `(clojure.core/unquote ~x) `` through with no backtick left for
+        ;; it, and the program's value was the `CljUnquote` record.
+        spelled-unquote? (and (eval-mode? opts)
+                              (pos? (::sq-depth opts 0))
+                              (instance? CljSymbol head)
+                              (= "clojure.core" (:ns head))
+                              (contains? #{"unquote" "unquote-splicing"} (:name head)))
+        items (if spelled-unquote?
+                (into [(ast->form head opts)]
+                      (lower-children (rest children) (update opts ::sq-depth dec)))
+                (lower-children children opts))
         ;; Where the list's text starts: its `(` when written `(f x)`, its
         ;; head when written `f(x)`.
         at (fn [{:keys [line col]}] (when line [line col]))
-        [line col] (first (sort (keep (comp at :pos) [n (first (:children n))])))]
+        [line col] (first (sort (keep (comp at :pos) [n head])))]
     (cond
       (empty? items) (list)
       (and line (eval-mode? opts)) (with-meta (apply list items) {:line line :column col})
@@ -463,9 +515,16 @@
    defines its own, or a local named `fn`, captured every `#()` written under
    it. The parameters are plain symbols, so nothing `fn` adds is used."
   [n opts]
-  (let [{:keys [params body]} (anon-fn-signature n)]
-    ;; `::anon-params` reaches a syntax-quote written in the body (G6-4).
-    (list 'fn* params (ast->form body (assoc opts ::anon-params params)))))
+  (let [{:keys [params body]} (anon-fn-signature n)
+        ;; `::anon-params` reaches a syntax-quote written in the body (G6-4).
+        form (ast->form body (assoc opts ::anon-params params))
+        {:keys [line col]} (:pos n)
+        ;; The body of `#(f %)` shares the `#()`'s own parens, which open
+        ;; one column after the `#`: that is where Clojure's reader puts it.
+        form (if (and (seq? form) (= {:line line :column col} (meta form)))
+               (vary-meta form update :column inc)
+               form)]
+    (list 'fn* params form)))
 
 (defn- lower-tagged [n opts]
   (let [tag (symbol (:tag n))
@@ -549,7 +608,14 @@
                    (forms/deferred-auto-keyword? target) (forms/deferred-auto-keyword-raw target)
                    :else (pr-str target)))
         (:pos n)))
-    (vary-meta target merge (reduce merge entries))))
+    ;; Clojure's `MetaReader` gives a seq it annotates the position of the
+    ;; marker — the outermost one — in place of the seq's own: `^:m (a)` is
+    ;; at its `^`, and so are `^:m ()` and `^:m #(…)`, which have a position
+    ;; only because a marker gave them one. What the user wrote wins.
+    (let [{:keys [line col]} (:pos n)
+          at (when (and line (eval-mode? opts) (seq? target))
+               {:line line :column col})]
+      (vary-meta target merge at (reduce merge entries)))))
 
 (defn- lower-qualified-map
   "`items` of a `#:ns{…}` with no `#?@` among them, as a map whose bare keys
@@ -696,7 +762,8 @@
   trailing trivia."
   ([root] (ast->forms root nil))
   ([root opts]
-   (let [children (:children root)
+   (let [opts (prepare opts)
+         children (:children root)
          forms (lower-children children opts)]
      (lower-discards! (:trailing-trivia root) opts)
      (if-let [trailing (seq (remove #(= :discard (:type %)) (:trailing-trivia root)))]
