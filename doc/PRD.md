@@ -233,16 +233,20 @@ The pipeline has composable stages (composed by `meme.tools.clj.stages`), each a
    source is never edited before parsing and every position indexes it as written.
 2. **step-read** (`meme.tools.clj.ast.build` → `meme.tools.clj.ast.lower`) — lowers CST to Clojure forms through the AST; the one reader. Value
    resolution delegated to `meme.tools.clj.resolve`. No `read-string` delegation.
-   Reader conditionals preserved as reader-conditional records (native
-   `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional`
-   polyfill on ClojureScript).
-3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes the
-   platform branch of `#?`/`#?@` for eval paths. Tooling paths skip this step.
-   Supports `:platform` opt and `:default` fallback.
-4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — syntax-quote AST nodes →
-   plain Clojure forms. Only needed before eval, not for tooling.
-   `meme.tools.clj.stages/run` intentionally omits stages 4–5, returning AST
-   nodes for tooling access.
+   Two modes. `:tooling`, the default, preserves reader conditionals as
+   reader-conditional records (native `clojure.lang.ReaderConditional` on
+   JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript),
+   syntax-quotes as records and notations in `CljRaw`. `:eval` yields the
+   forms `eval` takes: the branch for `:features` selected, `#?@` spliced,
+   syntax-quotes expanded, plain values, `{:line :column}` on lists. The
+   runner, the REPL and the loader read with `:mode :eval`.
+3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — compatibility,
+   for callers that hold tooling forms: materializes a branch of each
+   `#?`/`#?@`. Takes `:features` (or the retired `:platform`) and selects with
+   the reader's rule. Does not reach metadata.
+4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — compatibility:
+   syntax-quote records in tooling forms → plain Clojure forms.
+   No path in the repository composes stages 3–4 to evaluate source.
 
 The printer pattern-matches on form structure to reverse the transformation.
 It detects special forms and produces their m1clj syntax equivalents.
@@ -283,14 +287,18 @@ m1clj rules inside. No opaque regions.
   `#?`/`#?@` as reader-conditional records (native `clojure.lang.ReaderConditional`
   on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript), so
   `m1clj->forms`, `m1clj->clj`, and `format-m1clj` preserve all branches faithfully.
-  `run-string`/`run-file`/REPL insert `step-evaluate-reader-conditionals`
-  between read and syntax-quote expansion to materialize the platform
-  branch — matching native Clojure's order (reader evaluates `#?` before
-  `` ` `` is processed). The step supports a `:platform` opt so tooling
-  can materialize for a non-current platform. `:default` is respected as
-  a fallback. A map literal holding a `#?@` reads as a `CljDeferredMap`,
-  which the stage splices and then checks for parity and duplicate keys, as
-  Clojure's `:read-cond :allow` does.
+  `run-string`/`run-file`/REPL read with `:mode :eval`: the reader selects
+  the branch as it lowers — before a syntax-quote around it is expanded,
+  which is Clojure's order — by Clojure's rule: features are checked in the
+  order written, `:default` is one of them, and a branch that is not
+  selected is validated but its tags are not resolved. `:features` (a set)
+  selects for another platform; the default is the host's, `#{:bb :clj}` on
+  Babashka. In tooling mode a map literal holding a `#?@` reads as a
+  `CljDeferredMap`; in eval mode the splice lands in the map, which is then
+  checked for parity and duplicate keys, as Clojure's `:read-cond :allow`
+  does. A conditional that yields no form where exactly one is required —
+  the operand of `'`, `@`, `^`, `#'` — is an error, where Clojure takes the
+  next form in its place.
 
 - **Call heads: three notations cannot be converted.** A prefix notation in
   call-head position binds to the next complete form *including* its call

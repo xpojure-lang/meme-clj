@@ -23,14 +23,14 @@ Everything else is Clojure.
 
 ## Reader stages
 
-The reader has two core stages; eval paths compose two additional stages:
+The reader has two stages, and two modes of the second. Two further stages are kept for callers that hold forms:
 
 1. **step-parse** (`meme.tools.parser` with `m1clj-lang.grammar`) — unified scanlet-parselet Pratt parser. Reads directly from a source string. Scanning (character dispatch), trivia classification, and structural parsing are all defined in the grammar spec. Produces a lossless CST. Grammar is a map of characters to scanlet/parselet functions.
 2. **step-read** (`meme.tools.clj.ast.build` → `meme.tools.clj.ast.lower`) — lowers CST to Clojure forms through the AST, the one reader every path uses. No `read-string` delegation — all values resolved natively via `meme.tools.clj.resolve`. Reader conditionals are preserved as reader-conditional records (native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript).
-3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — materializes `#?` / `#?@` for the target platform. Runs on eval paths only; tooling sees records.
-4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — syntax-quote AST nodes → plain Clojure forms. Only needed before eval.
+3. **step-evaluate-reader-conditionals** (`meme.tools.clj.stages`) — compatibility: materializes `#?` / `#?@` in tooling forms for a set of features.
+4. **step-expand-syntax-quotes** (`meme.tools.clj.expander`) — compatibility: syntax-quote records in tooling forms → plain Clojure forms.
 
-The core `stages/run` calls stages 1–2, returning records for tooling. `run-string` chains 1–4 before eval.
+`stages/run` calls stages 1–2. With the default `:mode :tooling` it returns records for tooling; `run-string`, the REPL and the loader call the same two stages with `:mode :eval` and evaluate what comes back. See "…and then a mode of lowering" below.
 
 The split makes each stage independently testable and the composition extensible.
 The grammar's lexical scanlets handle all character-level concerns (strings, chars, comments
@@ -70,13 +70,62 @@ branch never filled. Odd-count branch lists are validated at the stage,
 not at read time.
 
 A map literal holding a `#?@` has an entry count no reader knows until a
-platform is chosen, so reading does not check its parity: it reads as a
-`CljDeferredMap`, in tooling and eval mode alike, and the stage splices it
-and then checks parity and duplicate keys, as Clojure's `:read-cond :allow`
-reader does. Clojure's `:preserve` rejects `{#?@(:clj [:a 1])}` as odd;
+platform is chosen, so tooling mode does not check its parity: it reads as a
+`CljDeferredMap`, which the stage splices and then checks for parity and
+duplicate keys, as Clojure's `:read-cond :allow` reader does. Eval mode
+knows the platform: the splice lands in the map as it is lowered and no
+`CljDeferredMap` is built. Clojure's `:preserve` rejects `{#?@(:clj [:a 1])}` as odd;
 following it made `meme format` refuse `.cljc` files that `meme run` reads
 (P1-1). Inside a map a `#?@` is an entry of its own: the formatter pairs the
 items around it, never across it.
+
+### …and then a mode of lowering
+
+The stage was the right answer to the `:read-cond` flag and the wrong place
+for evaluation to live. It walks **forms**, and three things the reader
+knows are not in a form (the 2026-09-26 review, C3, H11, M17):
+
+- **Metadata.** A form's metadata is a side channel, and the walk did not
+  follow it. `def(^{:private #?(:clj false :cljs true)} v 1)` reached `eval`
+  with a record where the boolean was, and a record is truthy: the var came
+  out private. A syntax-quote or a hex number in metadata did the same.
+- **Which branches are thrown away.** By the time forms exist every branch
+  has been resolved. `#?(:cljs #inst "bad" :clj 2)` threw on the JVM for a
+  branch Clojure never reads.
+- **What a conditional's neighbours were.** Clojure's rule is positional —
+  a feature that does not match discards one *form*, and a nested
+  conditional that yields nothing shifts the pairing. Forms have already
+  paired them.
+
+Each was patchable, and each patch would have been a third reader. So
+evaluation became a mode of the one there is: `ast->form` takes
+`:mode :eval` and `:features`, and the per-node lowering functions select
+the branch, splice `#?@` into the parent, expand a syntax-quote over the
+already-lowered form, and return plain values. In the AST metadata is a
+child node like any other, a branch that is not selected is lowered under
+`::suppress` (validated, tags unresolved, as under Clojure's
+`*suppress-read*`), and a conditional's children are still a sequence to
+pull from.
+
+This is not the `:read-cond` flag come back. That flag made *reading*
+platform-dependent by default, so a tool that forgot it lost branches. The
+default is unchanged — tooling forms, records, every branch — and `:mode
+:eval` is asked for by exactly the callers that are about to `eval`. The
+two questions the flag conflated are still separate; they are answered in
+one recursion instead of three passes.
+
+The stage and `step-expand-syntax-quotes` stay (decision D-4) for a caller
+that holds tooling forms. The stage selects through `forms/select-branch`,
+the function lowering selects with, so the rule exists once. What a pass
+over forms cannot do is listed on its docstring and not worked around.
+
+**One deliberate refusal.** When a conditional yields no form, Clojure's
+prefix readers take the *next* form: `'#?(:cljs a) b` is `(quote b)` on the
+JVM and `(quote a) b` on ClojureScript, so the structure of the program
+depends on the platform. Eval mode refuses it — "Reader conditional has no
+branch for #{:clj} where exactly one form is required" — for `'`, `` ` ``,
+`~`, `@`, `^`, `#'` and `#_`, and likewise a `#?@` in that position
+(decision D-3). Pinned `:by-design` in the structural gate, 536 rows.
 
 
 ## Incremental read-eval, and exactly one loop
@@ -235,10 +284,9 @@ the next character(s) to form the head of an M-expression:
 Reader conditionals parse all branches and return a reader-conditional
 record (native `clojure.lang.ReaderConditional` on JVM/Babashka, a
 `CljReaderConditional` polyfill on ClojureScript) preserving every branch.
-The `step-evaluate-reader-conditionals`
-pipeline stage materializes the platform branch for eval paths. See
-"Reader-conditional evaluation as a pipeline stage" below for the
-architectural rationale.
+Eval paths read with `:mode :eval`, which selects the branch for the host's
+features as it lowers. See "Reader-conditional evaluation as a pipeline
+stage" for the architectural rationale.
 
 Syntax-quote (`` ` ``) is also parsed natively — its interior uses
 m1clj syntax with `~` (unquote) and `~@` (unquote-splicing). Macro
@@ -590,6 +638,8 @@ Each stage in `meme.tools.clj.stages` declares its required ctx keys in a public
  :step-evaluate-reader-conditionals {:requires #{:forms}  :produces #{:forms}}
  :step-expand-syntax-quotes         {:requires #{:forms}  :produces #{:forms}}}
 ```
+
+(The last two are form-level compatibility stages; evaluation is `step-read` with `:mode :eval`.)
 
 Stages validate their ctx against the contract at entry (via an internal `check-contract!`) and throw `:m1clj/pipeline-error` with the missing key(s) and the actual ctx keys present.  Miscomposed pipelines (e.g. calling `step-read` before `step-parse`) surface their mistake at the point of composition instead of raising a deep-inside NPE.
 

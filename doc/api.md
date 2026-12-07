@@ -39,7 +39,21 @@ Options:
 - `:resolve-keyword` — function that resolves auto-resolve keyword strings (`"::foo"`) to keywords at read time. On JVM/Babashka, `run-string`/`run-file`/`start` inject a default that matches Clojure's `LispReader`: `::name` resolves against the live `*ns*`, `::alias/name` through `ns-aliases`, and an unregistered alias throws `Invalid token: ::alias/name`. When calling `m1clj->forms` directly there is no namespace to resolve against, so `::` keywords are deferred to eval time via `(read-string "::foo")`. On CLJS no default is available and the same deferral applies.
 - `:resolve-symbol` — function that resolves symbols during syntax-quote expansion (e.g., `foo` → `my.ns/foo`). On JVM/Babashka, `run-string`/`run-file`/`start` inject a default that matches Clojure's `SyntaxQuoteReader` (inlined in `m1clj-lang.run`). When calling `m1clj->forms` directly, symbols in syntax-quote are left unqualified unless this option is provided. On CLJS, no default is available.
 
-Reader conditionals (`#?`, `#?@`) are always returned as reader-conditional records — native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript. To materialize the platform branch, compose `meme.tools.clj.stages/step-evaluate-reader-conditionals` after reading, or use `run-string`/`run-file`/`start` (which do so automatically). The `:read-cond` option is no longer accepted — passing it throws `:m1clj/deprecated-opt`.
+- `:mode` — `:tooling` (default) or `:eval`. See below.
+- `:features` — with `:mode :eval`, the set of reader-conditional features to select for. Default: the host's — `#{:clj}`, `#{:bb :clj}` on Babashka, `#{:cljs}`.
+
+**Two kinds of forms.** By default `m1clj->forms` returns *tooling* forms, which keep what a printer needs: reader conditionals (`#?`, `#?@`) are reader-conditional records — native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript — a syntax-quote is a record, and a number or string written in a notation is a `CljRaw`. With `{:mode :eval}` it returns the forms `eval` takes, which is what `run-string`/`run-file`/`start` read: the branch for `:features` selected by Clojure's rule, `#?@` spliced into its parent, syntax-quotes expanded, plain values, and `{:line :column}` on every non-empty list. A tag with no reader is a `TaggedLiteral` in tooling forms and an error in eval forms, after `*default-data-reader-fn*` has been asked. The `:read-cond` option is no longer accepted — passing it throws `:m1clj/deprecated-opt`.
+
+```clojure
+(m1clj->forms "#?(:clj f(0xFF) :cljs g())")
+;=> [#?(:clj (f #CljRaw{:value 255 :raw "0xFF"}) :cljs (g))]
+
+(m1clj->forms "#?(:clj f(0xFF) :cljs g())" {:mode :eval})
+;=> [(f 255)]                              ; on the JVM
+
+(m1clj->forms "#?(:clj f(0xFF) :cljs g())" {:mode :eval :features #{:cljs}})
+;=> [(g)]
+```
 
 ```clojure
 (m1clj->forms "+(1 2 3)")
@@ -49,7 +63,7 @@ Reader conditionals (`#?`, `#?@`) are always returned as reader-conditional reco
 ;=> [(def x 42) (println x)]
 ```
 
-**Note:** `m1clj->forms` may return internal record types for forms that preserve source notation: `CljRaw` (for hex numbers, unicode escapes, etc.) wraps a `:value` and `:raw` text; `CljAutoKeyword` (for `::` keywords) wraps a `:raw` string. These are unwrapped to plain values by `step-expand-syntax-quotes` (which `run-string`/`run-file` call before eval). If you need plain Clojure values from `m1clj->forms`, compose with `meme.tools.clj.stages/step-expand-syntax-quotes`.
+**Note:** tooling forms may hold internal record types that preserve source notation: `CljRaw` (for hex numbers, unicode escapes, etc.) wraps a `:value` and `:raw` text; `CljAutoKeyword` (for `::` keywords) wraps a `:raw` string. If you need plain Clojure values, read with `{:mode :eval}`. On ClojureScript, a literal the host has no value for (`1N`, `1.5M`, a ratio, hex, octal, radix) is a `CljRaw` whose `:value` is a `CljUnsupported` in tooling forms — the token is kept and printed back as written — and an error with `{:mode :eval}`, in a branch that is selected.
 
 #### forms->m1clj
 
@@ -480,7 +494,9 @@ Machine-readable pipeline contract.  Tools that compose custom stages can extend
 
 Pipelines:
 - **Tooling** (`m1clj->forms`, `m1clj->clj`, `format-m1clj`): `step-parse → step-read`.
-- **Eval** (`run-string`, `run-file`, REPL): `step-parse → step-read → step-evaluate-reader-conditionals → step-expand-syntax-quotes`.
+- **Eval** (`run-string`, `run-file`, REPL, loader): `step-parse → step-read`, with `:mode :eval` in `:opts`.
+
+`step-evaluate-reader-conditionals` and `step-expand-syntax-quotes` are form-level compatibility functions, for callers that already hold tooling forms. Until 6.0 the eval pipeline was those two passes over tooling forms; a pass over forms cannot see metadata, so a reader conditional written in metadata reached `eval` as a record.
 
 ### step-parse
 
@@ -496,7 +512,14 @@ Parse source string into a lossless CST via the unified Pratt parser. Scanning (
 (meme.tools.clj.stages/step-read ctx)
 ```
 
-Lower CST to Clojure forms. Reads `:cst`, `:opts`, assocs `:forms`. Reader conditionals are preserved as reader-conditional records (native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript) — materialize via `step-evaluate-reader-conditionals`. Passing `:read-cond` in `:opts` throws `:m1clj/deprecated-opt`.
+Lower CST to Clojure forms. Reads `:cst`, `:opts`, assocs `:forms`. Passing `:read-cond` in `:opts` throws `:m1clj/deprecated-opt`.
+
+Opts (via `:opts`):
+- `:mode` — `:tooling` (default): reader conditionals are preserved as reader-conditional records (native `clojure.lang.ReaderConditional` on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript), syntax-quotes as records, notations in `CljRaw`. `:eval`: the forms `eval` takes — branch selected, `#?@` spliced, syntax-quotes expanded, plain values, `{:line :column}` on lists.
+- `:features` — with `:mode :eval`, a set of feature keywords. Default: the host's (`#{:bb :clj}` on Babashka). The retired single `:platform` keyword is read when `:features` is absent.
+- `:resolve-keyword`, `:resolve-symbol` — as for `m1clj->forms`.
+
+Selection follows `clojure.core/read` with `:read-cond :allow`: features are checked in the order written until one matches, `:default` is a feature, `:else` and `:none` are reserved, a feature must be a keyword, and a branch that is not selected is validated without resolving its tags. Two refusals are the toolkit's own: a `#?@` at the top level splices (Clojure refuses it), and a conditional that yields no form where exactly one is required — the operand of `'`, `` ` ``, `~`, `@`, `^`, `#'`, `#_` — is an error (Clojure takes the next form in its place).
 
 ### step-evaluate-reader-conditionals
 
@@ -504,10 +527,13 @@ Lower CST to Clojure forms. Reads `:cst`, `:opts`, assocs `:forms`. Reader condi
 (meme.tools.clj.stages/step-evaluate-reader-conditionals ctx)
 ```
 
-Evaluate `#?` / `#?@` records in `:forms` for the target platform. `#?` is replaced by the matched branch (or removed if no branch matches); `#?@` splices its matched sequence into the containing collection. Recurses into syntax-quote / unquote / unquote-splicing interiors to match native Clojure's order (the reader evaluates `#?` before `` ` `` is processed). Handles `:default` as fallback when no platform key matches. Validates even-count branch lists.
+*Compatibility.* Evaluate `#?` / `#?@` records in tooling `:forms` a caller already holds. To read source for evaluation, use `step-read` with `:mode :eval`. `#?` is replaced by the matched branch (or removed if no branch matches); `#?@` splices its matched sequence into the containing collection. Recurses into syntax-quote / unquote / unquote-splicing interiors. Branch selection is the reader's own rule.
+
+A pass over forms cannot do everything the reader does: it does not reach a conditional written in **metadata**; a conditional that yields no form is dropped where it stands, rather than shifting an enclosing conditional's pairing; and tags in a branch that is not selected were already resolved when the forms were read.
 
 Opts (via `:opts`):
-- `:platform` — `:clj`, `:cljs`, or any platform keyword. Default: current compile-time platform.
+- `:features` — a set of feature keywords. Default: the host's.
+- `:platform` — one keyword, read when `:features` is absent. Retired name.
 
 ### step-expand-syntax-quotes
 
@@ -515,7 +541,7 @@ Opts (via `:opts`):
 (meme.tools.clj.stages/step-expand-syntax-quotes ctx)
 ```
 
-Expand syntax-quote AST nodes (`CljSyntaxQuote`) into plain Clojure forms (`seq`/`concat`/`list`). Also unwraps `CljRaw` values. Only needed before eval — tooling paths work with AST nodes directly.
+*Compatibility.* Expand syntax-quote records (`CljSyntaxQuote`) in tooling forms into plain Clojure forms (`seq`/`concat`/`list`). Also unwraps `CljRaw` values. Source read with `:mode :eval` is already expanded. A reader conditional still inside a syntax-quote is quoted whole, branches and all; evaluate conditionals first, or read with `:mode :eval`.
 
 ### expand-syntax-quotes (convenience wrapper)
 
@@ -523,7 +549,7 @@ Expand syntax-quote AST nodes (`CljSyntaxQuote`) into plain Clojure forms (`seq`
 (meme.tools.clj.stages/expand-syntax-quotes forms opts)
 ```
 
-Plain-forms convenience wrapper around `step-expand-syntax-quotes` that doesn't require building a ctx map. Takes a vector of forms plus an opts map, returns the expanded forms. Use this when you already have a forms vector in hand (e.g. from `m1clj->forms`) and want eval-ready output without the stages machinery.
+Plain-forms convenience wrapper around `step-expand-syntax-quotes` that doesn't require building a ctx map. Takes a vector of forms plus an opts map, returns the expanded forms. Use this when you already have a tooling forms vector in hand; to get eval-ready forms from source, pass `{:mode :eval}` to the reader instead.
 
 ### strip-shebang
 
@@ -547,7 +573,7 @@ Remove a single leading UTF-8 BOM (`﻿`) from a string. The reader never calls 
 (meme.tools.clj.stages/run source opts)
 ```
 
-Run the pipeline: `step-parse → step-read`. `opts` must include `:grammar` (each lang supplies its own; e.g. `m1clj-lang.grammar/grammar`). Returns the complete context map. Does **not** include `step-expand-syntax-quotes` — forms contain AST nodes (`CljSyntaxQuote`, `CljRaw`) for tooling access. Call `step-expand-syntax-quotes` separately if you need eval-ready forms.
+Run the pipeline: `step-parse → step-read`. `opts` must include `:grammar` (each lang supplies its own; e.g. `m1clj-lang.grammar/grammar`). Returns the complete context map. By default the forms are tooling forms and hold records (`CljSyntaxQuote`, `CljRaw`, reader conditionals). Pass `:mode :eval` in `opts` for eval-ready forms.
 
 
 ## meme.cli
