@@ -246,6 +246,11 @@ tooling readers are unchanged.*
   the host's feature set — `#{:bb :clj}` on Babashka — in source order.
   `:features` in the reader opts names another set; the single `:platform`
   keyword is still read.
+- *By design, now documented* (G6-7): two `#()` with the same text in one
+  set, or as two keys of one map, are refused as a duplicate key, where
+  Clojure reads two functions. `#()` lowers to `(fn* [%1] …)` with plain
+  parameters; see "Anon-fn parameters inside syntax-quote" in
+  `doc/design-decisions.md`.
 - **`step-evaluate-reader-conditionals` selects as the reader does** (D-4).
   The stage is kept for callers that hold tooling forms, and had its own
   rule: one `:platform` keyword, no check of a feature, and a count that

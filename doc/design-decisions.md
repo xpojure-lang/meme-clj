@@ -754,6 +754,22 @@ matches only the vector meme's own lowering produces — `[%1 %2 … %N]`,
 optionally `& %&` — so `(fn* [x %1] …)` and `(fn* [%2] …)` are untouched. Pinned
 in both directions by `an-anon-fn-shaped-data-list-is-gensymmed-too`.
 
+**Two `#()` with the same text are one key.** Plain parameters have a second
+consequence. Clojure reads `#{#(inc %) #(inc %)}` as a set of two functions,
+because each `#()` gets its own gensym and the two forms differ. Here both
+lower to `(fn* [%1] (inc %1))`, the forms are equal, and the literal is
+refused: `Duplicate key: (fn* [%1] (inc %1))`. The same holds for two map
+keys. It is refused, not deduplicated — a set of one function where the
+source wrote two would be a silent change of meaning.
+
+Accepted (G6-7, pinned `:by-design` in the structural gate). Two functions
+with identical text in one literal collection have no use the gate's
+generator did not have to invent. What would close it is giving `#()` gensym
+parameters in `:mode :eval` only — those forms are evaluated, never printed,
+so the printer's need for `%1` does not reach them. That is a change to what
+evaluated code looks like in a stack trace and in `macroexpand` output, and
+is left until something needs it.
+
 ## Known divergences from Clojure's reader
 
 **An unknown record class falls back instead of throwing, in tooling forms.**

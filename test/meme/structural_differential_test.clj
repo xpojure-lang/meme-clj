@@ -187,8 +187,12 @@
    [:SQ-7  ; a gensym from an inner syntax-quote is not qualified by the outer
     [8 6 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"[^\"]*__auto__\"\]"
                (pr-str (:host %)))]]
-   [:G6-7  ; two identical #() are one key: `(fn* [%1] …)` has no gensym
-    [2 3 #(and (has #"Duplicate key: \(fn\* \[" (toolkit-error %)) (not (host-error %)))]]])
+   [:G6-7
+    ;; By design (design-decisions: anon-fn parameters). `#()` lowers to
+    ;; `(fn* [%1] …)` with plain parameters, where Clojure gensyms them, so
+    ;; two `#()` with the same text are one set element or map key and are
+    ;; refused as a duplicate. Clojure reads two distinct functions.
+    [2 :by-design #(and (has #"Duplicate key: \(fn\* \[" (toolkit-error %)) (not (host-error %)))]]])
 
 (defn- claim [row]
   (some (fn [[id [_ _ claims?]]] (when (claims? row) id)) known-bad))
