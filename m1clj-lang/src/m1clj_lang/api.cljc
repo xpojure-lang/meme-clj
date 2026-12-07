@@ -1,7 +1,7 @@
 (ns m1clj-lang.api
   "m1clj lang composition: lossless pipeline with Pratt parser and AST tier.
 
-   Pipeline: source → strip-preamble → parser → cst→ast → ast→form
+   Pipeline: source → parser → cst→ast → ast→form
    The parser produces a lossless CST; cst→ast lifts it into the Clj* AST
    tier (position, trivia, and notation as fields); ast→form lowers AST
    to plain Clojure values for eval. Tooling consumers stop at the AST."

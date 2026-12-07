@@ -6,7 +6,7 @@
    still require adjacency, so call vs data is structural at the reader
    layer — visible without resolving symbols or knowing macro context.
 
-   Pipeline: source → strip-preamble → parser → cst→ast → ast→form
+   Pipeline: source → parser → cst→ast → ast→form
    The parser produces a lossless CST; cst→ast lifts it into the Clj* AST
    tier (position, trivia, and notation as fields); ast→form lowers AST
    to plain Clojure values for eval. Tooling consumers stop at the AST."

@@ -713,8 +713,10 @@
   [& args]
   ;; babashka.cli is loaded lazily here rather than via `ns :require` so
   ;; non-CLI consumers of meme.cli (programmatic embedders) don't pay
-  ;; the dep cost. Babashka bundles it; on JVM it comes via the :meme
-  ;; alias's classpath at invocation time.
+  ;; the dep cost. Babashka bundles it. On the JVM it is NOT on the :meme
+  ;; alias's classpath (`:replace-deps {}`), so `-main` is the Babashka entry
+  ;; point; the JVM route is `clojure -T:meme <command>`, which calls the
+  ;; command functions below directly and never reaches this require.
   (require 'babashka.cli)
   (let [dispatch (resolve 'babashka.cli/dispatch)
         file-cmd (fn [f] (fn [m] (f (collect-file-args m))))]

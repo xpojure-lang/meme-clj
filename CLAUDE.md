@@ -14,7 +14,7 @@ Clojure, in the spirit of McCarthy (1960). One rule:
 
 **Call**: `f(x y)` → `(f x y)` — the head of a list is written outside the parens, adjacent to `(` (spacing significant: `f(x)` is a call, `f ()` is two forms)
 
-Everything else (data literals, reader syntax, destructuring, commas-as-whitespace) is unchanged from Clojure. The CLI is self-hosted in `.m1clj`. Programs run on Babashka, Clojure JVM, or ClojureScript without modification.
+Everything else (data literals, reader syntax, destructuring, commas-as-whitespace) is unchanged from Clojure. The CLI (`meme.cli`) is plain Clojure. Programs run on Babashka, Clojure JVM, or ClojureScript without modification.
 
 Two more guests are bundled today:
 
@@ -375,8 +375,8 @@ Each `<lang>-lang.*` tree is the language's home and its public name in the sour
 
 ### Editor packages
 
-These predate the language rename. They target `.m1clj` files; their names follow the toolkit, not the language they highlight.
+These predate the language rename and have not followed it: they recognise the soft-deprecated `.meme` extension, not `.m1clj` or `.m2clj`. Their names follow the toolkit, not the language they highlight.
 
-- `tree-sitter-meme` — Tree-sitter grammar for `.m1clj`
+- `tree-sitter-meme` — Tree-sitter grammar
 - `vscode-meme` — VS Code extension
 - `zed-meme` — Zed extension

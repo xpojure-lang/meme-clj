@@ -31,8 +31,8 @@ share its Clojure-surface backbone.
 `f(x y)` — call. Head of a list written outside the parens, adjacent to `(` (spacing significant).
 
 Everything else is unchanged from Clojure. Programs run on Babashka,
-Clojure JVM, or ClojureScript without modification. The CLI is
-self-hosted in `.m1clj`.
+Clojure JVM, or ClojureScript without modification. The CLI
+(`meme.cli`) is plain Clojure.
 
 A second guest, `clj-lang`, registers the native S-expression Clojure
 surface on the same toolkit — the parser, AST, stages, and printer are

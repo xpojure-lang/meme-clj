@@ -147,8 +147,8 @@ Requires [Babashka](https://babashka.org) or [Clojure](https://clojure.org).
 
 Tree-sitter grammar: [tree-sitter-meme](https://github.com/xpojure-lang/tree-sitter-meme)
 
-(The editor packages target `.m1clj`; their names follow the toolkit, not the
-language.)
+The editor packages predate the m1clj rename and have not followed it: they
+recognise the soft-deprecated `.meme` extension, not `.m1clj` or `.m2clj`.
 
 ## Documentation
 
