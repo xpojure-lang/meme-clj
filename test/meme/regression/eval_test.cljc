@@ -267,3 +267,31 @@
   (testing "tooling forms carry none: they are compared, printed and diffed"
     (is (nil? (meta (first (clj-parser/clj->forms "(f x)")))))
     (is (nil? (meta (first (lang/m1clj->forms "f(x)")))))))
+
+;; ---------------------------------------------------------------------------
+;; D-4. `step-evaluate-reader-conditionals` is kept, for callers that hold
+;; tooling forms and want one platform's reading of them. It had its own
+;; selection rule beside the reader's: one `:platform` keyword, so never
+;; Babashka's `:bb`; no check that a feature is a keyword or not reserved
+;; (M16); and a count that had to be even whichever feature matched. It
+;; selects with the reader's rule now — one function, `forms/select-branch`.
+;; What it cannot do stays undone and is documented on it: it walks forms, so
+;; it does not see metadata (C3).
+;; ---------------------------------------------------------------------------
+
+(deftest the-forms-stage-selects-as-the-reader-does
+  (let [stage (fn [src opts]
+                (:forms (stages/step-evaluate-reader-conditionals
+                          {:forms (clj-parser/clj->forms src) :opts opts})))]
+    (testing ":features, a set"
+      (is (= [1] (stage "#?(:bb 1 :clj 2)" {:features #{:bb :clj}})))
+      (is (= [[1 2 3]] (stage "[#?@(:mine [1 2]) 3]" {:features #{:mine}}))))
+    (testing ":platform is still read"
+      (is (= [2] (stage "#?(:bb 1 :clj 2)" {:platform :clj})))
+      (is (= [] (stage "#?(:cljs 1)" {:platform :clj}))))
+    (testing "the checks Clojure makes (M16)"
+      (is (re-find #"reserved" (or (error-message #(stage "#?(:else 1)" {:platform :clj})) "")))
+      (is (re-find #"should be a keyword" (or (error-message #(stage "#?(1 2)" {:platform :clj})) ""))))
+    (testing "a feature that does not match needs no form after it, one that does, does"
+      (is (= [] (stage "#?(:cljs)" {:platform :clj})))
+      (is (re-find #"even number" (or (error-message #(stage "#?(:clj)" {:platform :clj})) ""))))))

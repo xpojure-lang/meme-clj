@@ -220,9 +220,12 @@
     (is (= [[:a :b]] (eval-rc "[:a #?@(:cljs [1 2]) :b]" {:platform :clj})))))
 
 (deftest eval-rc-errors
-  (testing "odd-count branch list throws"
+  ;; A feature that MATCHES with no form after it. One that does not match
+  ;; needs none, as in Clojure — so the source names the feature it is read for.
+  (testing "a matched feature with no form throws"
     (is (thrown? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
-                 (eval-rc "#?(:clj)"))))
+                 (eval-rc "#?(:clj)" {:platform :clj})))
+    (is (= [] (eval-rc "#?(:clj)" {:platform :cljs}))))
   (testing "#?@ matched value must be sequential"
     (is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
                           #"non-sequential"

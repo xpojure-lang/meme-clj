@@ -60,8 +60,9 @@
 
    Composes `clj->ast` followed by AST → form lowering. Reader
    conditionals (`#?`, `#?@`) are returned as `CljReaderConditional`
-   records — pass through `meme.tools.clj.stages/step-evaluate-reader-conditionals`
-   to materialise a platform branch.
+   records. Pass `:mode :eval` for the forms `eval` takes instead: the
+   branch for `:features` (a set; default the host's) selected,
+   syntax-quotes expanded, and no notation record left.
 
    The form path is lossy: notation (sugar form, source order, raw
    spelling) is dropped. Consumers needing fidelity should use

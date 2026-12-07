@@ -27,11 +27,11 @@
   (when (contains? opts :read-cond)
     (throw (ex-info
              (str "The :read-cond option is no longer supported. The m1clj "
-                  "reader always preserves reader conditionals as "
-                  "CljReaderConditional records. To evaluate them for a "
-                  "platform, compose "
-                  "meme.tools.clj.stages/step-evaluate-reader-conditionals "
-                  "after reading, or use m1clj-lang.run/run-string / run-file.")
+                  "reader preserves reader conditionals as "
+                  "CljReaderConditional records unless asked for the forms "
+                  "eval takes: pass {:mode :eval} (and :features, a set, for "
+                  "another platform), or use m1clj-lang.run/run-string / "
+                  "run-file.")
              {:type    :m1clj/deprecated-opt
               :opt     :read-cond
               :value   (:read-cond opts)}))))
@@ -66,14 +66,18 @@
   "Read m1clj source string. Returns a vector of Clojure forms.
    Composes `m1clj->ast` followed by AST → form lowering.
 
-   Reader conditionals (`#?`, `#?@`) are always returned as
-   `CljReaderConditional` records. To evaluate them for the current
-   platform, compose `meme.tools.clj.stages/step-evaluate-reader-conditionals`
-   after reading, or use `run-string` / `run-file` (which do so
-   automatically). The `:read-cond` option is no longer accepted —
-   passing it throws `:m1clj/deprecated-opt`.
+   By default these are TOOLING forms: reader conditionals (`#?`, `#?@`) are
+   `CljReaderConditional` records, a syntax-quote is a record, and a number
+   written in a notation keeps it. Pass `:mode :eval` for the forms `eval`
+   takes — the branch for the host's features selected, syntax-quotes
+   expanded, no records — which is what `run-string` / `run-file` read.
+   The `:read-cond` option is no longer accepted — passing it throws
+   `:m1clj/deprecated-opt`.
 
    opts keys:
+     :mode             — :tooling (default) or :eval
+     :features         — with :mode :eval, the set of features to select
+                         for. Default: the host's (`#{:bb :clj}` on Babashka)
      :resolve-keyword  — fn to resolve auto-resolve keywords (::kw)
      :resolve-symbol   — fn to resolve symbols in syntax-quote expansion
      :grammar          — custom Pratt grammar spec (advanced)"
@@ -151,8 +155,8 @@
 
   Composes `clj->ast` followed by AST → form lowering. Cross-platform —
   no longer depends on `clojure.core/read-string`. Reader conditionals
-  are returned as `CljReaderConditional` records (use `step-evaluate-reader-conditionals`
-  to materialise a platform branch).
+  are returned as `CljReaderConditional` records; pass `:mode :eval` for
+  the forms `eval` takes, with a branch selected (see `m1clj->forms`).
 
   opts keys:
     :resolve-keyword  — fn to resolve auto-resolve keywords (`::kw`)

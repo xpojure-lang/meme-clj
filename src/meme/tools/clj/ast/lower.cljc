@@ -53,14 +53,6 @@
 
 (defn- eval-mode? [opts] (= :eval (:mode opts)))
 
-(defn- features
-  "The features eval mode selects for: `:features`, a set; else the retired
-   single `:platform`; else the host's."
-  [opts]
-  (or (:features opts)
-      (some-> (:platform opts) hash-set)
-      forms/host-features))
-
 (defn- selecting?
   "Does lowering `node` select a branch — that is, may it yield no form, or
    several?"
@@ -100,7 +92,7 @@
 
     (not= 1 (count fs))
     (errors/meme-error
-      (str "Reader conditional has no branch for " (pr-str (features opts))
+      (str "Reader conditional has no branch for " (pr-str (forms/features-for opts))
            " where exactly one form is required: the operand of a prefix or tag, "
            "or a whole #() body. Clojure would take the next form in its place; "
            "add a :default branch")
@@ -192,7 +184,7 @@
                                    (lower-seq (first nodes)
                                               (cond-> opts suppress? (assoc ::suppress true))))
                           (recur)))))
-        hit (forms/select-branch next-form (features opts) (:pos n))
+        hit (forms/select-branch next-form (forms/features-for opts) (:pos n))
         v (first hit)]
     (cond
       (nil? hit) []

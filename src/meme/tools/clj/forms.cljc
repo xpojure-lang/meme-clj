@@ -111,6 +111,14 @@
   #?(:clj (if (System/getProperty "babashka.version") #{:bb :clj} #{:clj})
      :cljs #{:cljs}))
 
+(defn features-for
+  "The features a reader conditional is read for under `opts`: `:features`, a
+   set; else the retired single `:platform`; else the host's."
+  [opts]
+  (or (:features opts)
+      (some-> (:platform opts) hash-set)
+      host-features))
+
 (def reserved-features
   "Feature names Clojure's reader refuses."
   #{:else :none})

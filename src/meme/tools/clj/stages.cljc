@@ -126,10 +126,12 @@
 ;; step-evaluate-reader-conditionals — pick the platform branch of #?, splice #?@
 ;; ---------------------------------------------------------------------------
 ;;
-;; The reader unconditionally produces CljReaderConditional records (preserve
-;; semantics). This stage materializes the platform branch: #? is replaced by
+;; In tooling mode the reader produces CljReaderConditional records (preserve
+;; semantics). This stage materializes a branch of each: #? is replaced by
 ;; the matched form (or removed); #?@ splices its matched sequence into the
-;; parent collection. Composed by eval paths; skipped by tooling paths.
+;; parent collection. No path in this repository composes it since Phase 3 of
+;; the 2026-09-26 remediation — the runner, the loader and the REPL read with
+;; `:mode :eval` — and it is kept for callers that hold tooling forms (D-4).
 ;;
 ;; Native Clojure evaluates `#?` at reader time, *before* syntax-quote is
 ;; processed. We match that order by running this step before
@@ -141,58 +143,47 @@
 (declare ^:private walk-rc)
 
 (defn- eval-rc
-  "Evaluate a CljReaderConditional for `platform`.
+  "Evaluate a CljReaderConditional for `features`, a set.
    Returns a vector of 0-or-more forms (splicing produces many, no-match zero).
-   Follows Clojure's precedence: named platform key first, then :default."
-  [rc platform]
-  (let [branches (seq (forms/rc-form rc))
-        splicing? (forms/rc-splicing? rc)]
-    (when (odd? (count branches))
-      (errors/meme-error "Reader conditional must contain an even number of forms"
-                         (select-keys (meta rc) [:line :col])))
-    (let [pairs (partition 2 branches)
-          ;; Select by key PRESENCE, never by the branch value's truthiness.
-          ;; `(some (fn [[k v]] (when (= k platform) v)) pairs)` returns nil
-          ;; for a branch whose value IS nil or false, so `#?(:clj nil
-          ;; :default 99)` fell through to :default and yielded 99, and
-          ;; `#?(:clj false :cljs true)` yielded nil. Clojure yields nil and
-          ;; false. `has-match?` below already keyed on presence — the two
-          ;; lines disagreed, and the one that decided the VALUE was the
-          ;; wrong one. `find-branch` returns the [k v] pair or nil, so a
-          ;; falsy value is carried without being mistaken for "no branch".
-          ;; Clojure scans the pairs IN ORDER and takes the first whose key
-          ;; is an active feature, with :default counting as one — so
-          ;; `#?(:default 1 :clj 2)` reads as 1, not 2. Preferring the
-          ;; platform key regardless of position is the plausible-but-wrong
-          ;; model; `read-string` is the oracle and it is positional.
-          branch (first (filter (fn [[k _]] (or (= k platform) (= k :default)))
-                                pairs))
-          has-match? (some? branch)
-          matched (second branch)]
-      (cond
-        (not has-match?) []
-        splicing?
+
+   The branch is chosen by `forms/select-branch`, the rule the reader itself
+   selects with in `:mode :eval`: features are checked in the order written,
+   `:default` is one of them, a feature must be a keyword and not a reserved
+   one, and a feature that matches must have a form after it. One rule, so
+   this stage cannot drift from the reader again (M16, H6)."
+  [rc features]
+  (let [loc (select-keys (meta rc) [:line :col])
+        items (volatile! (seq (forms/rc-form rc)))
+        next-form (fn [_suppressed?]
+                    (when-let [s @items]
+                      (vswap! items next)
+                      [(first s)]))
+        hit (forms/select-branch next-form features loc)]
+    (cond
+      (nil? hit) []
+      (forms/rc-splicing? rc)
+      (let [matched (first hit)]
         (if (sequential? matched)
-          (vec (mapcat #(walk-rc % platform) matched))
+          (vec (mapcat #(walk-rc % features) matched))
           (errors/meme-error
             "Splicing reader conditional (#?@) matched a non-sequential value"
-            (select-keys (meta rc) [:line :col])))
-        :else (walk-rc matched platform)))))
+            loc)))
+      :else (walk-rc (first hit) features))))
 
 (defn- walk-rc
-  "Walk a form, evaluating any CljReaderConditional records for `platform`.
+  "Walk a form, evaluating any CljReaderConditional records for `features`.
    Returns a vector of 0-or-more forms (splicing support).
    Recurses into all collections and into CljSyntaxQuote / CljUnquote /
    CljUnquoteSplicing interiors so that #? inside ` is evaluated just like
    native Clojure does at reader time."
-  [form platform]
+  [form features]
   (cond
     (forms/clj-reader-conditional? form)
-    (eval-rc form platform)
+    (eval-rc form features)
 
     ;; AST wrappers — recurse into :form; each expects a single result.
     (forms/syntax-quote? form)
-    (let [inner (walk-rc (:form form) platform)]
+    (let [inner (walk-rc (:form form) features)]
       (case (count inner)
         0 []
         1 [(with-meta (forms/->CljSyntaxQuote (first inner)) (meta form))]
@@ -201,7 +192,7 @@
           (select-keys (meta form) [:line :col]))))
 
     (forms/unquote? form)
-    (let [inner (walk-rc (:form form) platform)]
+    (let [inner (walk-rc (:form form) features)]
       (case (count inner)
         0 []
         1 [(with-meta (forms/->CljUnquote (first inner)) (meta form))]
@@ -210,7 +201,7 @@
           (select-keys (meta form) [:line :col]))))
 
     (forms/unquote-splicing? form)
-    (let [inner (walk-rc (:form form) platform)]
+    (let [inner (walk-rc (:form form) features)]
       (case (count inner)
         0 []
         1 [(with-meta (forms/->CljUnquoteSplicing (first inner)) (meta form))]
@@ -229,7 +220,7 @@
     ;; position is for these errors; the map keeps the user's metadata and
     ;; nothing else, as any map Clojure reads does (READ-14, R3).
     (forms/deferred-map? form)
-    (let [walked (vec (mapcat #(walk-rc % platform) (:items form)))
+    (let [walked (vec (mapcat #(walk-rc % features) (:items form)))
           qual-ns (:qual-ns form)]
       (when (odd? (count walked))
         (errors/meme-error "Map must contain an even number of forms"
@@ -260,10 +251,10 @@
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
     (seq? form)
-    [(with-meta (apply list (mapcat #(walk-rc % platform) form)) (meta form))]
+    [(with-meta (apply list (mapcat #(walk-rc % features) form)) (meta form))]
 
     (vector? form)
-    [(with-meta (vec (mapcat #(walk-rc % platform) form)) (meta form))]
+    [(with-meta (vec (mapcat #(walk-rc % features) form)) (meta form))]
 
     ;; A user record — below every sentinel above, above the generic map
     ;; rebuild below, which returns an array-map and drops the type. Clojure
@@ -276,7 +267,7 @@
     (record? form)
     (let [loc (select-keys (meta form) [:line :col])
           one (fn [x]
-                (let [out (walk-rc x platform)]
+                (let [out (walk-rc x features)]
                   (when-not (= 1 (count out))
                     (errors/meme-error
                       "Splicing reader conditional cannot change a record literal's fields"
@@ -286,7 +277,7 @@
 
     (map? form)
     (let [flat (mapcat identity form)
-          walked (vec (mapcat #(walk-rc % platform) flat))]
+          walked (vec (mapcat #(walk-rc % features) flat))]
       (when (odd? (count walked))
         (errors/meme-error
           "Reader conditional in map produced odd-count key-value sequence"
@@ -302,7 +293,7 @@
     ;; Multi-out walker (#?@ splice may produce 0-N elements per source
     ;; element). Iterate the set as-is — sets carry no source-order
     ;; metadata in the form path; lossless ordering lives on AST nodes.
-    (let [walked (vec (mapcat #(walk-rc % platform) form))]
+    (let [walked (vec (mapcat #(walk-rc % features) form))]
       ;; Reject duplicate elements post-materialization ((set …) silently
       ;; dedups), matching the literal set path and Clojure.
       (when-let [[dup] (ast-lower/find-duplicate walked)]
@@ -315,7 +306,7 @@
     ;; unguarded so CLJS walks the interior too.
     (tagged-literal? form)
     [(tagged-literal (:tag form)
-                     (let [inner (walk-rc (:form form) platform)]
+                     (let [inner (walk-rc (:form form) features)]
                        (case (count inner)
                          0 nil
                          1 (first inner)
@@ -326,28 +317,36 @@
     ;; Atom — return unchanged.
     :else [form]))
 
-(def ^:private current-platform
-  "Compile-time platform tag used as the default :platform opt."
-  #?(:clj :clj :cljs :cljs))
-
 (defn step-evaluate-reader-conditionals
-  "Evaluate CljReaderConditional records in :forms for the target platform.
+  "Evaluate CljReaderConditional records in :forms for a set of features.
+
+   **Kept for callers that already hold tooling forms.** To read source for
+   evaluation, read it with `:mode :eval` (see `step-read`): the reader then
+   selects as it lowers, and this stage has nothing to do. It walks forms, and
+   a pass over forms cannot see everything the reader knew:
+   - a conditional written in METADATA is not reached, and stays a record;
+   - a conditional that yields no form is dropped where it stands, where
+     Clojure and `:mode :eval` let it shift the pairing of an enclosing
+     conditional, and refuse it as a prefix operand;
+   - a tag in a branch that is not selected has already been resolved.
 
    Replaces each #? with its matched branch value (or removes it if no branch
    matches). Splices each #?@ match into its containing collection.
    Recurses into syntax-quote / unquote / unquote-splicing interiors, matching
    native Clojure's order where the reader evaluates #? before ` is processed.
+   Branch selection is the reader's own rule, `forms/select-branch`.
 
    opts (from ctx's :opts):
-     :platform — :clj, :cljs, or any platform keyword. Default: current
-                 compile-time platform. Pass explicitly to materialize forms
-                 for a different target (e.g. generating .cljs output on JVM).
+     :features — a set of feature keywords, e.g. `#{:cljs}` to materialize
+                 forms for another target. Default: the host's —
+                 `#{:clj}`, `#{:bb :clj}` on Babashka, `#{:cljs}`.
+     :platform — one keyword, read when :features is absent. Retired name.
 
    Reads :forms, writes :forms."
   [ctx]
   (check-contract! :step-evaluate-reader-conditionals ctx)
-  (let [platform (or (get-in ctx [:opts :platform]) current-platform)]
-    (assoc ctx :forms (into [] (mapcat #(walk-rc % platform)) (:forms ctx)))))
+  (let [features (forms/features-for (:opts ctx))]
+    (assoc ctx :forms (into [] (mapcat #(walk-rc % features)) (:forms ctx)))))
 
 (defn step-expand-syntax-quotes
   "Expand syntax-quote AST nodes, unwrap CljRaw values, and convert

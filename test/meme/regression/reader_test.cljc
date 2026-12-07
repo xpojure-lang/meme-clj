@@ -1254,12 +1254,21 @@
                     (:type (ex-data e)))))))))
 
 (deftest reader-conditional-odd-count
-  (testing "#?(:clj 1 :cljs) — eval-rc errors on odd count"
+  ;; Clojure's rule is not "an even count": once a feature has matched, the
+  ;; rest is read and thrown away, and `(read-string {:read-cond :allow}
+  ;; "#?(:clj 1 :cljs)")` is 1. A feature that MATCHES with no form after it
+  ;; is the error — which this source is on ClojureScript. The stage required
+  ;; an even count whichever feature matched until Phase 3 gave it the
+  ;; reader's rule.
+  (testing "#?(:clj 1 :cljs) — a trailing feature after the match is thrown away"
+    #?(:clj (is (= [1] (eval-rc-forms "#?(:clj 1 :cljs)")))
+       :cljs (is (thrown-with-msg? js/Error #"even number of forms"
+                                   (eval-rc-forms "#?(:clj 1 :cljs)")))))
+  (testing "a feature that matches, with no form after it, is the error"
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"even number of forms"
-                          (eval-rc-forms "#?(:clj 1 :cljs)"))))
-  (testing "#?(:clj) — eval-rc errors on single element"
+                          (eval-rc-forms #?(:clj "#?(:clj)" :cljs "#?(:cljs)"))))
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"even number of forms"
-                          (eval-rc-forms "#?(:clj)"))))
+                          (eval-rc-forms "#?(:default)"))))
   (testing "#?(:clj 1 :cljs 2) — even count is fine"
     (is (some? (lang/m1clj->forms "#?(:clj 1 :cljs 2)")))))
 

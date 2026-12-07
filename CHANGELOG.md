@@ -246,6 +246,15 @@ tooling readers are unchanged.*
   the host's feature set — `#{:bb :clj}` on Babashka — in source order.
   `:features` in the reader opts names another set; the single `:platform`
   keyword is still read.
+- **`step-evaluate-reader-conditionals` selects as the reader does** (D-4).
+  The stage is kept for callers that hold tooling forms, and had its own
+  rule: one `:platform` keyword, no check of a feature, and a count that
+  had to be even. It now takes `:features` (a set; `:platform` is still
+  read), defaults to the host's features, refuses `#?(:else 1)` and
+  `#?(1 2)`, and reads `#?(:clj 1 :cljs)` as `1` on the JVM, as Clojure
+  does. Its docstring lists what a pass over forms cannot do — it does not
+  reach metadata — and `m1clj->forms`, `m2clj->forms` and `clj->forms`
+  document `:mode :eval` in its place.
 - **Evaluated code knows its line** (H3, the forms half). A list read for
   evaluation carries `{:line :column}`, as one Clojure's reader reads does,
   so a var's `:line` is the line of its `defn` and a compile error is

@@ -31,11 +31,11 @@
   (when (contains? opts :read-cond)
     (throw (ex-info
              (str "The :read-cond option is no longer supported. The m2clj "
-                  "reader always preserves reader conditionals as "
-                  "CljReaderConditional records. To evaluate them for a "
-                  "platform, compose "
-                  "meme.tools.clj.stages/step-evaluate-reader-conditionals "
-                  "after reading, or use m2clj-lang.run/run-string / run-file.")
+                  "reader preserves reader conditionals as "
+                  "CljReaderConditional records unless asked for the forms "
+                  "eval takes: pass {:mode :eval} (and :features, a set, for "
+                  "another platform), or use m2clj-lang.run/run-string / "
+                  "run-file.")
              {:type    :m2clj/deprecated-opt
               :opt     :read-cond
               :value   (:read-cond opts)}))))
@@ -68,13 +68,16 @@
   "Read m2clj source string. Returns a vector of Clojure forms.
    Composes `m2clj->ast` followed by AST → form lowering.
 
-   Reader conditionals (`#?`, `#?@`) are always returned as
-   `CljReaderConditional` records. To evaluate them for the current
-   platform, compose `meme.tools.clj.stages/step-evaluate-reader-conditionals`
-   after reading, or use `run-string` / `run-file` (which do so
-   automatically).
+   By default these are TOOLING forms: reader conditionals (`#?`, `#?@`) are
+   `CljReaderConditional` records, a syntax-quote is a record, and a number
+   written in a notation keeps it. Pass `:mode :eval` for the forms `eval`
+   takes — the branch for the host's features selected, syntax-quotes
+   expanded, no records — which is what `run-string` / `run-file` read.
 
    opts keys:
+     :mode             — :tooling (default) or :eval
+     :features         — with :mode :eval, the set of features to select
+                         for. Default: the host's (`#{:bb :clj}` on Babashka)
      :resolve-keyword  — fn to resolve auto-resolve keywords (::kw)
      :resolve-symbol   — fn to resolve symbols in syntax-quote expansion
      :grammar          — custom Pratt grammar spec (advanced)"
