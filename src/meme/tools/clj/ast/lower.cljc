@@ -262,9 +262,21 @@
 
 (defn- lower-bool [n] (:value n))
 
-(defn- lower-list [n opts]
-  (let [items (lower-children (:children n) opts)]
-    (if (empty? items) (list) (apply list items))))
+(defn- lower-list
+  "In eval mode a non-empty list carries `{:line :column}`, as a list
+   Clojure's reader reads does: it is where `Compiler` takes a `def`'s `:line`
+   and a compile error's location from (H3). A call written `f(x)` is at its
+   head. Tooling forms carry no position: they are compared and printed."
+  [n opts]
+  (let [items (lower-children (:children n) opts)
+        ;; Where the list's text starts: its `(` when written `(f x)`, its
+        ;; head when written `f(x)`.
+        at (fn [{:keys [line col]}] (when line [line col]))
+        [line col] (first (sort (keep (comp at :pos) [n (first (:children n))])))]
+    (cond
+      (empty? items) (list)
+      (and line (eval-mode? opts)) (with-meta (apply list items) {:line line :column col})
+      :else (apply list items))))
 
 (defn- lower-vector [n opts]
   (vec (lower-children (:children n) opts)))

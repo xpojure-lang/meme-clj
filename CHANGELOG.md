@@ -246,6 +246,13 @@ tooling readers are unchanged.*
   the host's feature set — `#{:bb :clj}` on Babashka — in source order.
   `:features` in the reader opts names another set; the single `:platform`
   keyword is still read.
+- **Evaluated code knows its line** (H3, the forms half). A list read for
+  evaluation carries `{:line :column}`, as one Clojure's reader reads does,
+  so a var's `:line` is the line of its `defn` and a compile error is
+  reported where it is: `Syntax error compiling at (5:1)` for an unresolved
+  symbol on line 5, which was reported at the caller's position. A call
+  written `f(x)` is at its head. Tooling forms (`m1clj->forms`) carry no
+  position, as before. `run-file` still binds no `*file*` (M24, Phase 4).
 - **An unknown tag is an error when code is evaluated** (M22):
   `run-string "#foo 1"` returned a `TaggedLiteral`. It now throws `No reader
   function for tag foo`, as Clojure does, after asking

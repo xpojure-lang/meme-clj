@@ -242,3 +242,28 @@
      (testing "a record class that does not exist is an error, not a TaggedLiteral"
        (is (re-find #"nosuch\.Rec" (or (error-message #(rd "#nosuch.Rec{:a 1}")) "")))
        (is (tagged-literal? (first (clj-parser/clj->forms "#nosuch.Rec{:a 1}")))))))
+
+;; ---------------------------------------------------------------------------
+;; H3 (the forms half). Evaluated lists carried no position, so the compiler
+;; used whatever line it was already on: a `defn` on line 1 of a file gave its
+;; var the CALLER's line, and a compile error was reported at `0:0`. Clojure's
+;; reader puts `{:line :column}` on every non-empty list it reads, and that is
+;; what `Compiler` looks at.
+;; ---------------------------------------------------------------------------
+
+(deftest an-evaluated-list-carries-its-line-and-column
+  (is (= {:line 3 :column 3} (meta (first (rd "\n\n  (f x)")))))
+  (is (= {:line 2 :column 1} (meta (first (rd-m1 "\nf(x)")))) "a call is at its head")
+  (let [[[_ inner]] (rd "(f\n  (g))")]
+    (is (= {:line 2 :column 3} (meta inner))))
+  (testing "beside the metadata the user wrote"
+    (is (= {:k true :line 1 :column 5} (meta (first (rd "^:k (f)"))))))
+  (testing "the empty list carries none, as in Clojure, and nor does a vector"
+    (is (nil? (meta (first (rd "()")))))
+    (is (nil? (meta (first (rd "[f]"))))))
+  (testing "a syntax-quote does not copy it into the expansion"
+    (is (= '[(clojure.core/seq (clojure.core/concat (clojure.core/list (quote f))))]
+           (rd "`(f)"))))
+  (testing "tooling forms carry none: they are compared, printed and diffed"
+    (is (nil? (meta (first (clj-parser/clj->forms "(f x)")))))
+    (is (nil? (meta (first (lang/m1clj->forms "f(x)")))))))

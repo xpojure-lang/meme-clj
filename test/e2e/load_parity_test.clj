@@ -51,13 +51,9 @@
 
 (def ^:private known-bad
   "[case path] → finding(s). `:load` is the oracle and never appears here."
-  {;; Forms carry no :line, so a def and a compile error report the driver's
-   ;; line, not the file's (H3).
-   [:var-meta :guest-load-file]           :H3
-   [:compile-error-line :guest-load-file] :H3
-   [:compile-error-line :guest-run-file]  :H3
-   ;; run-file binds no *file*, so a def also reports the driver's file (M24).
-   [:var-meta :guest-run-file]            #{:H3 :M24}
+  {;; run-file binds no *file*, so a def reports the driver's file (M24). Its
+   ;; :line is the file's: evaluated lists carry {:line :column} (H3, Phase 3).
+   [:var-meta :guest-run-file]            :M24
    [:file-binding :guest-run-file]        :M24
    ;; Only *ns* (and *file*) are bound per file: a set! of a compiler var
    ;; leaks into the caller, and throws where no frame exists (C6).
