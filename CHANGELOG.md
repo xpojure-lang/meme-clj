@@ -246,6 +246,12 @@ tooling readers are unchanged.*
   the host's feature set — `#{:bb :clj}` on Babashka — in source order.
   `:features` in the reader opts names another set; the single `:platform`
   keyword is still read.
+- **An unknown tag is an error when code is evaluated** (M22):
+  `run-string "#foo 1"` returned a `TaggedLiteral`. It now throws `No reader
+  function for tag foo`, as Clojure does, after asking
+  `*default-data-reader-fn*` when one is bound; a record literal whose class
+  does not exist is an error too. `m1clj->forms` and the other tooling
+  readers still return the `TaggedLiteral`, which a printer writes back.
 - **A collection counts what its conditionals yield** (G6-6): `{#?(:cljs 1)}`
   is `{}` and `#{#?(:cljs 1) #?(:cljs 1)}` is `#{}` on the JVM, where they
   were an odd map and a duplicate key. The same holds inside a conditional's

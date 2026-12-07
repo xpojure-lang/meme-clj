@@ -550,9 +550,10 @@
       var is absent, or the call fails — the caller then falls back to a
       `TaggedLiteral`.
 
-      **Never throws, where Clojure does.** A deliberate divergence, recorded
-      in doc/design-decisions.md: Clojure raises `ClassNotFoundException` for
-      an unknown record class, and
+      **Never throws, where Clojure does**; `resolve-tagged-literal` decides
+      what nil means, an error when strict. For tooling forms the fallback is
+      a deliberate divergence, recorded in doc/design-decisions.md: Clojure
+      raises `ClassNotFoundException` for an unknown record class, and
       `test/vendor/malli/test/malli/parser_test.cljc` carries a dozen
       `#malli.core.Tag{…}` literals. The parity gate skips that file today
       only because `read-string` errors on it first, so a throwing resolver
@@ -577,7 +578,15 @@
   "Resolve a tagged literal, mirroring `clojure.core/read-string`:
    if the tag has a registered data-reader (via `*data-readers*` or
    `default-data-readers`), apply it and return the resolved value.
-   Otherwise produce a `TaggedLiteral` so the caller can decide.
+
+   A tag with no reader is the caller's decision, `:strict?` in `opts`:
+   - Not strict (tooling forms): a `TaggedLiteral`, which a printer writes
+     back as it was read.
+   - Strict (the reader in `:eval` mode): what Clojure does. On the JVM and
+     Babashka `*default-data-reader-fn*` is asked, with the tag and the
+     value; unbound, it is an error, `No reader function for tag foo`. A
+     dotted tag whose record cannot be constructed is an error too. Nothing
+     downstream of `eval` can use a `TaggedLiteral` (M22).
 
    On JVM/Babashka, `default-data-readers` covers `#inst` (java.util.Date)
    and `#uuid` (java.util.UUID); `*data-readers*` picks up user-registered tags.
@@ -585,9 +594,10 @@
    On ClojureScript, the same two tags are recognised at read time:
    `#inst` → js/Date, `#uuid` → cljs.core/UUID. cljs.core does not
    carry a `*data-readers*` analogue, so user-registered CLJS tags are
-   not consulted by this resolver; unknown tags fall back to a
-   `TaggedLiteral`."
-  [tag data loc]
+   not consulted by this resolver; another tag is a `TaggedLiteral`, or an
+   error when strict."
+  ([tag data loc] (resolve-tagged-literal tag data loc nil))
+  ([tag data loc {:keys [strict?]}]
   ;; `value` is what a runtime callback gets: CljRaw is a tooling-tier notation
   ;; wrapper and no data reader can cast it. `data` — still wrapped — is what
   ;; the unresolved TaggedLiteral fallback keeps, because there the notation
@@ -598,16 +608,27 @@
               ;; A dotted tag never reaches the data readers in Clojure, so it
               ;; does not here either. On failure it falls back to a
               ;; TaggedLiteral rather than consulting them.
-              (or (record-literal tag value) (tagged-literal tag data))
+              (or (record-literal tag value)
+                  (if strict?
+                    (errors/meme-error
+                      (str "Cannot construct record " tag ": no such record "
+                           "class, or its constructor refused the value")
+                      loc)
+                    (tagged-literal tag data)))
               (let [reader (or (get *data-readers* tag)
                              (get default-data-readers tag))]
-              (if reader
+              (cond
+                reader
                 (try (reader value)
                      (catch Exception e
                        (errors/meme-error
                          (str "Tagged literal #" tag " reader threw: " (ex-message e))
                          (assoc loc :cause e))))
-                (tagged-literal tag data))))
+                (not strict?) (tagged-literal tag data)
+                ;; What the default reader throws is the caller's own error,
+                ;; as in Clojure.
+                *default-data-reader-fn* (*default-data-reader-fn* tag value)
+                :else (errors/meme-error (str "No reader function for tag " tag) loc))))
        :cljs (cond
                ;; #inst — ISO 8601 string → js/Date
                (= tag 'inst)
@@ -631,5 +652,8 @@
                         (str "Tagged literal #uuid reader threw: " (.-message e))
                         (assoc loc :cause e))))
 
+               strict?
+               (errors/meme-error (str "No reader function for tag " tag) loc)
+
                :else
-               (tagged-literal tag data)))))
+               (tagged-literal tag data))))))

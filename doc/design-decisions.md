@@ -756,9 +756,12 @@ in both directions by `an-anon-fn-shaped-data-list-is-gensymmed-too`.
 
 ## Known divergences from Clojure's reader
 
-**An unknown record class falls back instead of throwing.** Clojure raises
-`ClassNotFoundException` for `#no.Such{:a 1}`; `resolve-tagged-literal`
-returns a `TaggedLiteral`. Deliberate:
+**An unknown record class falls back instead of throwing, in tooling forms.**
+Clojure raises `ClassNotFoundException` for `#no.Such{:a 1}`;
+`resolve-tagged-literal` returns a `TaggedLiteral`. Read for evaluation
+(`:mode :eval`) it is an error, as is any tag with no reader, after
+`*default-data-reader-fn*` has been asked: nothing downstream of `eval` can use
+a `TaggedLiteral`. For tooling the fallback is deliberate:
 `test/vendor/malli/test/malli/parser_test.cljc` carries a dozen
 `#malli.core.Tag{…}` literals, and the parity gate skips that file today only
 because `read-string` errors on it first — so a throwing resolver here would

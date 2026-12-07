@@ -47,8 +47,8 @@
 
 (deftest metadata-is-lowered-like-any-other-child
   (doseq [read [rd rd-m1]]
-    (let [m (meta (first (read "^{:k #?(:clj 1 :cljs 2) :n 0xFF :s `x :v [#?@(:clj [1 2])]} [1]")))]
-      (is (= {:k 1 :n 255 :s '(quote x) :v [1 2]} m))
+    (let [m (meta (first (read "^{:k #?(:clj 1 :cljs 2) :n 1e3 :s `x :v [#?@(:clj [1 2])]} [1]")))]
+      (is (= {:k 1 :n 1000.0 :s '(quote x) :v [1 2]} m))
       (is (not (forms/raw? (:n m))))))
   (testing "a conditional as the metadata itself, and under a var-quote (M17a)"
     (is (= {:tag 'String} (meta (first (rd "^#?(:clj String :cljs js/String) s")))))
@@ -67,11 +67,16 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest eval-forms-hold-no-notation-wrapper
-  (let [[v] (rd "[0xFF \\u0041 1e3 {:k 0x10} #{010}]")]
-    (is (= [255 \A 1000.0 {:k 16} #{8}] v))
+  (let [[v] (rd "[\\u0041 1e3 {:k 1e2} #{1E1} \"\\u0041\"]")]
+    (is (= [\A 1000.0 {:k 100.0} #{10.0} "A"] v))
     (is (not-any? forms/raw? (tree-seq coll? seq v))))
+  ;; Hex and octal, which the toolkit refuses on ClojureScript (G3-2).
+  #?(:clj
+     (let [[v] (rd "[0xFF {:k 0x10} #{010} \"\\101\"]")]
+       (is (= [255 {:k 16} #{8} "A"] v))
+       (is (not-any? forms/raw? (tree-seq coll? seq v)))))
   (testing "so metadata on a notated number is refused as on any number (G6-3)"
-    (is (re-find #"Metadata cannot be applied to" (error-message #(rd "^:k 0xFF"))))))
+    (is (re-find #"Metadata cannot be applied to" (error-message #(rd "^:k 1e3"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; M16. The branch was chosen by looking the platform key up among the pairs.
@@ -208,3 +213,32 @@
     (testing "each syntax-quote gensyms on its own"
       (is (some? sym2))
       (is (not= sym1 sym2)))))
+
+;; ---------------------------------------------------------------------------
+;; M22. A tag with no reader lowered to a `TaggedLiteral`, which then reached
+;; `eval`: `run-string "#foo 1"` returned the literal where Clojure throws "No
+;; reader function for tag foo", and `*default-data-reader-fn*` was never
+;; asked. Tooling forms keep the `TaggedLiteral`: a printer has to write the
+;; tag back, and there is nothing to evaluate.
+;; ---------------------------------------------------------------------------
+
+(deftest an-unknown-tag-is-an-error-when-read-for-evaluation
+  (doseq [src ["#foo 1" "#foo/bar 1" "[#foo #bar 1]" "[#_#foo 1 2]"]]
+    (is (re-find #"No reader function for tag (foo|bar)" (or (error-message #(rd src)) ""))
+        src))
+  (testing "tooling forms keep it"
+    (is (tagged-literal? (first (clj-parser/clj->forms "#foo 1")))))
+  (testing "and so does a branch that is not selected (H11)"
+    (is (= [2] (rd "#?(:cljs #foo 1 :clj 2)")))))
+
+#?(:clj
+   (deftest the-default-data-reader-fn-is-asked
+     (binding [*default-data-reader-fn* (fn [tag value] [:default tag value])]
+       (is (= '[[[:default foo 255] [:default a/b {:k 1}]]] (rd "[#foo 0xFF #a/b {:k 1}]")))
+       (testing "after *data-readers* and the built-in readers, as in Clojure"
+         (binding [*data-readers* {'foo (fn [v] [:mine v])}]
+           (is (= [[:mine 1]] (rd "#foo 1"))))
+         (is (inst? (first (rd "#inst \"2020-01-01\""))))))
+     (testing "a record class that does not exist is an error, not a TaggedLiteral"
+       (is (re-find #"nosuch\.Rec" (or (error-message #(rd "#nosuch.Rec{:a 1}")) "")))
+       (is (tagged-literal? (first (clj-parser/clj->forms "#nosuch.Rec{:a 1}")))))))

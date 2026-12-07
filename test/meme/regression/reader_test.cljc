@@ -2161,6 +2161,8 @@
 
 (deftest metadata-cannot-be-applied-to-a-number-in-any-notation
   (doseq [read [clj-parser/clj->forms lang/m1clj->forms]
-          src ["^:k 255" "^:k 0xFF" "^:k 1e3" "^:k \\u0041" "^:k ::kw" "[^{:a 1} 0x10]"]]
+          ;; The toolkit refuses a hex literal on ClojureScript (G3-2).
+          src ["^:k 255" "^:k 1e3" "^:k \\u0041" "^:k ::kw" "[^{:a 1} 1e3]"
+               #?@(:clj ["^:k 0xFF" "[^{:a 1} 0x10]"])]]
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Metadata cannot be applied to"
                           (read src)) src)))

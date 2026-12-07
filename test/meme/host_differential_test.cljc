@@ -8,9 +8,12 @@
    numbers × terminators × case, chars, strings, keywords, symbols,
    namespaced-map prefixes, tags, regexes and comment terminators.
 
-   The toolkit reads through `clj->forms`. Until Phase 1 the runner's
-   `step-read` was a second reader and this gate read every row through
-   both; it is the same reader now.
+   The toolkit reads every row twice, in the reader's two modes: through
+   `clj->forms`, for tooling, and with `:mode :eval`, as the runner reads.
+   Both must agree with the host. They are one reader, and differ where a
+   token's value does: tooling keeps an unknown tag as a `TaggedLiteral` and
+   a notation in a `CljRaw` (unwrapped here), and eval mode must do neither —
+   it once left the `CljRaw` of a string written with an escape for `eval`.
 
    Agreement means the same value of the same type, or an error on both
    sides; the message is not compared. Each row is wrapped in `[` … newline
@@ -24,6 +27,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.parser.grammar :as clj-grammar]
+            [meme.tools.clj.stages :as stages]
             [meme.tools.clj.forms :as forms]
             #?@(:cljs [[cljs.tools.reader :as ctr]
                        [cljs.tools.reader.reader-types :as rt]
@@ -115,8 +120,17 @@
               (let [f (ctr/read {:read-cond :preserve :eof ::eof} r)]
                 (if (= ::eof f) acc (recur (conj acc f))))))))))
 
-(defn- toolkit [s]
+(defn- toolkit
+  "The tooling reading: `clj->forms`, its notation wrappers removed."
+  [s]
   (outcome #(forms/unwrap-raw (clj-parser/clj->forms (wrap s)))))
+
+(defn- toolkit-eval
+  "The reading `eval` gets: the reader in `:eval` mode, as the runner calls it."
+  [s]
+  (outcome #(:forms (-> {:source (wrap s) :opts {:grammar clj-grammar/grammar :mode :eval}}
+                        stages/step-parse
+                        stages/step-read))))
 
 ;; ---------------------------------------------------------------------------
 ;; Known-bad
@@ -135,8 +149,7 @@
     {"\\uZZZZ" :M14 "\\a-b" :M14                          ; char tokens end early
      ":a/1" :PARSE-9 "::a:" :PARSE-9                          ; invalid tokens accepted
      "#:a/b{:c 1}" :PARSE-9 "#:::a{:b 1}" :PARSE-9
-     "#nil 1" :READ-13 "#<Object@1234> 1" :READ-13           ; invalid tags accepted
-     "#foo 1" :M22 "#foo/bar 1" :M22                          ; unknown tag is not an error
+
      "## Inf" :PARSE-8                                        ; valid Clojure rejected
      "a ;c\u2028b" :H2 "a ;c\u2029b" :H2}                     ; a comment ends at U+2028/2029
     #?(:clj
@@ -163,10 +176,20 @@
           (catch :default e
             (boolean (re-find #"not supported in ClojureScript" (or (ex-message e) "")))))))
 
+(def ^:private known-bad-tooling
+  "Rows only the tooling reading disagrees on. In eval mode each is an error,
+   as on the host."
+  {"#nil 1" :READ-13 "#<Object@1234> 1" :READ-13   ; invalid tags accepted
+   ;; By design: tooling forms keep a tag that has no reader as a
+   ;; TaggedLiteral, so a printer can write it back. The host refuses it, and
+   ;; so does eval mode (M22).
+   "#foo 1" :tooling-keeps-an-unknown-tag "#foo/bar 1" :tooling-keeps-an-unknown-tag})
+
 (defn- known-bad
-  "The finding a row is known to disagree under, or nil."
-  [{:keys [token number term]} reads-bare? host-number? toolkit-number?]
+  "The finding a row is known to disagree under in `mode`, or nil."
+  [{:keys [token number term]} mode reads-bare? host-number? toolkit-number?]
   (cond
+    (and (= :tooling mode) (known-bad-tooling token)) (known-bad-tooling token)
     ;; An uppercase radix, in a row the host reads: a spurious error on the
     ;; JVM, a wrong value on ClojureScript. (`2R101(` is an error to both.)
     (and number (str/includes? number "R") (reads-bare? token)) :H12
@@ -194,18 +217,19 @@
         host-number? (memoize #(one-number? (host %)))
         toolkit-number? (memoize #(one-number? (toolkit %)))
         rows (for [row table
-                   :let [h (host (:token row))
-                         t (toolkit (:token row))]]
-               (assoc row :agree? (= h t) :host h :toolkit t
-                      :known-bad (known-bad row reads-bare? host-number? toolkit-number?)))
+                   :let [h (host (:token row))]
+                   [mode read] [[:tooling toolkit] [:eval toolkit-eval]]
+                   :let [t (read (:token row))]]
+               (assoc row :mode mode :agree? (= h t) :host h :toolkit t
+                      :known-bad (known-bad row mode reads-bare? host-number? toolkit-number?)))
         unexpected (filter #(and (not (:agree? %)) (not (:known-bad %))) rows)
         fixed (filter #(and (:agree? %) (:known-bad %)) rows)]
-    (testing "the table is the whole table"
-      (is (< 4000 (count rows))))
+    (testing "the table is the whole table, in both modes"
+      (is (< 8000 (count rows))))
     (testing "every disagreement is a known finding"
-      (doseq [{:keys [token host toolkit]} unexpected]
-        (is false (str (pr-str token) "\n  host:    " (pr-str host)
+      (doseq [{:keys [token mode host toolkit]} unexpected]
+        (is false (str mode " " (pr-str token) "\n  host:    " (pr-str host)
                        "\n  toolkit: " (pr-str toolkit)))))
     (testing "every known-bad row still disagrees — delete the rule a fix closes"
-      (doseq [{:keys [token known-bad]} fixed]
-        (is false (str (pr-str token) " — " known-bad " now agrees with the host"))))))
+      (doseq [{:keys [token mode known-bad]} fixed]
+        (is false (str mode " " (pr-str token) " — " known-bad " now agrees with the host"))))))

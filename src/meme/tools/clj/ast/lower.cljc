@@ -245,7 +245,10 @@
   (let [v (resolve/resolve-number (:raw n) (:pos n))]
     (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
 
-(defn- lower-string [n] (:value n))
+(defn- lower-string [n opts]
+  ;; A string written with a `\u` or octal escape holds a `CljRaw`.
+  (let [v (:value n)]
+    (if (and (forms/raw? v) (eval-mode? opts)) (:value v) v)))
 
 (defn- lower-char [n opts]
   (let [v (resolve/resolve-char (:raw n) (:pos n))]
@@ -463,7 +466,7 @@
     (if (::suppress opts)
       ;; In a branch that is not selected: `*suppress-read*` (H11).
       (tagged-literal tag form)
-      (resolve/resolve-tagged-literal tag form (:pos n)))))
+      (resolve/resolve-tagged-literal tag form (:pos n) {:strict? (eval-mode? opts)}))))
 
 (defn- lower-reader-cond [n opts]
   (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
@@ -598,7 +601,7 @@
   (-lower [n opts] (lower-number n opts))
 
   #?(:clj meme.tools.clj.ast.nodes.CljString :cljs nodes/CljString)
-  (-lower [n _] (lower-string n))
+  (-lower [n opts] (lower-string n opts))
 
   #?(:clj meme.tools.clj.ast.nodes.CljChar :cljs nodes/CljChar)
   (-lower [n opts] (lower-char n opts))
