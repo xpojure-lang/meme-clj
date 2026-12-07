@@ -330,6 +330,17 @@
       ;; it takes the keyword shorthand and stays a sentinel for the printer
       ;; and the expander.
       (forms/deferred-auto-keyword? m) {m true}
+      ;; In tooling forms a syntax-quote, an unquote and (on ClojureScript) a
+      ;; reader conditional are records too. Clojure reads a list there, or
+      ;; under `:preserve` a ReaderConditional, and refuses each (G6-2).
+      (or (forms/syntax-quote? m) (forms/unquote? m) (forms/unquote-splicing? m)
+          (forms/clj-reader-conditional? m))
+      (errors/meme-error
+        (str "Metadata must be a keyword, symbol, string, or map — got "
+             (cond (forms/syntax-quote? m) "a syntax-quote"
+                   (forms/clj-reader-conditional? m) (pr-str m)
+                   :else "an unquote"))
+        pos)
       ;; A `#?@` inside a metadata map cannot be spliced: the stage that
       ;; splices does not walk metadata (C3). Refused rather than merged as
       ;; the record's own fields (AST-12).
@@ -350,9 +361,17 @@
   (let [entries (reverse (map #(meta-entry (ast->form % opts) (:pos n))
                               (reverse (:chain n))))
         target (ast->form (:target n) opts)]
-    (when-not (metadatable? target)
+    ;; A number or a character written in a notation is a `CljRaw` in tooling
+    ;; forms, and a `::kw` read without a resolver a `CljAutoKeyword`: records,
+    ;; so they would take metadata that the value they stand for cannot
+    ;; (G6-3). `^:k 255` and `^:k 0xFF` are refused alike.
+    (when (or (forms/raw? target) (forms/deferred-auto-keyword? target)
+              (not (metadatable? target)))
       (errors/meme-error
-        (str "Metadata cannot be applied to " (pr-str target))
+        (str "Metadata cannot be applied to "
+             (cond (forms/raw? target) (:raw target)
+                   (forms/deferred-auto-keyword? target) (forms/deferred-auto-keyword-raw target)
+                   :else (pr-str target)))
         (:pos n)))
     (vary-meta target merge (reduce merge entries))))
 

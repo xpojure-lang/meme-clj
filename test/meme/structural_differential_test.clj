@@ -169,22 +169,20 @@
     ;; and fails at eval.
     [1592 :by-design #(has #"no matching enclosing syntax-quote" (toolkit-error %))]]
    [:M17  ; a conditional as the operand of a prefix, or as metadata
-    [888 3 #(or (has #"(['`~@]|#'|#_) ?#\?(@|\(:cljs)" (:src %))
+    [864 3 #(or (has #"(['`~@]|#'|#_) ?#\?(@|\(:cljs)" (:src %))
                 (has #"\^(\{[^}]*\} |[^\s{]+ )?#\?(@|\(:cljs)" (:src %))
                 (has #"Metadata (cannot be applied to|must be .* got) #\?" (toolkit-error %)))]]
    [:DIFF-6  ; #' on a non-symbol is a read error; Clojure reads (var x)
     [550 6 #(has #"var-quote\) requires a symbol" (toolkit-error %))]]
    [:G6-1  ; a top-level #?@ splices; Clojure refuses it
     [584 4 #(has #"splicing not allowed at the top level" (host-error %))]]
-   [:G6-2  ; a syntax-quote or unquote as metadata is taken for a map
-    [174 3 #(has #"\^[`~]" (:src %))]]
+   [:G6-2  ; ^`:a x — a syntax-quote as metadata is refused before it expands
+    [6 3 #(has #"\^[`~]" (:src %))]]
    [:AST-12  ; #?@ inside metadata is refused until Phase 3 lowers metadata
     [148 3 #(has #"splicing is not supported inside metadata" (toolkit-error %))]]
    [:G6-6  ; a conditional is counted as a collection element before selection
     [144 3 #(and (has #"#\?@?\(:cljs" (:src %))
                  (has #"even number of forms|Duplicate key: #\?" (toolkit-error %)))]]
-   [:G6-3  ; metadata on a number written in a notation (0xFF) is accepted
-    [100 3 #(and (has #"can only be applied to IMetas" (host-error %)) (= :ok (first (:toolkit %))))]]
    [:G6-4  ; a syntax-quoted % inside #() is qualified: `ns/%1`
     [8 3 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"%[0-9&]*\"\]"
                 (pr-str (:toolkit %)))]]

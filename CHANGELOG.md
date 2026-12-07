@@ -227,6 +227,13 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   A keyword, a number, a character and a string are still written as they are.
 - **Metadata on `()` survives a syntax-quote** (G6-5): `` `[^:k ()] `` keeps
   the `^:k`. Every other collection already did.
+- **A syntax-quote or an unquote is not a metadata map** (G6-2): `` ^`x y ``
+  gave `y` the metadata `{:form x}`, the fields of the record that stands for
+  the syntax-quote in tooling forms. It is refused, as in Clojure.
+- **Metadata cannot be applied to a number in any notation** (G6-3):
+  `^:k 0xFF`, `^:k 1e3` and `^:k A` were accepted and the metadata
+  dropped, where `^:k 255` was refused. All are refused now, and so is
+  `^:k ::kw` read without a keyword resolver.
 - **Only `(fn* [%1] …)` is taken for a `#()` inside a syntax-quote.** The
   shape rule that gensyms a `#()`'s parameters also matched `fn`,
   `clojure.core/fn` and `cljs.core/fn`, from when `#()` lowered to `fn`. A

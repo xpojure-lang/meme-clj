@@ -2137,3 +2137,30 @@
     (is (= '[(fn* [%1] (inc %1))] (read src)) src))
   (testing "a non-call body, which the clj writers spell out"
     (is (= "(fn* [] 42)" (lang/m1clj->clj "#(42)")))))
+
+;; ---------------------------------------------------------------------------
+;; Scars (G6-2, G6-3; Phase 3). Tooling forms hold records where Clojure's
+;; reader holds lists and numbers, and a record is both a map and an IObj.
+;;
+;; G6-2: `` ^`x y `` took the `CljSyntaxQuote` record for a metadata MAP, so
+;; `y` carried `{:form x}`. Clojure reads `(quote user/x)` there and refuses
+;; it: "Metadata must be Symbol, Keyword, String, Vector or Map".
+;;
+;; G6-3: `^:k 0xFF` put the metadata on the `CljRaw` wrapper, which every
+;; consumer then unwrapped — accepted and dropped. Clojure: "Metadata can only
+;; be applied to IMetas". `^:k 255` was always refused; the notation decided.
+;; ---------------------------------------------------------------------------
+
+(deftest a-sentinel-record-is-not-a-metadata-map
+  (doseq [[read src] [[clj-parser/clj->forms "^`x y"]
+                      [lang/m1clj->forms "^`x y"]
+                      [clj-parser/clj->forms "`^~x y"]
+                      [lang/m1clj->forms "`^~@x y"]]]
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Metadata must be"
+                          (read src)) src)))
+
+(deftest metadata-cannot-be-applied-to-a-number-in-any-notation
+  (doseq [read [clj-parser/clj->forms lang/m1clj->forms]
+          src ["^:k 255" "^:k 0xFF" "^:k 1e3" "^:k \\u0041" "^:k ::kw" "[^{:a 1} 0x10]"]]
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Metadata cannot be applied to"
+                          (read src)) src)))
