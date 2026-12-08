@@ -871,3 +871,21 @@
         (finally (.delete f)
                  (remove-ns 'm1clj-lang.run-test.file-scar)
                  (remove-ns 'm1clj-lang.run-test.string-scar))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 6 of the 2026-09-26 remediation
+;; ---------------------------------------------------------------------------
+
+(deftest a-macro-can-name-the-var-its-argument-names
+  ;; DIFF-6, evaluated. This is `(defmacro bump [v] `(alter-var-root #'~v inc))`.
+  (try
+    (is (= 2 (run/run-string
+              (str "ns(scar.p6.varquote)\n"
+                   "def(counter 1)\n"
+                   "defmacro(bump [v] `alter-var-root(#'~v inc))\n"
+                   "bump(counter)\n"
+                   "counter")
+              {:install-loader? false})))
+    (testing "a var of something that is not a symbol is the compiler's error, as in Clojure"
+      (is (thrown? Throwable (run/run-string "#'[a]" {:install-loader? false}))))
+    (finally (remove-ns 'scar.p6.varquote))))

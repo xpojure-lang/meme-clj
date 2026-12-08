@@ -292,7 +292,7 @@
     (gen/let [call gen-meme-call]
       (gen/let [prefix (gen/elements ["@" "'"])]
         (str prefix call)))
-     ;; #'var — var-quote requires a symbol, not a call
+     ;; #'var — on a symbol, the only operand the compiler accepts
     (gen/let [sym (gen/fmap str gen-simple-symbol)]
       (str "#'" sym))
      ;; metadata + form
@@ -358,7 +358,8 @@
     (gen/return "^42 x")                    ; invalid metadata type
     ;; NOT "^[1 2] x": Clojure 1.12 reads a vector in metadata position as
     ;; :param-tags, and F13 matched that. It is valid metadata now.
-    (gen/return "#'a(x)")                  ; var-quote on call
+    ;; NOT "#'a(x)": it reads `(var (a x))`, as Clojure reads `#'(a x)` — the
+    ;; compiler refuses it, the reader does not (DIFF-6).
     (gen/return "^:foo 42")]))             ; invalid metadata type
 
 ;; ===========================================================================

@@ -209,9 +209,10 @@
   (let [form (read1 "#'foo")]
     (is (= '(var foo) form))))
 
-(deftest read-var-quote-non-symbol-error
-  (let [d (ex-data-of "#'42")]
-    (is (some? d))))
+(deftest read-var-quote-of-a-non-symbol
+  ;; A read error until DIFF-6: what a `var` may name is the compiler's rule.
+  (is (= '(var 42) (read1 "#'42")))
+  (is (= '(var (f x)) (read1 "#'f(x)"))))
 
 ;; ---------------------------------------------------------------------------
 ;; Metadata

@@ -935,14 +935,26 @@
 ;; ---------------------------------------------------------------------------
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue: #'foo(bar) — var-quote rejects call expressions.
+;; Scar tissue: #'foo(bar) — var-quote on a call.
+;;
+;; This asserted a read error until Phase 6 of the 2026-09-26 remediation
+;; (DIFF-6, decision D-5). Clojure's reader does not look at what follows
+;; `#'`: `#'(foo bar)` reads `(var (foo bar))`, and it is the compiler that
+;; refuses a `var` of a non-symbol. Refusing it when read also refused
+;; `` `#'~v `` — the operand there is an unquote — which is how a macro
+;; writes "the var its argument names".
 ;; ---------------------------------------------------------------------------
 
 (deftest var-quote-requires-symbol
-  (testing "#'foo(bar) — var-quote on call rejected"
-    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
-                          #"(?i)requires a symbol"
-                          (lang/m1clj->forms "#'foo(bar)"))))
+  (testing "#'foo(bar) reads, as Clojure reads #'(foo bar)"
+    (is (= '[(var (foo bar))] (lang/m1clj->forms "#'foo(bar)")))
+    (is (= '[(var [a])] (lang/m1clj->forms "#'[a]")))
+    (is (= '[(var 1)] (lang/m1clj->forms "#'1"))))
+  (testing "and prints back to text that reads the same"
+    (doseq [src ["#'foo(bar)" "#'[a]" "`#'~v"]]
+      (is (= (lang/m1clj->forms src) (lang/clj->forms (lang/m1clj->clj src))) src)
+      (is (= (lang/m1clj->forms src) (lang/m1clj->forms (lang/format-m1clj src {}))) src))
+    (is (= '[(var (foo bar))] (lang/m1clj->forms (lang/forms->m1clj '[(var (foo bar))])))))
   (testing "#'foo — var-quote on symbol works"
     (is (= '[(var foo)] (lang/m1clj->forms "#'foo"))))
   #?(:clj

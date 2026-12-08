@@ -373,13 +373,13 @@
 (defn- lower-deref [n opts]
   (list 'clojure.core/deref (ast->form (:form n) opts)))
 
-(defn- lower-var [n opts]
-  (let [inner (ast->form (:form n) opts)]
-    (when-not (symbol? inner)
-      (errors/meme-error
-        (str "#' (var-quote) requires a symbol — got " (pr-str inner))
-        (:pos n)))
-    (list 'var inner)))
+(defn- lower-var
+  "`#'x` is `(var x)` whatever `x` is, as in `LispReader`'s `VarReader`. That
+   a `var` wants a symbol is the compiler's rule, and it is the compiler that
+   says so. Checked here, it also refused `` `#'~v `` — the operand is an
+   unquote until the syntax-quote around it is expanded (DIFF-6)."
+  [n opts]
+  (list 'var (ast->form (:form n) opts)))
 
 (defn- lower-syntax-quote [n opts]
   (if (eval-mode? opts)

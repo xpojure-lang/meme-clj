@@ -320,9 +320,7 @@
       (nodes/->CljDeref (cst->ast-node (:form node) opts) pos trivia)
 
       :var-quote
-      ;; The "requires a symbol" check happens at lowering time:
-      ;; #'^:foo bar has a CljMeta inner whose lowered form IS a symbol.
-      ;; Checking at AST level would over-reject the metadata wrapping.
+      ;; Any form: what a `var` may name is the compiler's rule (DIFF-6).
       (nodes/->CljVar (cst->ast-node (:form node) opts) pos trivia)
 
       :syntax-quote

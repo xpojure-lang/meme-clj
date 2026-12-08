@@ -465,3 +465,23 @@
     (is (= [[1 2]] (rd "#?(:clj [1 2])"))))
   (testing "tooling keeps the conditional, top level or not"
     (is (= 1 (count (lang/m1clj->forms "#?@(:clj [1 2])"))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 6 — where the host has the semantic, it is the host's
+;; ---------------------------------------------------------------------------
+
+(deftest var-quote-takes-any-form-as-clojures-does
+  ;; DIFF-6. `` `#'~v `` is how a macro names the var its argument names:
+  ;; (defmacro bump [v] `(alter-var-root #'~v inc)). The reader refused `#'`
+  ;; before anything but a symbol, so that macro could not be written.
+  (testing "the operand is an unquote: the expansion is Clojure's"
+    (is (= '[(clojure.core/seq
+              (clojure.core/concat (clojure.core/list (quote var)) (clojure.core/list v)))]
+           (rd "`#'~v")
+           (rd-m1 "`#'~v"))))
+  (testing "inside a call"
+    (is (= (rd "`(alter-var-root #'~v inc)") (rd-m1 "`alter-var-root(#'~v inc)"))))
+  (testing "any form at all — the compiler judges it, not the reader"
+    (is (= '[(var (a b))] (rd "#'(a b)") (rd-m1 "#'a(b)")))
+    (is (= '[(var [a])] (rd "#'[a]")))
+    (is (= '[[(var x) 2]] (rd "[#_#'(a b) #'x 2]")) "and in a discard")))
