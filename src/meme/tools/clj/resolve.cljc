@@ -200,14 +200,26 @@
   ;; `float-token-re` and read as 8.
   #"^[-+]?0[0-9]+N?$")
 
-;; A token that is a valid Clojure literal, and that this host has no value
-;; for. The refusal carries `:host-unsupported`, its bare message, so the AST
-;; builder can keep the token and leave the refusing to whoever asks for a
-;; value: a literal in a reader-conditional branch nobody selects, or in a
-;; file that is only being formatted, is never asked (H11).
 #?(:cljs
-   (defn- unsupported-on-host [message loc]
-     (errors/meme-error message (assoc loc :host-unsupported message))))
+   (defn- notated
+     "A ClojureScript number written in a notation its value does not show:
+      `0xFF`, `017`, `2r101`, `1N`, `1.5M`, `1/2`, an integer past 2^53. The
+      value is the one ClojureScript's own reader gives the token (D-8) —
+      which for `1N`, `1M`, a ratio and a large integer is a double, the
+      type or the precision gone, as everywhere in ClojureScript. The
+      `CljRaw` keeps the token, so a tooling form prints it back as written
+      and a `.cljc` file formatted on ClojureScript is not rewritten into
+      what ClojureScript made of it."
+     [value raw]
+     (forms/->CljRaw value raw)))
+
+#?(:cljs
+   (defn- cljs-integer
+     "A decimal integer token. Past 2^53 a double cannot hold it exactly;
+      the token is kept beside the value it was read as."
+     [raw]
+     (let [n (js/parseInt raw 10)]
+       (if (> (js/Math.abs n) 9007199254740991) (notated n raw) n))))
 
 (defn- valid-number-token?
   "Does `raw` match Clojure's numeric grammar in full?
@@ -261,12 +273,7 @@
       #?(:clj (try (Long/parseLong raw)
                    (catch NumberFormatException _
                      (clojure.lang.BigInt/fromBigInteger (java.math.BigInteger. ^String raw))))
-         :cljs (let [n (js/parseInt raw 10)]
-                 (when (> (js/Math.abs n) 9007199254740991)
-                   (unsupported-on-host
-                    (str "Integer " raw " exceeds JavaScript safe integer range (Number.MAX_SAFE_INTEGER) — value would lose precision")
-                    loc))
-                 n))
+         :cljs (cljs-integer raw))
 
       #?@(:clj
           [;; BigDecimal — but not radix (e.g. 36rABCM where M is digit 22)
@@ -375,52 +382,46 @@
            (errors/meme-error (str "Invalid number: " raw) loc)]
 
           :cljs
-          [;; Radix NNrDDDD — not supported in CLJS. Checked as Clojure checks
-           ;; it first: a refusal the reader may defer (H11) must not let an
-           ;; invalid literal through with it. Before the N and M suffixes:
-           ;; `36rZZN` is a radix literal whose last digit is N, and `2r1N`
-           ;; is not a number at all.
+          [;; What ClojureScript's own reader reads, with the value it gives
+           ;; (D-8) — and nothing it reads that Clojure calls invalid: a
+           ;; radix digit the radix does not have, a zero denominator.
+           ;;
+           ;; Radix NNrDDDD. Before the N and M suffixes: `36rZZN` is a radix
+           ;; literal whose last digit is N, and `2r1N` is not a number.
            (re-matches #"[+-]?\d{1,2}r[0-9a-zA-Z]+" raw)
-           (let [[_ radix digits] (re-matches #"[+-]?(\d{1,2})r([0-9a-zA-Z]+)" raw)
+           (let [[_ sign radix digits] (re-matches #"([+-]?)(\d{1,2})r([0-9a-zA-Z]+)" raw)
                  radix (js/parseInt radix 10)]
              (when-not (<= 2 radix 36)
                (errors/meme-error (str "Invalid number " raw " — Radix out of range") loc))
              (when-not (every? #(< (js/parseInt % 36) radix) digits)
                (errors/meme-error (str "Invalid number " raw " — digit out of range for radix " radix) loc))
-             (unsupported-on-host "Radix literals are not supported in ClojureScript" loc))
+             (notated (cond-> (js/parseInt digits radix) (= "-" sign) -) raw))
 
-           ;; BigInt N suffix — not supported in CLJS
+           ;; N suffix: the integer without it — hex, octal or decimal.
            (str/ends-with? raw "N")
-           (unsupported-on-host "BigInt literals (N suffix) are not supported in ClojureScript" loc)
+           (let [v (resolve-number (subs raw 0 (dec (count raw))) loc)]
+             (notated (if (forms/raw? v) (:value v) v) raw))
 
-           ;; BigDecimal M suffix — not supported in CLJS
+           ;; M suffix: a double.
            (str/ends-with? raw "M")
-           (unsupported-on-host "BigDecimal literals (M suffix) are not supported in ClojureScript" loc)
+           (notated (js/parseFloat (subs raw 0 (dec (count raw)))) raw)
 
-           ;; Ratio — not supported in CLJS
+           ;; Ratio: the quotient, a double.
            (str/includes? raw "/")
-           (do (when (re-matches #"[+-]?\d+/0+" raw)
-                 (errors/meme-error (str "Invalid number " raw " — Divide by zero") loc))
-               (unsupported-on-host "Ratio literals are not supported in ClojureScript" loc))
+           (let [[_ num den] (re-matches #"\+?(-?\d+)/(\d+)" raw)]
+             (when (re-matches #"0+" den)
+               (errors/meme-error (str "Invalid number " raw " — Divide by zero") loc))
+             (notated (/ (js/parseInt num 10) (js/parseInt den 10)) raw))
 
-           ;; Hex — not supported in CLJS
-           (or (str/starts-with? raw "0x") (str/starts-with? raw "0X")
-               (str/starts-with? raw "+0x") (str/starts-with? raw "+0X")
-               (str/starts-with? raw "-0x") (str/starts-with? raw "-0X"))
-           (unsupported-on-host "Hex literals are not supported in ClojureScript" loc)
+           ;; Hex
+           (re-matches #"[+-]?0[xX][0-9a-fA-F]+" raw)
+           (let [[_ sign digits] (re-matches #"([+-]?)0[xX]([0-9a-fA-F]+)" raw)]
+             (notated (cond-> (js/parseInt digits 16) (= "-" sign) -) raw))
 
-
-
-           ;; Octal (leading 0, not 0x, not just "0", not float) — not supported in CLJS
-           (and (or (str/starts-with? raw "0") (str/starts-with? raw "-0") (str/starts-with? raw "+0"))
-                (> (count raw) 1)
-                (not (str/starts-with? raw "0x")) (not (str/starts-with? raw "0X"))
-                (not (str/starts-with? raw "+0x")) (not (str/starts-with? raw "+0X"))
-                (not (str/starts-with? raw "-0x")) (not (str/starts-with? raw "-0X"))
-                (not (str/includes? raw "."))
-                (not (str/includes? raw "e")) (not (str/includes? raw "E"))
-                (re-matches #"[+-]?0[0-7]+" raw))
-           (unsupported-on-host "Octal literals are not supported in ClojureScript" loc)
+           ;; Octal (leading 0, more than one digit, all 0-7)
+           (re-matches #"[+-]?0[0-7]+" raw)
+           (let [[_ sign digits] (re-matches #"([+-]?)0([0-7]+)" raw)]
+             (notated (cond-> (js/parseInt digits 8) (= "-" sign) -) raw))
 
            ;; Invalid octal — starts with 0, contains 8 or 9 (e.g. 08, 09)
            (and (or (str/starts-with? raw "0") (str/starts-with? raw "-0") (str/starts-with? raw "+0"))
@@ -440,18 +441,13 @@
           (forms/->CljRaw val raw)
           val))
 
-      ;; Plain integer — auto-promote to BigInt if too large for Long (JVM)
-      ;; C7: on CLJS, error if beyond MAX_SAFE_INTEGER to prevent silent precision loss
+      ;; Plain integer — auto-promote to BigInt if too large for Long (JVM).
+      ;; ClojureScript reads it as its reader does, a double (D-8).
       :else
       #?(:clj (try (Long/parseLong raw)
                    (catch NumberFormatException _
                      (clojure.lang.BigInt/fromBigInteger (java.math.BigInteger. ^String raw))))
-         :cljs (let [n (js/parseInt raw 10)]
-                 (when (> (js/Math.abs n) 9007199254740991)
-                   (unsupported-on-host
-                    (str "Integer " raw " exceeds JavaScript safe integer range (Number.MAX_SAFE_INTEGER) — value would lose precision")
-                    loc))
-                 n)))
+         :cljs (cljs-integer raw)))
     (catch #?(:clj Exception :cljs :default) e
       (if (instance? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e)
         (throw e) ; re-throw meme errors

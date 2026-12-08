@@ -114,7 +114,7 @@
   and namespaced-map prefixes are all lost. For lossless m2clj→clj, use
   `m2clj->clj` which goes through the AST tier."
   [forms]
-  (fmt-flat/format-clj (expander/expand-forms forms)))
+  (fmt-flat/format-clj (expander/expand-forms forms {:print-only true})))
 
 (declare ^:private ast-root->children-with-trailing)
 

@@ -167,17 +167,6 @@
         ":a/b/c" :follows-clojure "a/b/c" :follows-clojure "a/1" :follows-clojure
         "\"\\400\"" :follows-clojure "a ;c\rb" :follows-clojure})))
 
-#?(:cljs
-   (defn- cljs-refusal?
-     "Does the toolkit have no value for `token` on ClojureScript? Read for
-      evaluation it says so by name; a tooling form holds the token with a
-      `CljUnsupported` where the value would be."
-     [token]
-     (boolean
-       (try (some (comp forms/unsupported? :value)
-                  (filter forms/raw? (tree-seq coll? seq (clj-parser/clj->forms (wrap token)))))
-            (catch :default _ false)))))
-
 (def ^:private known-bad-tooling
   "Rows only the tooling reading disagrees on. In eval mode each is an error,
    as on the host."
@@ -202,20 +191,17 @@
     ;; Only where both sides read the bare token as a number: the split needs
     ;; a number to split off. (`.5` is a symbol to both.)
     (and number (host-number? number) (toolkit-number? mode number) (kept-in-token term)) :M14
-    ;; ClojureScript: the toolkit has no value for hex, octal, radix, N, M
-    ;; and ratio literals that ClojureScript's reader reads (G3-2). Read for
-    ;; evaluation they are refused by name, "… not supported in
-    ;; ClojureScript"; a tooling form keeps the token without a value.
+    ;; ClojureScript: hex, octal, radix, N, M and ratio literals are read as
+    ;; ClojureScript's reader reads them (G3-2, closed by decision D-8).
     ;;
-    ;; And five the toolkit calls invalid, as Clojure does, where
-    ;; ClojureScript's reader reads a number: a zero denominator, and a radix
-    ;; literal with a digit its radix does not have (`2r101N`, `2r101a`; N is
-    ;; a digit in radix 36, not a suffix). Not findings.
+    ;; Five the toolkit calls invalid, as Clojure does, where ClojureScript's
+    ;; reader reads a number: a zero denominator, and a radix literal with a
+    ;; digit its radix does not have (`2r101N`, `2r101a`; N is a digit in
+    ;; radix 36, not a suffix). Not findings.
     #?@(:cljs [(and (reads-bare? token)
                     (or (#{"1/0" "2r101N" "2r101M" "16rffN" "16rffM"} number)
                         (= "2r101a" token)))
-               :follows-clojure
-               (and number (reads-bare? token) (cljs-refusal? token)) :G3-2])
+               :follows-clojure])
     :else (known-bad-singles token)))
 
 ;; ---------------------------------------------------------------------------
@@ -243,8 +229,7 @@
                                             (catch #?(:clj Throwable :cljs :default) _ nil))
                                     v (first fs)
                                     v (if (forms/raw? v) (:value v) v)]
-                                (and (= 1 (count fs))
-                                     (or (number? v) (forms/unsupported? v)))))))
+                                (and (= 1 (count fs)) (number? v))))))
         rows (for [row table
                    :let [h (host (:token row))]
                    [mode read] [[:tooling toolkit] [:eval toolkit-eval]]

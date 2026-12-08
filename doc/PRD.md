@@ -265,10 +265,14 @@ m1clj rules inside. No opaque regions.
   not change the forms a program reads. (Phase 3 of
   `doc/remediation-plan-2026-09-26.md`.)
 
-- **ClojureScript: some value types unsupported.** Ratio literals
-  (`1/2`), BigInt (`42N`), and BigDecimal (`42M`) are JVM/Babashka only.
-  Char literals read but return JS single-char strings (not chars —
-  platform limitation). Tagged literals work on CLJS: `#inst` resolves
+- **ClojureScript has one number type and no character type.** Every
+  number Clojure writes is read there — hex, octal, radix, `42N`, `42M`,
+  `1/2`, an integer past 2^53 — with the value ClojureScript's own reader
+  gives it: `42N` and `42M` are 42, `1/2` is 0.5, a large integer is the
+  nearest double (D-8). The type or the precision is the platform's to
+  lose; the source is not — tooling forms keep the token, and printing
+  writes it back. Char literals read but return JS single-char strings
+  (not chars — platform limitation). Tagged literals work on CLJS: `#inst` resolves
   to `js/Date` and `#uuid` to `cljs.core/UUID`, both through
   `cljs.reader`'s validating readers, and unknown tags fall back
   to a `TaggedLiteral` (cljs.core does not carry a `*data-readers*`

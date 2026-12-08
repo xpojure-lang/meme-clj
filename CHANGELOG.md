@@ -219,6 +219,20 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   to `clojure.core/fn`. The vendor parity oracle and G6 no longer equate `fn`
   with `fn*`: the head is compared.
 
+*Decisions D-8 to D-11 of the 2026-09-26 remediation, taken 2026-12-08.*
+
+- **ClojureScript reads every number its own reader reads** (D-8). Hex
+  (`0xFF`), octal (`017`), radix (`2r101`), `1N`, `1.5M`, ratios and
+  integers past 2^53 were refused there, by name. **Changed:** each is
+  read, with the value ClojureScript's reader gives it — which for `1N`,
+  `1M`, `1/2` and a large integer is a double: 1, 1, 0.5 and the nearest
+  double. The source is not rewritten: a tooling form keeps the token, so
+  `forms->m1clj`, `forms->clj` and every AST path write `1N` back as `1N`.
+  What Clojure calls invalid stays invalid though ClojureScript's reader
+  reads it (`1/0`, `2r2`). **Removed:** `meme.tools.clj.forms/CljUnsupported`
+  and `unsupported?`, which stood for a literal with no value; there is no
+  such literal now.
+
 *Phase 6 of the 2026-09-26 remediation — where the host has the semantic,
 it is the host's.*
 

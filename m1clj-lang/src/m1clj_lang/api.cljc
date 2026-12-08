@@ -110,7 +110,7 @@
   prefixes are all lost. For lossless / sugar-preserving m1clj→clj, use
   `m1clj->clj`, which goes through the AST tier."
   [forms]
-  (fmt-flat/format-clj (expander/expand-forms forms)))
+  (fmt-flat/format-clj (expander/expand-forms forms {:print-only true})))
 
 (declare ^:private ast-root->children-with-trailing)
 

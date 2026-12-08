@@ -12,7 +12,8 @@
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.parser.grammar :as clj-grammar]
             [m1clj-lang.grammar :as grammar]
-            [m1clj-lang.test-util :as tu]))
+            [m1clj-lang.test-util :as tu]
+            #?(:cljs [cljs.tools.reader :as ctr])))
 
 
 ;; ---------------------------------------------------------------------------
@@ -2233,3 +2234,49 @@
     (testing "and the notation of a key that is no duplicate is kept"
       (is (= "{[\\u0041] 1 [\\u0042] 2}"
              (lang/forms->m1clj (lang/m1clj->forms "{[\\u0041] 1 [\\u0042] 2}")))))))
+
+;; ---------------------------------------------------------------------------
+;; D-8 (decided 2026-12-08): on ClojureScript a number is what ClojureScript's
+;; reader reads.
+;;
+;; The toolkit refused hex, octal, radix, `N`, `M` and ratio literals there,
+;; and an integer past 2^53 — all of which `cljs.tools.reader` reads. The
+;; refusal was deliberate: `1N` is 1, `1M` is 1 and `1/2` is 0.5 in
+;; ClojureScript, a type or a precision dropped without a word. The decision
+;; is that the host's reading is the reading (I7), and that what must not be
+;; lost is the SOURCE: a tooling form keeps the token, so printing writes
+;; `1N` back, not `1`.
+;;
+;; A differential against `cljs.tools.reader`, in both modes.
+;; ---------------------------------------------------------------------------
+
+#?(:cljs
+   (deftest a-number-is-what-clojurescripts-reader-reads
+     (let [tokens ["0xFF" "0XfF" "-0x10" "+0xff" "0x0" "017" "-017" "+07" "00"
+                   "2r101" "36rZZ" "-16rFF" "8r17" "36rzz"
+                   "1N" "0N" "-7N" "42N" "0xFFN" "-0x10N" "017N" "99999999999999999999N"
+                   "1M" "1.5M" "-2.5M" "1e3M" "-2.5e-2M" "017M" "0M"
+                   "1/2" "-1/2" "+3/4" "4/2" "0/5" "10/4" "010/2"
+                   "9007199254740991" "9007199254740992" "9007199254740993"
+                   "9223372036854775807" "-9223372036854775808" "99999999999999999999"
+                   "42" "-0" "1.5" "1e3" "0.1"]]
+       (doseq [t tokens]
+         (testing t
+           (let [host (ctr/read-string t)]
+             (is (number? host) "a row the host does not read proves nothing")
+             (is (= host (first (lang/clj->forms t {:mode :eval}))) "read for evaluation")
+             (is (= host (forms/unwrap-raw (first (lang/clj->forms t)))) "as a tooling form")
+             (is (= host (first (lang/m1clj->forms t {:mode :eval}))) "in m1clj"))))
+       (testing "the source is not rewritten into what ClojureScript made of it"
+         ;; (`-0` is the integer 0 on every host, and prints as `0`.)
+         (doseq [t (remove #{"-0"} tokens)]
+           (is (= t (lang/forms->clj (lang/clj->forms t))) t)
+           (is (= t (lang/forms->m1clj (lang/m1clj->forms t))) t)
+           (is (= t (lang/m1clj->clj t)) t)))
+       (testing "inside the forms that carry them"
+         (is (= [[255 0.5 1]] (lang/clj->forms "[0xFF 1/2 1N]" {:mode :eval})))
+         (is (= "{:mask 0xFF :half 1/2}"
+                (lang/forms->clj (lang/clj->forms "{:mask 0xFF :half 1/2}")))))
+       (testing "what Clojure calls invalid is invalid, though ClojureScript's reader reads it"
+         (doseq [t ["1/0" "2r2" "2r101N" "08" "0x" "37r1"]]
+           (is (thrown? js/Error (lang/clj->forms t {:mode :eval})) t))))))

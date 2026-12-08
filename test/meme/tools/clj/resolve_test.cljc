@@ -35,37 +35,27 @@
   (is (thrown? #?(:clj Exception :cljs :default)
                (resolve/resolve-number "1/" {:line 1 :col 1}))))
 
-;; ClojureScript rejects literal number types it cannot represent (BigInt,
-;; BigDecimal, Ratio, hex/radix/octal). On the JVM these resolve to real
-;; values (covered by resolve-number-formats above), so these assertions are
-;; :cljs-only. Pins src/meme/tools/clj/resolve.cljc's :cljs rejection branch.
+;; D-8 (2026-12-08): ClojureScript reads every number its own reader reads,
+;; with the value that reader gives. Until then `resolve-number` refused
+;; `42N`, `1.5M`, `1/2`, `0xFF`, `2r1010` and `010` there by name, and an
+;; integer past 2^53 as beyond the "safe integer range". The differential is
+;; `a-number-is-what-clojurescripts-reader-reads` in `regression/reader-test`;
+;; this pins the resolver's own contract: a value, with its notation.
 #?(:cljs
-   (deftest resolve-number-cljs-rejections
-     (testing "number literal types unsupported in ClojureScript throw a specific message"
-       (is (thrown-with-msg? js/Error #"BigInt"
-                             (resolve/resolve-number "42N" {:line 1 :col 1})))
-       (is (thrown-with-msg? js/Error #"BigDecimal"
-                             (resolve/resolve-number "1.5M" {:line 1 :col 1})))
-       (is (thrown-with-msg? js/Error #"Ratio"
-                             (resolve/resolve-number "1/2" {:line 1 :col 1})))
-       (is (thrown-with-msg? js/Error #"Hex"
-                             (resolve/resolve-number "0xFF" {:line 1 :col 1})))
-       (is (thrown-with-msg? js/Error #"Radix"
-                             (resolve/resolve-number "2r1010" {:line 1 :col 1})))
-       (is (thrown-with-msg? js/Error #"Octal"
-                             (resolve/resolve-number "010" {:line 1 :col 1})))
+   (deftest resolve-number-cljs-notations
+     (doseq [[raw value] [["42N" 42] ["1.5M" 1.5] ["1/2" 0.5] ["0xFF" 255] ["2r1010" 10]
+                          ["010" 8] ["-0x10" -16] ["0xFFN" 255] ["017N" 15] ["36rZZ" 1295]
+                          ["9007199254740993" 9007199254740992]]]
+       (let [v (resolve/resolve-number raw {:line 1 :col 1})]
+         (is (forms/raw? v) raw)
+         (is (= value (:value v)) raw)
+         (is (= raw (:raw v)) raw)))
+     (testing "a plain integer a double holds exactly is itself"
+       (is (= 42 (resolve/resolve-number "42" {:line 1 :col 1})))
+       (is (= 9007199254740991 (resolve/resolve-number "9007199254740991" {:line 1 :col 1}))))
+     (testing "what Clojure calls invalid stays invalid"
        (is (thrown-with-msg? js/Error #"Invalid number"
                              (resolve/resolve-number "08" {:line 1 :col 1}))))))
-
-;; ClojureScript integers beyond Number.MAX_SAFE_INTEGER (9007199254740991)
-;; would silently lose precision; the resolver throws instead. The boundary
-;; value itself must still resolve (guard uses > not >=). :cljs-only.
-#?(:cljs
-   (deftest resolve-number-cljs-precision-guard
-     (is (= 42 (resolve/resolve-number "42" {:line 1 :col 1})))
-     (is (= 9007199254740991 (resolve/resolve-number "9007199254740991" {:line 1 :col 1})))
-     (is (thrown-with-msg? js/Error #"safe integer range"
-                           (resolve/resolve-number "9007199254740993" {:line 1 :col 1})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Strings
@@ -426,17 +416,14 @@
        (is (= expected (read1-num t)) t))))
 
 #?(:cljs
-   (deftest clj-only-number-literals-are-rejected-on-cljs
-     ;; Not F5 — these were already rejected, with their own messages. Pinned
-     ;; here so the whole-token gate cannot start swallowing them instead.
-     ;; Refused where a value is asked for — read for evaluation — and never
-     ;; given one: a tooling form holds the token with no number in it (H11).
-     (doseq [t ["0xFF" "077" "36rZZ" "42N" "1/2" "1.5M"]]
-       (is (thrown? js/Error (clj-parser/clj->forms t {:mode :eval}))
-           (str t " — not a ClojureScript literal"))
-       (is (forms/unsupported? (read1-num t))
-           (str t " — and no number in a tooling form")))
-     (testing "what Clojure calls invalid is invalid here too, not merely unsupported"
+   (deftest clj-only-number-literals-are-read-on-cljs
+     ;; Not F5. Until D-8 these were refused by name; they are read as
+     ;; ClojureScript's reader reads them. Pinned here so the whole-token
+     ;; gate cannot start swallowing them, or what follows.
+     (doseq [[t v] [["0xFF" 255] ["077" 63] ["36rZZ" 1295] ["42N" 42] ["1/2" 0.5] ["1.5M" 1.5]]]
+       (is (= v (first (clj-parser/clj->forms t {:mode :eval}))) t)
+       (is (= v (:value (first (clj-parser/clj->forms t)))) t))
+     (testing "what Clojure calls invalid is invalid here too, though ClojureScript's reader reads it"
        (doseq [t ["37r1" "1r0" "2r2" "2r1N" "1/0"]]
          (is (thrown-with-msg? js/Error #"Invalid number" (clj-parser/clj->forms t))
              t)))))

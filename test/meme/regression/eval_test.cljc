@@ -302,30 +302,31 @@
       (is (re-find #"even number" (or (error-message #(stage "#?(:clj)" {:platform :clj})) ""))))))
 
 ;; ---------------------------------------------------------------------------
-;; H11, the ClojureScript half. A literal ClojureScript has no value for —
-;; `1N`, `1.5M`, a ratio, and (until D-8 is decided) hex, octal and radix —
-;; was refused when the AST was BUILT, so one of them anywhere in a file made
-;; the file unreadable: `#?(:clj 0xFF :cljs 255)` could be neither formatted
-;; nor read for `:cljs`, the branch that never asks for it. medley's and
-;; malli's `.cljc` tests are such files. The refusal belongs where a value is
-;; asked for: reading the literal for evaluation, in a branch that is selected.
+;; H11, the ClojureScript half. `1N`, `1.5M`, a ratio, hex, octal and radix
+;; were refused on ClojureScript when the AST was BUILT, so one of them
+;; anywhere in a file made the file unreadable: `#?(:clj 0xFF :cljs 255)`
+;; could be neither formatted nor read for `:cljs`. The first fix deferred
+;; the refusal to where the value is asked for. D-8 (2026-12-08) removed it:
+;; ClojureScript's own reader reads every one of them, and so does this.
+;; What the scar still guards is the file — readable, and written back as it
+;; was written.
 ;; ---------------------------------------------------------------------------
 
 #?(:cljs
-   (deftest a-literal-this-host-cannot-hold-is-refused-only-where-it-is-read
-     (doseq [lit ["1/2" "1N" "1.5M" "0xFF" "017" "2r101"]
+   (deftest a-clojure-number-notation-does-not-make-a-file-unreadable
+     (doseq [[lit value] [["1/2" 0.5] ["1N" 1] ["1.5M" 1.5] ["0xFF" 255] ["017" 15] ["2r101" 5]]
              :let [src (str "[#?(:clj " lit " :cljs 2)]")]]
        (testing lit
-         (is (= [[2]] (rd src {:features #{:cljs}})) "in a branch not selected it is not read")
-         (is (re-find #"not supported in ClojureScript"
-                      (or (error-message #(rd lit {:features #{:cljs}})) ""))
-             "selected, it is refused by name")
+         (is (= [[2]] (rd src {:features #{:cljs}})) "in a branch not selected")
+         (is (= [value] (rd lit {:features #{:cljs}})) "selected, it is the value ClojureScript reads")
          (is (= src (lang/clj->m1clj src)) "tooling writes it back as it was written")
          (let [[form] (clj-parser/clj->forms lit)]
-           (is (forms/raw? form) "and a tooling form keeps the notation, with no value")
-           (is (= lit (:raw form))))))
-     (testing "two of them are two keys"
-       (is (= 2 (count (first (clj-parser/clj->forms "#{1N 2N}"))))))))
+           (is (forms/raw? form) "and a tooling form keeps the notation beside the value")
+           (is (= lit (:raw form)))
+           (is (= value (:value form))))))
+     (testing "two of them are two keys, and one twice is a duplicate"
+       (is (= 2 (count (first (clj-parser/clj->forms "#{1N 2N}")))))
+       (is (re-find #"Duplicate key" (or (error-message #(clj-parser/clj->forms "#{1N 1}")) ""))))))
 
 ;; An octal escape is arithmetic, not a JVM feature: `cljs.tools.reader` reads
 ;; `\o101` and `"\101"`, and the toolkit refused both on ClojureScript.
@@ -411,27 +412,22 @@
 
 #?(:cljs
    (deftest review-findings-on-clojurescript
-     ;; R-F2. An integer beyond 2^53 was refused while the AST was built —
-     ;; the defect H11 names, for a literal the first fix did not defer.
-     (testing "an integer ClojureScript cannot hold, in a branch not selected"
+     ;; R-F2, R-F4, R-F6 were about literals ClojureScript had no value for.
+     ;; Since D-8 it has one for each; what is left of them is that nothing
+     ;; here is refused, and the text survives.
+     (testing "an integer a double cannot hold exactly, selected or not"
        (let [src "[#?(:clj 9223372036854775807 :cljs 1)]"]
          (is (= [[1]] (rd src {:features #{:cljs}})))
          (is (= src (lang/clj->m1clj src)))
-         (is (re-find #"safe integer range"
-                      (or (error-message #(rd "9223372036854775807" {:features #{:cljs}})) "")))))
-     ;; R-F6. The value of a discarded form is never asked for.
-     (testing "a literal with no value here, discarded"
+         (is (= [9223372036854775807] (rd "9223372036854775807" {:features #{:cljs}})))))
+     (testing "discarded"
        (is (= [[2]] (rd "[#_1N 2]" {:features #{:cljs}})))
        (is (= [[2]] (rd "[#_(mask 0xFF) 2]" {:features #{:cljs}}))))
-     ;; R-F4. A tooling form holds the token; whoever unwrapped the `CljRaw`
-     ;; got the `CljUnsupported` record — `forms->clj` printed it.
-     (testing "the token is written back by forms->clj too"
-       (is (= "(f 1N 0xFF)" (lang/forms->clj (lang/m1clj->forms "f(1N 0xFF)")))))
-     (testing "and the form-level expander, asked for eval-ready forms, refuses it by name"
-       (is (re-find #"not supported in ClojureScript"
-                    (or (error-message #(stages/expand-syntax-quotes (clj-parser/clj->forms "[1 0xFF]") {})) ""))))
-     (testing "a duplicate is reported as written"
-       (is (re-find #"Duplicate key: 1N$|Duplicate key: 1N " (or (error-message #(clj-parser/clj->forms "#{1N 1N}")) ""))))))
+     (testing "the token is written back by forms->clj and forms->m1clj"
+       (is (= "f(1N 0xFF 1/2 9223372036854775807)"
+              (lang/forms->m1clj (lang/m1clj->forms "f(1N 0xFF 1/2 9223372036854775807)")))))
+     (testing "the form-level expander gives the values"
+       (is (= [[1 255]] (stages/expand-syntax-quotes (clj-parser/clj->forms "[1 0xFF]") {}))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue (Phase 4 — G6-1): a `#?@` at the top level.

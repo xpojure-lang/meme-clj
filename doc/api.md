@@ -65,7 +65,7 @@ With `:mode :eval` on JVM/Babashka, `:resolve-keyword` and `:resolve-symbol` def
 ;=> [(def x 42) (println x)]
 ```
 
-**Note:** tooling forms may hold internal record types that preserve source notation: `CljRaw` (for hex numbers, unicode escapes, etc.) wraps a `:value` and `:raw` text; `CljAutoKeyword` (for `::` keywords) wraps a `:raw` string. If you need plain Clojure values, read with `{:mode :eval}`. On ClojureScript, a literal the host has no value for (`1N`, `1.5M`, a ratio, hex, octal, radix) is a `CljRaw` whose `:value` is a `CljUnsupported` in tooling forms — the token is kept and printed back as written — and an error with `{:mode :eval}`, in a branch that is selected.
+**Note:** tooling forms may hold internal record types that preserve source notation: `CljRaw` (for hex numbers, unicode escapes, etc.) wraps a `:value` and `:raw` text; `CljAutoKeyword` (for `::` keywords) wraps a `:raw` string. If you need plain Clojure values, read with `{:mode :eval}`. On ClojureScript, where every number is a double, the `CljRaw` of `1N`, `1.5M`, a ratio or an integer past 2^53 holds the value ClojureScript's own reader gives the token (1, 1.5, the quotient, the nearest double) beside the token itself; `{:mode :eval}` returns the value, and every printer — `forms->clj` included — writes the token back.
 
 #### forms->m1clj
 

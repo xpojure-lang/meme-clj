@@ -97,10 +97,8 @@
    delimiter, at the end of the file — and `#_do(` is incomplete to the
    REPL. A discard is trivia, so every node lowers the ones it carries."
   [trivia opts]
-  ;; `::discarded`: lowered for its errors, and its value is not asked for —
-  ;; so a literal this host has no value for is not refused in it. A tag is
-  ;; still resolved: Clojure reads `[#_#foo 1 2]` as an error.
-  (run! #(ast->form % (assoc opts ::discarded true)) (nodes/discards trivia)))
+  ;; A tag is resolved here too: Clojure reads `[#_#foo 1 2]` as an error.
+  (run! #(ast->form % opts) (nodes/discards trivia)))
 
 (defn- one-form
   "The one form a reader conditional yields where exactly one is required:
@@ -169,10 +167,7 @@
    were two — `{[\\A] 1 [\\u0041] 2}` read as a two-entry map whose first
    value every later stage then dropped, silently."
   [k]
-  (let [v (forms/unwrap-raw k)]
-    ;; A token this host has no value for is its own key, and prints as it
-    ;; was written. No symbol a user can write is spelled like a number.
-    (if (forms/unsupported? v) (symbol (:raw v)) v)))
+  (forms/unwrap-raw k))
 
 (defn find-duplicate
   "Return `[element]` for the first element of coll whose canonical-key form
@@ -291,17 +286,11 @@
       (if ns (keyword ns name) (keyword name)))))
 
 (defn- lower-number
-  "A literal this host has no value for (`forms/CljUnsupported`) is refused
-   where its value is asked for: read for evaluation, in a branch that is
-   selected. A tooling form keeps the token in a `CljRaw`, and so does a
-   branch that is thrown away."
+  "The number; in a tooling form, with its notation when the value does not
+   show it (`0xFF`, `1e3`, and on ClojureScript `1N`, `1/2`…)."
   [n opts]
-  (if (forms/unsupported? (:value n))
-    (if (and (eval-mode? opts) (not (::suppress opts)) (not (::discarded opts)))
-      (errors/meme-error (:message (:value n)) (:pos n))
-      (forms/->CljRaw (:value n) (:raw n)))
-    (let [v (resolve/resolve-number (:raw n) (:pos n))]
-      (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n)))))
+  (let [v (resolve/resolve-number (:raw n) (:pos n))]
+    (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
 
 (defn- lower-string [n opts]
   ;; A string written with a `\u` or octal escape holds a `CljRaw`.

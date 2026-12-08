@@ -136,15 +136,7 @@
 (defn- number-atom [tok pos trivia]
   (let [raw (:raw tok)
         loc (tok-pos tok)
-        ;; A valid literal this host has no value for is kept as a token:
-        ;; whoever asks for its value is refused, in `ast.lower`. Refusing
-        ;; here made a whole file unreadable for one `1N` in a `:clj` branch
-        ;; (H11).
-        v (try (resolve/resolve-number raw loc)
-               (catch #?(:clj Exception :cljs :default) e
-                 (if-let [message (:host-unsupported (ex-data e))]
-                   (forms/->CljUnsupported raw message)
-                   (throw e))))
+        v (resolve/resolve-number raw loc)
         [value src] (if (forms/raw? v) [(:value v) (:raw v)] [v raw])]
     (nodes/->CljNumber value src pos trivia)))
 

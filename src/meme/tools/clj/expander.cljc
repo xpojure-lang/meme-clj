@@ -142,19 +142,20 @@
 (declare ^:private expand-sq)
 
 (defn- unwrap-raw
-  "The plain value of a `CljRaw` — unless it has none. On ClojureScript a
-   tooling form holds `1N` as a `CljRaw` whose value is a `CljUnsupported`.
-   Asked for eval-ready forms (`:expand-auto-keywords`, which
-   `step-expand-syntax-quotes` sets) that is the reader's own refusal, by
-   name; asked only to expand what will be printed (`forms->clj`), the
-   wrapper is kept and the printer writes the token back."
+  "The plain value of a `CljRaw`.
+
+   Except, on ClojureScript, a NUMBER's, when the caller says the forms are
+   only being expanded to be printed (`:print-only`, which `forms->clj`
+   passes). There the value is what ClojureScript made of the token — `1N`
+   is 1, `1/2` is 0.5, an integer past 2^53 is the nearest double — and the
+   token is the only record of what Clojure would read. Unwrapped,
+   `forms->clj` wrote a `.cljc` file's `1N` back as `1` (D-8). The JVM's
+   values print as Clojure reads them, and are unwrapped as before."
   [form opts]
-  (let [v (:value form)]
-    (cond
-      (not (forms/unsupported? v)) v
-      (:expand-auto-keywords opts) (errors/meme-error (:message v)
-                                                      (select-keys (meta form) [:line :col]))
-      :else form)))
+  #?(:cljs (if (and (:print-only opts) (number? (:value form)))
+             form
+             (:value form))
+     :default (:value form)))
 
 (defn- expand-unquoted-form
   "Process the form inside `~`/`~@` (which lives in NORMAL evaluation

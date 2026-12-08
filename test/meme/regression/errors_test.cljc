@@ -166,16 +166,16 @@
 ;; literal may sit in a `:clj` branch of a file that is only being formatted.
 ;; ---------------------------------------------------------------------------
 
+;; D-8 (2026-12-08) reversed this: each is read, with the value
+;; ClojureScript's own reader gives it and its notation kept.
 #?(:cljs
-   (deftest cljs-unsupported-number-formats
-     (doseq [[format src] [["BigInt" "42N"] ["BigDecimal" "42M"] ["Ratio" "1/2"]
-                           ["Hex" "0xFF"] ["Radix" "2r1010"] ["Octal" "010"]]]
-       (testing format
-         (is (thrown-with-msg? js/Error (re-pattern format)
-                               (lang/m1clj->forms src {:mode :eval})))
+   (deftest cljs-number-formats-are-read-not-refused
+     (doseq [[src value] [["42N" 42] ["42M" 42] ["1/2" 0.5] ["0xFF" 255] ["2r1010" 10] ["010" 8]]]
+       (testing src
+         (is (= [value] (lang/m1clj->forms src {:mode :eval})))
          (let [[form] (lang/m1clj->forms src)]
            (is (= src (:raw form)) "the token is kept")
-           (is (not (number? (:value form))) "and is not a number"))))))
+           (is (= value (:value form)) "beside its value"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: error message quality improvements
