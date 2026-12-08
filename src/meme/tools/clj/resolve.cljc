@@ -905,7 +905,10 @@
                                          (assoc loc :type :m1clj/unresolved-tag :tag tag)))))
        :cljs (cond
                ;; `#inst` and `#uuid` are `cljs.reader`'s, the readers
-               ;; ClojureScript itself has for them (H13). `(js/Date. s)` is
+               ;; ClojureScript itself has for them (H13) — taken from its
+               ;; tag table, which is public; the functions are not, and the
+               ;; table is where `cljs.reader/read-string` finds them, so a
+               ;; parser registered for either tag is the one used here too. `(js/Date. s)` is
                ;; JavaScript's date parser, not a reader: a timestamp with no
                ;; offset is local time there, the 30th of February is the 1st
                ;; of March, `"1"` is a year and `0` is the epoch. `read-date`
@@ -914,14 +917,14 @@
                ;; `read-uuid` is as permissive about the string as
                ;; `cljs.core/uuid` — the JVM's `UUID/fromString` is stricter.
                (= tag 'inst)
-               (try (cljs-reader/read-date value)
+               (try ((get @cljs-reader/*tag-table* 'inst) value)
                     (catch :default e
                       (errors/meme-error
                         (str "Invalid #inst " (pr-str value) " — " (.-message e))
                         (assoc loc :cause e))))
 
                (= tag 'uuid)
-               (try (cljs-reader/read-uuid value)
+               (try ((get @cljs-reader/*tag-table* 'uuid) value)
                     (catch :default e
                       (errors/meme-error
                         (str "Invalid #uuid " (pr-str value) " — " (.-message e))

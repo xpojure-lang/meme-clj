@@ -689,13 +689,16 @@
 #?(:cljs
    (deftest an-inst-literal-is-cljs-readers
      (let [rd (fn [mode src] (first (clj-parser/clj->forms src {:mode mode})))
+           ;; The reader ClojureScript has registered for the tag. The
+           ;; function itself, `cljs.reader/read-date`, is private.
+           read-date (get @cljs-reader/*tag-table* 'inst)
            outcome (fn [f] (try [:ok (.getTime (f))] (catch :default _ [:error])))]
        (doseq [s ["2020-01-01" "2020-01-01T00:00:00" "2020-01-01T00:00:00Z" "2020-01-01T12:30:00.123+02:00"
                   "2020" "2020-06" "2020-02-29" "2019-02-29" "2020-02-30" "2020-13-01" "2020-01-01T24:00:00"
                   "1" "" "x" "2020-01-01 00:00:00" "2020-1-1"]
                mode [:tooling :eval]]
          (testing (str mode " " (pr-str s))
-           (is (= (outcome #(cljs-reader/read-date s))
+           (is (= (outcome #(read-date s))
                   (outcome #(rd mode (str "#inst " (pr-str s))))))))
        (testing "a timestamp with no offset is UTC, whatever the machine's zone"
          (is (= 1577836800000 (.getTime (rd :tooling "#inst \"2020-01-01T00:00:00\"")))))
@@ -711,7 +714,7 @@
 #?(:cljs
    (deftest a-uuid-literal-is-cljs-readers
      (let [rd (fn [src] (first (clj-parser/clj->forms src)))]
-       (is (= (cljs-reader/read-uuid "ABCDEF00-0000-0000-0000-000000000000")
+       (is (= ((get @cljs-reader/*tag-table* 'uuid) "ABCDEF00-0000-0000-0000-000000000000")
               (rd "#uuid \"ABCDEF00-0000-0000-0000-000000000000\"")))
        (is (thrown? js/Error (rd "#uuid 1"))))))
 
