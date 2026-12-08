@@ -219,7 +219,12 @@
       the token is kept beside the value it was read as."
      [raw]
      (let [n (js/parseInt raw 10)]
-       (if (> (js/Math.abs n) 9007199254740991) (notated n raw) n))))
+       (cond
+         (> (js/Math.abs n) 9007199254740991) (notated n raw)
+         ;; `-0`: `parseInt` gives negative zero; the integer zero has no
+         ;; sign, in Clojure or in ClojureScript's reader (P7-R3).
+         (zero? n) 0
+         :else n))))
 
 (defn- valid-number-token?
   "Does `raw` match Clojure's numeric grammar in full?
@@ -278,13 +283,13 @@
       #?@(:clj
           [;; BigDecimal — but not radix (e.g. 36rABCM where M is digit 22)
            (and (str/ends-with? raw "M")
-                (not (re-find #"^[+-]?\d{1,2}r" raw)))
+                (not (re-find #"^[+-]?\d{1,2}[rR]" raw)))
            (BigDecimal. (subs raw 0 (dec (count raw))))
 
            ;; BigInt — strip N suffix, then detect base (octal, hex, radix, decimal)
            ;; Guard: not radix (e.g. 36rZZN where N is digit 23)
            (and (str/ends-with? raw "N")
-                (not (re-find #"^[+-]?\d{1,2}r" raw)))
+                (not (re-find #"^[+-]?\d{1,2}[rR]" raw)))
            (let [s (subs raw 0 (dec (count raw)))
                  s (cond-> s (str/starts-with? s "+") (subs 1))
                  negative? (str/starts-with? s "-")
@@ -358,13 +363,12 @@
              (forms/->CljRaw val raw))
 
            ;; Radix NNrDDDD — wrap in CljRaw to preserve notation
-           (re-matches #"[+-]?\d{1,2}r[0-9a-zA-Z]+" raw)
-           (let [negative? (str/starts-with? raw "-")
-                 s (cond-> raw (or (str/starts-with? raw "+") (str/starts-with? raw "-")) (subs 1))
-                 idx (str/index-of s "r")
-                 radix (Integer/parseInt (subs s 0 idx))
-                 digits (subs s (inc idx))
-                 bi (java.math.BigInteger. digits (int radix))
+           ;; `r` or `R`, as in Clojure's intPat (H12).
+           (re-matches #"[+-]?\d{1,2}[rR][0-9a-zA-Z]+" raw)
+           (let [[_ sign radix digits] (re-matches #"([+-]?)(\d{1,2})[rR]([0-9a-zA-Z]+)" raw)
+                 negative? (= "-" sign)
+                 radix (Integer/parseInt radix)
+                 bi (java.math.BigInteger. ^String digits (int radix))
                  bi (if negative? (.negate bi) bi)
                  val (if (< (.bitLength bi) 64) (.longValue bi) (clojure.lang.BigInt/fromBigInteger bi))]
              (forms/->CljRaw val raw))
@@ -388,8 +392,8 @@
            ;;
            ;; Radix NNrDDDD. Before the N and M suffixes: `36rZZN` is a radix
            ;; literal whose last digit is N, and `2r1N` is not a number.
-           (re-matches #"[+-]?\d{1,2}r[0-9a-zA-Z]+" raw)
-           (let [[_ sign radix digits] (re-matches #"([+-]?)(\d{1,2})r([0-9a-zA-Z]+)" raw)
+           (re-matches #"[+-]?\d{1,2}[rR][0-9a-zA-Z]+" raw)
+           (let [[_ sign radix digits] (re-matches #"([+-]?)(\d{1,2})[rR]([0-9a-zA-Z]+)" raw)
                  radix (js/parseInt radix 10)]
              (when-not (<= 2 radix 36)
                (errors/meme-error (str "Invalid number " raw " — Radix out of range") loc))
@@ -437,9 +441,15 @@
       ;; Float (contains . or e/E) — wrap in CljRaw when scientific notation
       (or (str/includes? raw ".") (str/includes? raw "e") (str/includes? raw "E"))
       (let [val #?(:clj (Double/parseDouble raw) :cljs (js/parseFloat raw))]
-        (if (or (str/includes? raw "e") (str/includes? raw "E"))
+        (cond
+          (or (str/includes? raw "e") (str/includes? raw "E"))
           (forms/->CljRaw val raw)
-          val))
+          ;; ClojureScript has one number type: `1.0` is 1 and prints as
+          ;; `1`, which Clojure reads as an integer — `(/ 1.0 2)` came back
+          ;; from a form printer as `(/ 1 2)`, a ratio. The token is the
+          ;; only record that it was a float (P7-R4), as for `1N` (D-8).
+          #?@(:cljs [(js/Number.isInteger val) (notated val raw)])
+          :else val))
 
       ;; Plain integer — auto-promote to BigInt if too large for Long (JVM).
       ;; ClojureScript reads it as its reader does, a double (D-8).
@@ -867,8 +877,9 @@
    On ClojureScript, the same two tags are recognised at read time:
    `#inst` → js/Date, `#uuid` → cljs.core/UUID. cljs.core does not
    carry a `*data-readers*` analogue, so user-registered CLJS tags are
-   not consulted by this resolver; another tag is a `TaggedLiteral`, or an
-   error when strict."
+   not consulted by this resolver; another tag — or one of these two with
+   no parser in `cljs.reader`'s tag table — is a `TaggedLiteral`, or, when
+   strict, what `cljs.reader`'s default parser makes of it, or an error."
   ([tag data loc] (resolve-tagged-literal tag data loc nil))
   ([tag data loc {:keys [strict?]}]
   ;; `value` is what a runtime callback gets: CljRaw is a tooling-tier notation
@@ -916,23 +927,28 @@
                ;; UTC, as Clojure does; both refuse what is not a string.
                ;; `read-uuid` is as permissive about the string as
                ;; `cljs.core/uuid` — the JVM's `UUID/fromString` is stricter.
-               (= tag 'inst)
+               (and (= tag 'inst) (get @cljs-reader/*tag-table* 'inst))
                (try ((get @cljs-reader/*tag-table* 'inst) value)
                     (catch :default e
                       (errors/meme-error
                         (str "Invalid #inst " (pr-str value) " — " (.-message e))
                         (assoc loc :cause e))))
 
-               (= tag 'uuid)
+               (and (= tag 'uuid) (get @cljs-reader/*tag-table* 'uuid))
                (try ((get @cljs-reader/*tag-table* 'uuid) value)
                     (catch :default e
                       (errors/meme-error
                         (str "Invalid #uuid " (pr-str value) " — " (.-message e))
                         (assoc loc :cause e))))
 
-               strict?
-               (errors/meme-error (str "No reader function for tag " tag)
-                                  (assoc loc :type :m1clj/unresolved-tag :tag tag))
+               (not strict?) (tagged-literal tag data)
+
+               ;; No parser for the tag — `inst` and `uuid` included, when
+               ;; theirs was deregistered (P7-R7): `cljs.reader` asks its
+               ;; default parser, and what that throws is the caller's own.
+               @cljs-reader/*default-data-reader-fn*
+               (@cljs-reader/*default-data-reader-fn* tag value)
 
                :else
-               (tagged-literal tag data))))))
+               (errors/meme-error (str "No reader function for tag " tag)
+                                  (assoc loc :type :m1clj/unresolved-tag :tag tag)))))))

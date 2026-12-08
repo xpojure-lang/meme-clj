@@ -285,10 +285,11 @@
      (fn [prelude-path]
        (fn [source opts]
          ;; The prelude is a file of its own: its vars name it, not the
-         ;; source it is run before.
+         ;; source it is run before — and whether a reader conditional is
+         ;; read in it is decided by ITS name, not the script's (P7-R6).
          (let [f (java.io.File. (str prelude-path))]
            (@run-string-var (slurp prelude-path)
-                            (assoc (dissoc opts :prelude :lang)
+                            (assoc (dissoc opts :prelude :lang :read-cond)
                                    :file (.getAbsolutePath f)
                                    :source-name (.getName f))))
          (@run-string-var source opts)))))

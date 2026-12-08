@@ -204,6 +204,28 @@
 ;; Load interception
 ;; ---------------------------------------------------------------------------
 
+(defn- without-loader-frames!
+  "Take this namespace's frames out of the stack traces of `t` and its
+   causes, and return `t`.
+
+   A replacement for `clojure.core/load` stands between `load`'s callers and
+   `load`, so its frames are in the trace of whatever a load throws. Tools
+   that say where an error happened name the first frame that is not
+   Clojure's own (`clojure.main/ex-triage`): for a namespace that is not on
+   the classpath that was `meme.loader/lang-load$fn$flush! (loader.clj:288)`,
+   where the host names the form that required it (P7-R1). The loader is
+   plumbing, like `clojure.core/load` itself, and is no more a place in the
+   user's program. The JVM only: under Babashka `require` does not come
+   through here, and its errors carry SCI's own location."
+  [^Throwable t]
+  (when-not (System/getProperty "babashka.version")
+    (doseq [^Throwable e (take 32 (take-while some? (iterate #(.getCause ^Throwable %) t)))]
+      (let [trace (.getStackTrace e)
+            kept (remove #(str/starts-with? (.getClassName ^StackTraceElement %) "meme.loader$") trace)]
+        (when (< (count kept) (alength trace))
+          (.setStackTrace e (into-array StackTraceElement kept))))))
+  t)
+
 (defn- with-load-tracking
   "Run body-fn while this thread is considered mid-load. Increments the
    shared load-counter on entry and decrements it in finally. uninstall!
@@ -226,6 +248,7 @@
   (locking install-lock
     (swap! load-counter inc))
   (try (body-fn)
+       (catch Throwable e (throw (without-loader-frames! e)))
        (finally (swap! load-counter dec))))
 
 (defn- run-source!

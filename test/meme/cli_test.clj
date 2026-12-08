@@ -866,6 +866,20 @@
         (spit main (str "def(a 1)\nload-file(" (pr-str (.getAbsolutePath lib)) ")\n"))
         (let [err (run-err main)]
           (is (= "Execution error (ExceptionInfo) at user/g-d9 (lib_d9.m1clj:2).\nin lib" err))))
+      ;; P7-R1. The loader's own frames sat between `clojure.core/load` and
+      ;; the program's, and `ex-triage` names the first frame that is not
+      ;; Clojure's: `at meme.loader/lang-load$fn$flush! (loader.clj:288)`.
+      (testing "a namespace that is not there: the form that required it"
+        (doseq [[m1 clj] [["def(a 1)\nrequire('no.such.ns.d9)\n" "(def a 1)\n(require 'no.such.ns.d9)\n"]
+                          ["ns(d9.missing :require([no.such.ns.d9]))\n" "(ns d9.missing (:require [no.such.ns.d9]))\n"]]]
+          (spit main m1)
+          (spit twin clj)
+          (let [err (run-err main)
+                host (-> (host-says twin) (str/replace "main_d9.clj" "main_d9.m1clj"))
+                ;; `user/eval123` and `user/eval456`: the number is the host's counter.
+                unnumbered #(str/replace % #"eval\d+" "evalN")]
+            (is (not (str/includes? err "meme.loader")) err)
+            (is (= (unnumbered host) (unnumbered err))))))
       (testing "a read error is still shown against the text, with the caret"
         (spit main "println(\"one\")\ndef(b {:a})\n")
         (let [err (run-err main)]

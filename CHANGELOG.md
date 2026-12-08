@@ -229,7 +229,7 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   double. The source is not rewritten: a tooling form keeps the token, so
   `forms->m1clj`, `forms->clj` and every AST path write `1N` back as `1N`.
   What Clojure calls invalid stays invalid though ClojureScript's reader
-  reads it (`1/0`, `2r2`). **Removed:** `meme.tools.clj.forms/CljUnsupported`
+  reads it (`1/0`, `2r2`, `8R17N`). **Removed:** `meme.tools.clj.forms/CljUnsupported`
   and `unsupported?`, which stood for a literal with no value; there is no
   such literal now.
 
@@ -275,6 +275,42 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   `load-file`, `load-string` and `require` in the load-parity gate (two
   probes, eight rows). `meme.loader/host-extension` is new.
   `test/examples/tests/15_reader_conditionals` is now a `.m1cljc`.
+
+*After the adversarial review of D-8 to D-10 (eight findings, P7-R1 to R8).*
+
+- **A missing namespace is reported at the form that required it**
+  (P7-R1). `meme run` and the REPL said `Execution error
+  (FileNotFoundException) at meme.loader/lang-load$fn$flush!
+  (loader.clj:288)`: the loader stands in for `clojure.core/load`, and its
+  frames were the first in the trace that were not Clojure's. They are
+  taken out of what a load throws; the report names `user/eval… (app.m1clj:2)`,
+  as the host's does for the twin.
+- **A `ReaderException` a form raises is a read failure** (P7-R2), as
+  `Compiler.load` has it: a program that `read`s malformed text gets
+  `:read-source`, the inner reader's position and the reader error's cause
+  — it was `:execution`, with the `ReaderException` as the cause.
+- **What `*default-data-reader-fn*` throws is the cause, untouched**
+  (P7-R8). A `:line` in the program's own ex-data was taken for the
+  position of the failure, and the object replaced by a copy.
+- **An upper-case radix is a radix** (H12, P7-R5): `2R101` is 5, on every
+  host. It was `Invalid number` on the JVM and Babashka, and 2 on
+  ClojureScript, where D-8 had also made `8R17N` — invalid — read as 8.
+- **ClojureScript: `-0` is zero, and `1.0` stays `1.0`** (P7-R3, P7-R4).
+  `-0` and `-0N` read as negative zero. A float with no fraction is the
+  integer there, and the form printers wrote `(/ 1.0 2)` back as
+  `(/ 1 2)` — a ratio to Clojure; such a token is kept beside its value,
+  as `1N` is. **Changed on ClojureScript:** `(clj->forms "1.0")` is a
+  `CljRaw` holding 1 and `"1.0"` where it was the number; `:mode :eval`
+  gives the number.
+- **A prelude is read as the file it is** (P7-R6): a `.m1clj` prelude
+  read its `#?` whenever the script it ran before was `.cljc`-hosted.
+- **ClojureScript: `#inst` or `#uuid` with no parser registered is an
+  unknown tag** (P7-R7), kept as a `TaggedLiteral` in tooling forms and,
+  for evaluation, given to `cljs.reader`'s default parser or refused by
+  name — it was `Cannot read properties of null`. An unknown tag read for
+  evaluation asks that default parser now, as `cljs.reader` does.
+- The example test runner shows a guest read error against its source on
+  the JVM again; D-9's wrapper had hidden the position from it.
 
 *Phase 6 of the 2026-09-26 remediation — where the host has the semantic,
 it is the host's.*

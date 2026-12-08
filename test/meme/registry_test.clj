@@ -166,6 +166,21 @@
   (testing "resolve-lang finds user langs"
     (is (map? (registry/resolve-lang :test-lang)))))
 
+;; P7-R6. The prelude ran with the SCRIPT's options. D-10 made one of them
+;; say whether a reader conditional may be read, and that is a fact about a
+;; file: a `.m1clj` prelude read its `#?` whenever the script was `.cljc`-hosted.
+(deftest a-prelude-is-read-as-the-file-it-is
+  (let [prelude (tmp-file "p7r6-prelude" ".m1clj")
+        handler (get @@#'registry/string-handlers :run)]
+    (spit prelude "def(p7r6 #?(:clj 1 :default 2))")
+    (is (re-find #"Conditional read not allowed"
+                 (try ((handler prelude) "42" {:read-cond :allow :file "/x/s.m1cljc" :source-name "s.m1cljc"})
+                      "it was read"
+                      (catch Exception e (str (ex-message e) " / " (some-> e ex-cause ex-message))))))
+    (let [cljc-prelude (tmp-file "p7r6-prelude" ".m1cljc")]
+      (spit cljc-prelude "def(p7r6c #?(:clj 1 :default 2))")
+      (is (= 42 ((handler cljc-prelude) "42" {})) "and a .m1cljc prelude reads its own"))))
+
 (deftest register-with-prelude-file
   (testing "registered lang auto-loads prelude from extension via run-file"
     (let [core-path (tmp-file "test-prelude-core" ".m1clj")]

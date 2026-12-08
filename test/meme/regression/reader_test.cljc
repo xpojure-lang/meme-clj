@@ -13,6 +13,7 @@
             [meme.tools.clj.parser.grammar :as clj-grammar]
             [m1clj-lang.grammar :as grammar]
             [m1clj-lang.test-util :as tu]
+            #?(:cljs [cljs.reader])
             #?(:cljs [cljs.tools.reader :as ctr])))
 
 
@@ -2266,8 +2267,8 @@
 #?(:cljs
    (deftest a-number-is-what-clojurescripts-reader-reads
      (let [tokens ["0xFF" "0XfF" "-0x10" "+0xff" "0x0" "017" "-017" "+07" "00"
-                   "2r101" "36rZZ" "-16rFF" "8r17" "36rzz"
-                   "1N" "0N" "-7N" "42N" "0xFFN" "-0x10N" "017N" "99999999999999999999N"
+                   "2r101" "36rZZ" "-16rFF" "8r17" "36rzz" "2R101" "36RZ" "16RFF"
+                   "1N" "0N" "-7N" "-0N" "42N" "0xFFN" "-0x10N" "017N" "99999999999999999999N"
                    "1M" "1.5M" "-2.5M" "1e3M" "-2.5e-2M" "017M" "0M"
                    "1/2" "-1/2" "+3/4" "4/2" "0/5" "10/4" "010/2"
                    "9007199254740991" "9007199254740992" "9007199254740993"
@@ -2286,10 +2287,70 @@
            (is (= t (lang/forms->clj (lang/clj->forms t))) t)
            (is (= t (lang/forms->m1clj (lang/m1clj->forms t))) t)
            (is (= t (lang/m1clj->clj t)) t)))
+       ;; P7-R3. `=` does not tell 0 from -0, so the rows above passed while
+       ;; `-0` and `-0N` read as negative zero: `(/ 1 -0)` is `##-Inf`.
+       (testing "zero has the sign ClojureScript's reader gives it"
+         (doseq [t ["-0" "-0N" "+0" "0" "-0.0" "-00" "-0x0" "0N" "-0M"]]
+           (is (js/Object.is (ctr/read-string t) (first (lang/clj->forms t {:mode :eval}))) t)
+           (is (js/Object.is (ctr/read-string t) (first (lang/m1clj->forms t {:mode :eval}))) t)))
+       ;; P7-R4. 1.0 and 1 are one value here, and a form printer wrote the
+       ;; float as `1`: `(/ 1.0 2)` became `(/ 1 2)`, a ratio to Clojure.
+       (testing "a float with no fraction keeps its token"
+         (doseq [t ["1.0" "2.0" "-3.0" "100.0" "3." "-0.0" "0.0"
+                    "(/ 1.0 2)" "{:rate 1.0}" "[1.0 2.5 3.]"]]
+           (is (= t (lang/forms->clj (lang/clj->forms t))) t)
+           (is (= (ctr/read-string t) (first (lang/clj->forms t {:mode :eval}))) t))
+         (is (= "/(1.0 2)" (lang/forms->m1clj (lang/m1clj->forms "/(1.0 2)"))))
+         (is (= "def( rate 1.0)" (lang/format-m1clj-forms (lang/m1clj->forms "def(rate 1.0)"))))
+         (is (thrown? js/Error (lang/clj->forms "#{1 1.0}" {:mode :eval}))
+             "and is still the key 1"))
        (testing "inside the forms that carry them"
          (is (= [[255 0.5 1]] (lang/clj->forms "[0xFF 1/2 1N]" {:mode :eval})))
          (is (= "{:mask 0xFF :half 1/2}"
                 (lang/forms->clj (lang/clj->forms "{:mask 0xFF :half 1/2}")))))
        (testing "what Clojure calls invalid is invalid, though ClojureScript's reader reads it"
-         (doseq [t ["1/0" "2r2" "2r101N" "08" "0x" "37r1"]]
+         (doseq [t ["1/0" "2r2" "2r101N" "8R17N" "08" "0x" "37r1"]]
            (is (thrown? js/Error (lang/clj->forms t {:mode :eval})) t))))))
+
+;; ---------------------------------------------------------------------------
+;; H12 (and P7-R5). `[1-9][0-9]?[rR]…` is Clojure's radix pattern, and the
+;; token gate here said so too; the branches that read a radix literal matched
+;; a lower-case `r` only. So `2R101` passed the gate and fell to the plain
+;; integer: `Invalid number` on the JVM, and on ClojureScript `parseInt`'s
+;; prefix — 2. With D-8, `8R17N` (invalid: N is no digit of radix 8) read as 8.
+;; ---------------------------------------------------------------------------
+
+(deftest an-upper-case-radix-is-a-radix
+  (doseq [[t v] [["2R101" 5] ["36RZ" 35] ["16RFF" 255] ["-8R17" -15] ["+2R11" 3] ["36Rr" 27]]]
+    (testing t
+      (is (= v (first (lang/clj->forms t {:mode :eval}))))
+      (is (= v (first (lang/m1clj->forms t {:mode :eval}))))
+      (is (= t (lang/m1clj->clj t)) "and is written back as it was")
+      (is (= t (lang/format-m1clj t {})))
+      ;; (On the JVM `forms->clj` prints the value, as for `2r101`.)
+      #?(:cljs (is (= t (lang/forms->clj (lang/clj->forms t)))))))
+  (doseq [t ["8R17N" "2R2" "37R1" "2R"]]
+    (is (thrown? #?(:clj Exception :cljs js/Error) (lang/clj->forms t {:mode :eval})) t)))
+
+#?(:cljs
+   ;; P7-R7. `#inst` and `#uuid` are read by what `cljs.reader`'s tag table
+   ;; holds for them (H13). With nothing there the lookup was called anyway:
+   ;; `Cannot read properties of null (reading 'call')`, in tooling forms
+   ;; too. A tag with no reader is a tag with no reader.
+   (deftest a-tag-cljs-reader-has-no-parser-for-is-an-unknown-tag
+     (let [parser (get @cljs.reader/*tag-table* 'inst)
+           src "#inst \"2020-01-01\""]
+       (cljs.reader/deregister-tag-parser! 'inst)
+       (try
+         (is (tagged-literal? (first (lang/clj->forms src))) "tooling forms keep it")
+         (is (= src (lang/forms->clj (lang/clj->forms src))))
+         (is (thrown-with-msg? js/Error #"No reader function for tag inst"
+                               (lang/clj->forms src {:mode :eval})))
+         (testing "and the default parser is asked, as cljs.reader asks it"
+           (let [was @cljs.reader/*default-data-reader-fn*]
+             (cljs.reader/register-default-tag-parser! (fn [tag value] [:default tag value]))
+             (try
+               (is (= [[:default 'inst "2020-01-01"]] (lang/clj->forms src {:mode :eval})))
+               (is (= [[:default 'foo 1]] (lang/clj->forms "#foo 1" {:mode :eval})))
+               (finally (reset! cljs.reader/*default-data-reader-fn* was)))))
+         (finally (cljs.reader/register-tag-parser! 'inst parser))))))

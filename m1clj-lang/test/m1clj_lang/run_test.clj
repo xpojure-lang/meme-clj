@@ -945,7 +945,15 @@
            ["1\n load-string(\"\\n\\n(do (throw (Error. \\\"e\\\")))\")"
             "1\n (load-string \"\\n\\n(do (throw (Error. \\\"e\\\")))\")"]
            ;; any Throwable
-           ["defn(so9 [] so9())\n do(so9())"              "(defn so9 [] (so9))\n (do (so9))"]]]
+           ["defn(so9 [] so9())\n do(so9())"              "(defn so9 [] (so9))\n (do (so9))"]
+           ;; P7-R2. A ReaderException a FORM raises — the program reads, and
+           ;; what it reads is malformed — is caught by `load`'s reader clause
+           ;; all the same: `:read-source`, at the inner reader's position,
+           ;; with the ReaderException's cause. It was wrapped as `:execution`.
+           ["def(a 1)\n\nwith-in-str(\"\\n\\n  (1 2\" read())" "(def a 1)\n\n(with-in-str \"\\n\\n  (1 2\" (read))"]
+           ["def(a 1)\n\nwith-in-str(\"\\n 1x\" read())"       "(def a 1)\n\n(with-in-str \"\\n 1x\" (read))"]
+           ["1\nthrow(clojure.lang.LispReader$ReaderException.(7 9 ex-info(\"inner\" {:k 1})))"
+            "1\n(throw (clojure.lang.LispReader$ReaderException. 7 9 (ex-info \"inner\" {:k 1})))"]]]
     (testing m1
       (is (= (binding [*ns* (the-ns 'user)] (failure-facts #(load-string clj)))
              (binding [*ns* (the-ns 'user)] (failure-facts #(run/run-string m1))))))))
@@ -974,6 +982,23 @@
                                    {:eval (fn [f] (swap! seen conj f)
                                             (when (= '(boom) f) (throw (ex-info "x" {}))))})))
       (is (= '[(a) (boom)] @seen))))
+  ;; P7-R8. What `*default-data-reader-fn*` throws is the program's own
+  ;; error: `load` reports it as a read failure with that very object as the
+  ;; cause. Its ex-data is not the reader's — a `:line` in it was taken for
+  ;; the position (`Syntax error reading source at (999:5)`), and the object
+  ;; was replaced by a copy saying `:file nil`.
+  (testing "what the program's default data reader throws is the cause, untouched"
+    (let [thrown (ex-info "mine" {:line 999 :col 5})
+          caught (fn [f] (binding [*default-data-reader-fn* (fn [_ _] (throw thrown))]
+                           (try (f) nil (catch Throwable e e))))
+          host (caught #(load-string "(def a 1)\n  #foo 1"))
+          guest (caught #(run/run-string "def(a 1)\n  #foo 1"))]
+      (is (identical? thrown (ex-cause host)))
+      (is (identical? thrown (ex-cause guest)))
+      (is (= (class host) (class guest)))
+      (is (= :read-source (:clojure.error/phase (ex-data host)) (:clojure.error/phase (ex-data guest))))
+      (is (not= 999 (:clojure.error/line (ex-data guest))))
+      (is (= {:line 999 :col 5} (ex-data (ex-cause guest))))))
   (testing "the prelude is the caller's code and is not wrapped"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"in prelude"
                           (run/run-string "1" {:prelude ['(throw (ex-info "in prelude" {}))]})))))

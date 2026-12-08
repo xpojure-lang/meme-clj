@@ -104,8 +104,18 @@
                                :ok
                                (catch Throwable e
                                  (println "FAIL")
-                                 (let [src (try (slurp (str f)) (catch Exception _ nil))]
-                                   (println (str "    " (errors/format-error e src))))
+                                 ;; On the JVM a failed load arrives as `load`
+                                 ;; throws it (D-9). A reader's error is the
+                                 ;; cause, and is the one with a position to
+                                 ;; show against the source.
+                                 (let [src (try (slurp (str f)) (catch Exception _ nil))
+                                       cause (ex-cause e)
+                                       shown (if (and cause
+                                                      (= :read-source (:clojure.error/phase (ex-data e)))
+                                                      (:line (ex-data cause)))
+                                               cause
+                                               e)]
+                                   (println (str "    " (errors/format-error shown src))))
                                  :fail)))))
               total (count results)
               failed (count (filter #(= :fail %) results))

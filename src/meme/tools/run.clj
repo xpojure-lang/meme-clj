@@ -114,23 +114,69 @@
                                         (Class/forName "clojure.lang.Keyword")
                                         Throwable]))))
 
+(def ^:private reader-exception-class
+  (when-not babashka? (Class/forName "clojure.lang.LispReader$ReaderException")))
+
+(defn- compiler-exception [file line col phase cause]
+  (.newInstance ^java.lang.reflect.Constructor compiler-exception-ctor
+                (object-array [file (int (or line 0)) (int (or col 0)) nil phase cause])))
+
+(defn- the-programs-own
+  "The exception `e` stands for: its cause, when it is the carrier
+   `with-the-programs-reader-fn` throws; else `e`."
+  [^Throwable e]
+  (if (::thrown-by-the-program (ex-data e)) (ex-cause e) e))
+
+(defn- with-the-programs-reader-fn
+  "Call `f`, a reading, with `*default-data-reader-fn*` — when the program
+   bound one — marking what it throws as the program's.
+
+   A reader's error and the program's reach `reading` by one road, and an
+   `ex-info` does not say who made it. The reader's has `:line` and `:col`
+   in its ex-data and is positioned by them; so was the program's own, when
+   it happened to have a `:line` — `Syntax error reading source at
+   (999:5)`, the object itself replaced by a copy that named a `:file`
+   (P7-R8). `load` reports the very object, at the reader's position. JVM
+   only: nothing is wrapped under Babashka."
+  [f]
+  (let [reader-fn (when compiler-exception-ctor *default-data-reader-fn*)]
+    (if-not reader-fn
+      (f)
+      (binding [*default-data-reader-fn*
+                (fn [tag value]
+                  (try (reader-fn tag value)
+                       (catch Throwable t
+                         (throw (ex-info "thrown by *default-data-reader-fn*"
+                                         {::thrown-by-the-program true} t)))))]
+        (f)))))
+
 (defn- as-load-throws
   "Call `f`; rethrow what it throws as `Compiler.load` would have thrown it:
    wrapped, unless it is a CompilerException already. `pos-of` gives the
-   `{:line :col}` to report for an exception."
+   `{:line :col}` to report for an exception.
+
+   `load` has two catch clauses, and the first is not about what was being
+   done when the exception was raised: a `LispReader$ReaderException` is a
+   read failure wherever it comes from — the source's own text, or text a
+   form of the source read with `read` — and is reported at the position
+   it carries, with ITS cause as the cause (P7-R2)."
   [phase file pos-of f]
   (if-not compiler-exception-ctor
     (f)
     (try (f)
-         (catch Throwable e
-           (throw (if (instance? compiler-exception-class e)
-                    e
-                    (let [pos (pos-of e)]
-                      (.newInstance ^java.lang.reflect.Constructor compiler-exception-ctor
-                                    (object-array [file
-                                                   (int (or (:line pos) 0))
-                                                   (int (or (:col pos) 0))
-                                                   nil phase e])))))))))
+         (catch Throwable thrown
+           (let [e (the-programs-own thrown)]
+             (throw (cond
+                      (instance? compiler-exception-class e) e
+
+                      (instance? reader-exception-class e)
+                      (let [field #(.get (.getField ^Class reader-exception-class %) e)]
+                        (compiler-exception file (field "line") (field "column")
+                                            :read-source (.getCause ^Throwable e)))
+
+                      :else
+                      (let [pos (pos-of thrown)]
+                        (compiler-exception file (:line pos) (:col pos) phase e)))))))))
 
 (defn- reading
   "Call `f`, the reading of a piece of the source that begins at `pos`. What
@@ -237,7 +283,8 @@
            (when-not @before
              (vreset! before (or (unit-position unit) start)))
            (let [pos @before
-                 forms (reading file pos #(doall (prepare-unit unit reader-opts)))]
+                 forms (reading file pos (fn [] (with-the-programs-reader-fn
+                                              #(doall (prepare-unit unit reader-opts)))))]
              (when (seq forms)
                (vreset! before nil)
                (doseq [form forms]

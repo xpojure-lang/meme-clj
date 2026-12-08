@@ -185,9 +185,6 @@
   [{:keys [token number term]} mode reads-bare? host-number? toolkit-number?]
   (cond
     (and (= :tooling mode) (known-bad-tooling token)) (known-bad-tooling token)
-    ;; An uppercase radix, in a row the host reads: a spurious error on the
-    ;; JVM, a wrong value on ClojureScript. (`2R101(` is an error to both.)
-    (and number (str/includes? number "R") (reads-bare? token)) :H12
     ;; Only where both sides read the bare token as a number: the split needs
     ;; a number to split off. (`.5` is a symbol to both.)
     (and number (host-number? number) (toolkit-number? mode number) (kept-in-token term)) :M14
@@ -197,10 +194,11 @@
     ;; Five the toolkit calls invalid, as Clojure does, where ClojureScript's
     ;; reader reads a number: a zero denominator, and a radix literal with a
     ;; digit its radix does not have (`2r101N`, `2r101a`; N is a digit in
-    ;; radix 36, not a suffix). Not findings.
+    ;; radix 36, not a suffix), with `r` or `R`. Not findings.
     #?@(:cljs [(and (reads-bare? token)
-                    (or (#{"1/0" "2r101N" "2r101M" "16rffN" "16rffM"} number)
-                        (= "2r101a" token)))
+                    (or (#{"1/0" "2r101N" "2r101M" "16rffN" "16rffM"
+                           "2R101N" "2R101M" "16RffN" "16RffM"} number)
+                        (#{"2r101a" "2R101a"} token)))
                :follows-clojure])
     :else (known-bad-singles token)))
 
