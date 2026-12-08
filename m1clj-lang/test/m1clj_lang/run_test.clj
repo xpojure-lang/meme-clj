@@ -398,8 +398,10 @@
     (let [e (try (run/run-string "ns(review.strict)\n  ::nosuch/kw" {:install-loader? false})
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (= "Invalid token: ::nosuch/kw (line 2, col 3)" (ex-message e)))
+      ;; `:file nil`: an error raised while reading says which source it is
+      ;; in, and a string is none (P4-R6).
       (is (= {:type :m1clj/resolver-error :token "::nosuch/kw" :alias "nosuch"
-              :line 2 :col 3}
+              :line 2 :col 3 :file nil}
              (ex-data e)))
       (testing "and it carries no :incomplete key, so the REPL re-prompts"
         ;; meme.tools.repl/input-state classifies anything without :incomplete

@@ -67,7 +67,7 @@
 ;;   :forms     forms of unit i-1 the loop has not taken yet
 ;;   :prompted? the loop has printed a prompt nothing has answered yet
 ;;   :read-error the last error raised here, so `:caught` can tell it from
-;;              an evaluation error
+;;              an evaluation error; :error-input is the input it was in
 ;;
 ;; A unit that was prepared is closed: appending a line cannot change where
 ;; it ends, only the last, unfinished unit can move. So `:i` survives a
@@ -75,7 +75,8 @@
 ;; input spans.
 
 (def ^:private fresh
-  {:lines [] :input "" :units [] :i 0 :forms [] :prompted? false :read-error nil})
+  {:lines [] :input "" :units [] :i 0 :forms [] :prompted? false
+   :read-error nil :error-input nil})
 
 (defn- drained?
   "Nothing of the current input is left to read or to hand over."
@@ -84,11 +85,15 @@
 
 (defn- guest-read
   [{:keys [read-line-fn split-units prepare-unit reader-opts]} state]
-  (letfn [(fail! [e]
-            (swap! state assoc :read-error e)
+  (letfn [(abandon! []
+            (swap! state merge (select-keys fresh [:lines :units :i :forms])))
+          (fail! [e]
+            ;; With the input it was read from: the error may be shown again
+            ;; later — `throw(*e)` — when the input is another (P4-R11).
+            (swap! state assoc :read-error e :error-input (:input @state))
             (throw e))
           (add-line!
-            ;; Append a line and re-split. Returns :ok, or :incomplete when
+            ;; Append a line and re-split. Returns nil, or the error that says
             ;; the text cannot be split yet; throws what the splitter refuses,
             ;; abandoning the input.
             [line]
@@ -98,25 +103,22 @@
                              (catch Throwable e {:error e}))]
               (swap! state assoc :lines lines :input input)
               (cond
-                (:units split) (do (swap! state assoc :units (:units split)) :ok)
-                (incomplete? (:error split)) :incomplete
-                :else (do (swap! state merge (select-keys fresh [:lines :units :i :forms]))
-                          (fail! (:error split))))))
+                (:units split) (do (swap! state assoc :units (:units split)) nil)
+                (incomplete? (:error split)) (:error split)
+                :else (do (abandon!) (fail! (:error split))))))
           (continue!
-            ;; The input is unfinished: take another line. False at EOF.
-            []
+            ;; The input is unfinished — `e` says how: take lines until it
+            ;; splits. When there are no more, the input ends inside a form,
+            ;; and that is `e`, reported as both hosts report it (P4-R11).
+            [e]
             (print "  .. ")
             (flush)
-            (when-let [line (read-line-fn)]
-              (loop [r (add-line! line)]
-                (if (= :incomplete r)
-                  (do (print "  .. ")
-                      (flush)
-                      (if-let [line (read-line-fn)] (recur (add-line! line)) false))
-                  true))))]
+            (if-let [line (read-line-fn)]
+              (when-let [e (add-line! line)] (recur e))
+              (do (abandon!) (fail! e))))]
     (fn [request-prompt request-exit]
       (loop []
-        (let [{:keys [forms units i prompted?] :as s} @state]
+        (let [{:keys [forms units i prompted?]} @state]
           (cond
             (seq forms)
             (do (swap! state update :forms subvec 1)
@@ -131,7 +133,7 @@
                     (recur))
 
                 (incomplete? (:error r))
-                (if (continue!) (recur) request-exit)
+                (do (continue! (:error r)) (recur))
 
                 ;; This unit is wrong; the ones after it are still read, as
                 ;; the host's REPL reads on after a reader error.
@@ -142,19 +144,18 @@
             ;; The input is used up, and the loop has not prompted since: it
             ;; yielded nothing to evaluate (`#_x`), or ended in an error.
             (not prompted?)
-            (do (swap! state merge (select-keys fresh [:lines :units :i :forms]))
+            (do (abandon!)
                 request-prompt)
 
             :else
             (let [line (read-line-fn)]
-              (swap! state merge (assoc (select-keys fresh [:lines :units :i :forms])
-                                        :prompted? false))
+              (abandon!)
+              (swap! state assoc :prompted? false)
               (cond
                 (nil? line) request-exit
                 (str/blank? line) request-prompt
-                :else (if (and (= :incomplete (add-line! line)) (not (continue!)))
-                        request-exit
-                        (recur))))))))))
+                :else (do (when-let [e (add-line! line)] (continue! e))
+                          (recur))))))))))
 
 (defn- guest-caught
   "An error raised while reading is shown against the input, by the lang's
@@ -162,9 +163,13 @@
    to print (`clojure.main/repl-caught`)."
   [format-error-fn state]
   (fn [e]
-    (let [{:keys [read-error input]} @state]
-      (if (and format-error-fn (identical? e read-error))
-        (binding [*out* *err*] (println (format-error-fn e input)))
+    (let [{:keys [read-error error-input]} @state]
+      ;; `e`, or what it wraps: under Babashka an exception thrown by the
+      ;; `:read` arrives inside SCI's own, and matched on `e` alone every
+      ;; reader error there was printed as an evaluation error.
+      (if (and format-error-fn read-error
+               (some #(identical? % read-error) (take-while some? (iterate ex-cause e))))
+        (binding [*out* *err*] (println (format-error-fn read-error error-input)))
         (main/repl-caught e)))))
 
 (defn start
@@ -178,7 +183,7 @@
      :run-fn        — (fn [source opts] → {:forms [...]}); legacy single-unit
                       shorthand, supply this OR the pair above
      :expand-forms  — REQUIRED (fn [forms opts] → expanded-forms), for the
-                      prelude
+                      prelude and for what a `:run-fn` returns
      :format-error  — (fn [exception input] → error-string), for an error
                       raised while reading
      :eval          — eval fn (default: eval)
@@ -210,8 +215,11 @@
                 (eval-fn form)))
       :read (guest-read {:read-line-fn (or (:read-line opts) read-line)
                          :split-units (or (:split-units opts) (fn [src _opts] [src]))
+                         ;; A `:run-fn` returns what a reader makes; the
+                         ;; pair's units are prepared for `eval` already.
                          :prepare-unit (or (:prepare-unit opts)
-                                           (fn [unit ropts] (:forms (run-fn unit ropts))))
+                                           (fn [unit ropts]
+                                             (expand-fn (:forms (run-fn unit ropts)) ropts)))
                          :reader-opts reader-opts}
                         state)
       :need-prompt #(drained? @state)

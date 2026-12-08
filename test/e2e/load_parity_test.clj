@@ -266,6 +266,41 @@
       (finally
         (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
 
+(def ^:private endings
+  "How a script ends, as [name clj m1clj]. Compared on stdout and exit code;
+   what Babashka writes to stderr about an error is its own report."
+  [;; P4-R4: Babashka reads a top-level `#?@` as `#?`, where `load` refuses it.
+   ["top-level-splice"
+    "(println :before)\n#?@(:clj [(println :x) (println :y)])\n(println :after)\n"
+    "println(:before)\n#?@(:clj [println(:x) println(:y)])\nprintln(:after)\n"]
+   ;; P4-R9: what was printed before the failure is still shown …
+   ["unflushed-output"
+    "(print \"partial\")\n(throw (Exception. \"x\"))\n"
+    "print(\"partial\")\nthrow(Exception.(\"x\"))\n"]
+   ;; … and Babashka's way for a script to choose its exit code is honoured.
+   ["babashka-exit"
+    "(print \"partial\")\n(throw (ex-info \"bye\" {:babashka/exit 3}))\n"
+    "print(\"partial\")\nthrow(ex-info(\"bye\" {:babashka/exit 3}))\n"]])
+
+(deftest the-cli-ends-a-script-as-the-host-does
+  (let [dir (temp-dir)
+        root (.getCanonicalPath (io/file "."))]
+    (try
+      (doseq [[nm clj m1] endings]
+        (testing nm
+          (spit (io/file dir (str nm ".cljc")) clj)
+          (spit (io/file dir (str nm ".m1cljc")) m1)
+          (let [oracle (bb dir (str nm ".cljc"))
+                guest (bb dir "--config" (str root "/bb.edn") "meme" "run" (str nm ".m1cljc"))]
+            (is (= (:out oracle) (:out guest)))
+            (is (= (:exit oracle) (:exit guest)) (:err guest)))))
+      (testing "an option before the command (P4-R7)"
+        (spit (io/file dir "q.m1clj") "prn((1 2 3))\n")
+        (let [guest (bb dir "--config" (str root "/bb.edn") "meme" "--lang" "m2clj" "run" "q.m1clj")]
+          (is (= "(1 2 3)" (:out guest)) (:err guest))))
+      (finally
+        (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
+
 ;; ---------------------------------------------------------------------------
 ;; The REPL: a guest session against the host's own
 ;; ---------------------------------------------------------------------------
@@ -329,6 +364,49 @@
           (let [values #(str/replace % #"[\w.\-]+=> " "")]
             (is (str/includes? oracle "user=> [\"user\" :user/k]\n"))
             (is (= (values oracle) (values (drop-banner guest)))))))
+      (finally
+        (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
+
+(defn- pipe-all
+  "`pipe`, with stderr in the same stream."
+  [dir input cmd]
+  (let [pb (doto (ProcessBuilder. ^java.util.List cmd)
+             (.directory (io/file dir))
+             (.redirectErrorStream true))
+        p  (.start pb)]
+    (with-open [w (io/writer (.getOutputStream p))] (.write w ^String input))
+    (let [out (slurp (.getInputStream p))]
+      (.waitFor p)
+      out)))
+
+(deftest what-the-guest-reader-adds-at-the-prompt-works-on-both-hosts
+  ;; The session above compares what the two REPLs share. These are the
+  ;; guest's own, found by the Phase 4 review on one host or the other.
+  (let [root (.getCanonicalPath (io/file "."))
+        paths-edn (str "{:paths ["
+                       (str/join " " (map #(pr-str (str root "/" %))
+                                          ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources"]))
+                       "]}")
+        dir (temp-dir)
+        hosts {"Clojure" ["clojure" "-Sdeps" paths-edn "-M" "-e" "(require 'meme.cli) (meme.cli/repl {})"]
+               "Babashka" ["bb" "--config" (str root "/bb.edn") "meme" "repl"]}]
+    (try
+      (doseq [[host cmd] hosts]
+        (testing host
+          (testing "a reader error is shown against the input, with a caret"
+            ;; Under Babashka the exception reaches `:caught` wrapped by SCI,
+            ;; and was taken for an evaluation error: no source line.
+            (let [out (pipe-all dir "+(1 1/)\n2\n" cmd)]
+              (is (str/includes? out "1 | +(1 1/)") out)
+              (is (str/includes? out "=> 2\n") "and the session goes on")))
+          (testing "input that ends inside a form is reported (P4-R11)"
+            (let [out (pipe-all dir "1\n+(1\n" cmd)]
+              (is (str/includes? out "Unclosed call") out)
+              (is (str/includes? out "1 | +(1") out)))
+          (testing "a form after a discard finished on the next line runs (P4-R1)"
+            (let [out (pipe-all dir "#_println(\"a\") #_println(\n  \"b\") println(\"c\")\n" cmd)]
+              (is (str/includes? out "c\n") out)
+              (is (not (str/includes? out "a\n")) out)))))
       (finally
         (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
 

@@ -192,8 +192,9 @@ host, and compared with it (`e2e.load-parity-test`).
   hand: an option parser cannot know that `--platform cljs` after the file
   is not for it.
 - **Where the hosts differ, each is followed.** Babashka binds less around
-  its own loads and prompts after every form; the guest does on Babashka
-  what Babashka does.
+  its own loads, prompts after every form, and reads a top-level `#?@` as
+  `#?` where `load` refuses it; the guest does on Babashka what Babashka
+  does.
 
 Two measured host facts shaped the code and are easy to undo by accident.
 Under Babashka, `*1` and `*e` reach evaluated code only through the host's

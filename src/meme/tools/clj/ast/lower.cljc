@@ -210,7 +210,11 @@
    At the top level a `#?@` that selects a branch — even an empty one — is
    refused, as `load` refuses it: a file is read form by form, and there is
    nothing there to splice into (G6-1). `::top-level` is set by `ast->forms`
-   on that one node and is not passed down."
+   on that one node and is not passed down.
+
+   That is Clojure's rule, and ClojureScript's. Babashka has another, and a
+   guest source run by Babashka follows it (P4-R4): there a top-level `#?@`
+   reads as `#?` does — the branch, as one form."
   [n opts]
   (let [top-level? (::top-level opts)
         opts (dissoc opts ::top-level)
@@ -232,9 +236,10 @@
     (cond
       (nil? hit) []
       (not (:splicing? n)) [v]
-      top-level? (errors/meme-error
-                   "Reader conditional splicing not allowed at the top level."
-                   (:pos n))
+      top-level? #?(:bb [v]
+                    :default (errors/meme-error
+                               "Reader conditional splicing not allowed at the top level."
+                               (:pos n)))
       (sequential? v) (vec v)
       :else (errors/meme-error
               "Splicing reader conditional (#?@) matched a non-sequential value"

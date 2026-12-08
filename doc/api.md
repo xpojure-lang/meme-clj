@@ -400,7 +400,7 @@ The optional `opts` map is forwarded to `stages/run` — useful for callers that
 (m1clj-lang.repl/start opts)
 ```
 
-Start the m1clj REPL: the host's `clojure.main/repl`, reading m1clj syntax. `*1`, `*2`, `*3` and `*e` are set; an `ns` or a `set!(*warn-on-reflection* true)` typed at the prompt holds for the session and ends with it; after an error the rest of the line is still read and evaluated, as in Clojure's REPL. A reader error is shown against the input with a caret; an evaluation error is printed by the host.
+Start the m1clj REPL: the host's `clojure.main/repl`, reading m1clj syntax. `*1`, `*2`, `*3` and `*e` are set; an `ns` or a `set!(*warn-on-reflection* true)` typed at the prompt holds for the session and ends with it; after an error the rest of the line is still read and evaluated, as in Clojure's REPL. A reader error is shown against the input with a caret; an evaluation error is printed by the host. Input that ends inside a form is reported before the session ends. Two things are the guest's own: an unfinished input gets a `  .. ` continuation prompt, and a line that reads to no form (`#_x`) gets a new prompt.
 
 `m1clj-lang.repl/start` is JVM/Babashka only (`m1clj-lang.repl` is a `.clj`
 namespace — there is no shipped ClojureScript REPL entry point). Options:
@@ -437,7 +437,7 @@ Run `.m1clj` files or m1clj source strings.
 
 Read m1clj source string, eval each form, return the last result. A leading `#!` shebang line is trivia, so line numbers count it. The second argument can be an eval function (backward compatible) or an opts map.
 
-It is `load-string` with a different reader. The source's `ns`, and its `set!` of `*warn-on-reflection*`, `*unchecked-math*` or `*data-readers*`, end with it; `*file*` is nil and a var defined from the string reports `NO_SOURCE_FILE`; `*read-eval*` is true. (Babashka's own `load-string` keeps the caller's `*file*` and `*read-eval*`, and so does this, there.) A `#?@` at the top level is an error, as under `load`.
+It is `load-string` with a different reader. The source's `ns`, and its `set!` of `*warn-on-reflection*`, `*unchecked-math*` or `*data-readers*`, end with it; `*file*` is nil and a var defined from the string reports `NO_SOURCE_FILE`; `*read-eval*` is true. (Babashka's own `load-string` keeps the caller's `*file*` and `*read-eval*`, and so does this, there.) A `#?@` at the top level that selects a branch is an error, as under `load` — except under Babashka, which reads it as `#?` (the branch, as one form), and so does this, there. An error raised while reading carries `:file` in its ex-data: the `:file` option, nil for a string.
 
 Options (when passing a map):
 - `:eval` — eval function (default: `eval`; required on CLJS)
@@ -675,7 +675,7 @@ Namespace loader for `.m1clj` files. Intercepts `clojure.core/load` and `clojure
 (meme.loader/uninstall!)  ;; => :uninstalled
 ```
 
-`install!` is idempotent — safe to call multiple times and safe to call concurrently from multiple threads.
+`install!` is idempotent — safe to call multiple times and safe to call concurrently from multiple threads. Each call checks that a call through `clojure.core/load` still reaches the loader, and puts it back if something (`with-redefs`, a patcher restoring an earlier value) took it out.
 
 `uninstall!` restores `clojure.core/load` and `load-file` only while the loader's function is still what they hold. If something patched `load` after `install!`, that patch is left in place and the loader passes calls through until the next `install!`.
 

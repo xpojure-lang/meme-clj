@@ -70,6 +70,23 @@
       (assoc #'*file* (:file source)))
     f))
 
+(defn- naming-the-source
+  "Call `f`, the reading of a piece of this source. An error that locates
+   itself — `:line` in its ex-data — and says nothing of a file is rethrown
+   saying which source it is in: `:file`, nil for a string. A line number
+   means nothing without it once one source loads another, and `meme run`
+   showed a loaded file's error over the script's own line of that number
+   (P4-R6). Only reading is wrapped: what evaluation raises is the
+   program's."
+  [file f]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo e
+         (let [d (ex-data e)]
+           (throw (if (and (:line d) (not (contains? d :file)))
+                    (doto (ex-info (ex-message e) (assoc d :file file) (ex-cause e))
+                      (.setStackTrace (.getStackTrace e)))
+                    e))))))
+
 (defn run-string
   "Split source into top-level units, then for each unit in order: prepare it
    into forms and eval them. Returns the last result.
@@ -106,8 +123,11 @@
          ;; name as dominant — installed in the one file where every eval path
          ;; in the programme meets.
          split-units (or (:split-units opts) (fn [src _opts] [src]))
+         ;; `:expand-forms` belongs to this arm (P4-R2): a `:run-fn` returns
+         ;; what a reader makes, and expanding it was always the loop's part.
+         ;; The pair's units are prepared for `eval` already.
          prepare-unit (or (:prepare-unit opts)
-                          (fn [unit ropts] (:forms (run-fn unit ropts))))]
+                          (fn [unit ropts] (expand-fn (:forms (run-fn unit ropts)) ropts)))]
      ;; A source's own `ns` form must not escape into the caller. Without a
      ;; frame, `(run-file "app.m1clj")` left *ns* pointing at app's namespace
      ;; and every later unqualified resolve in the CALLER resolved there —
@@ -133,8 +153,8 @@
        ;; A unit that yields no forms leaves the volatile alone and so carries
        ;; the previous result forward — `(run-string "42 #_a")` is still 42.
        (let [last-result (volatile! nil)]
-         (doseq [unit (split-units s reader-opts)
-                 form (prepare-unit unit reader-opts)]
+         (doseq [unit (naming-the-source (:file opts) #(doall (split-units s reader-opts)))
+                 form (naming-the-source (:file opts) #(doall (prepare-unit unit reader-opts)))]
            (vreset! last-result (eval-fn form)))
          @last-result))))))
 

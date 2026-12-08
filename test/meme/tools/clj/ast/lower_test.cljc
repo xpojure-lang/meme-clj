@@ -537,3 +537,29 @@
       (is (= [:x] (-> (pratt/parse "#?(:bb 1 :clj 2 :mine :x)" clj-grammar/grammar)
                       (ast-build/cst->ast nil)
                       (ast-lower/ast->forms {:mode :eval :features #{:mine}})))))))
+
+;; ---------------------------------------------------------------------------
+;; P4-R4. A `#?@` at the top level is the host's to judge, and the hosts
+;; differ. Clojure's `load` refuses one that selects a branch. Babashka reads
+;; it as it reads `#?` — the branch, as one form: `bb -e` of `#?@(:clj [1 2])`
+;; is `[1 2]`, of `#?@(:clj (+ 1 2))` is 3. Phase 4 took Clojure's rule for
+;; both, and a `.cljc` script that ran under `bb` stopped under `bb meme run`.
+;; This namespace runs under `bb test-portable`, which is where the `:bb`
+;; branch below is the one that is read.
+;; ---------------------------------------------------------------------------
+
+(deftest a-top-level-splice-is-the-hosts
+  (let [rd (fn [src] (-> (pratt/parse src clj-grammar/grammar)
+                         (ast-build/cst->ast {:mode :eval :features #{:clj}})
+                         (ast-lower/ast->forms {:mode :eval :features #{:clj}})))]
+    #?(:bb (do (is (= [[1 2]] (rd "#?@(:clj [1 2])")))
+               (is (= '[(+ 1 2)] (rd "#?@(:clj (+ 1 2))")))
+               (is (= [[]] (rd "#?@(:clj [])")))
+               (is (= [1 [2] 3] (rd "1 #?@(:clj [2]) 3"))))
+       :default (is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
+                                      #"Reader conditional splicing not allowed at the top level"
+                                      (rd "#?@(:clj [1 2])"))))
+    (testing "no branch: nothing, on every host"
+      (is (= [] (rd "#?@(:cljs [1 2])"))))
+    (testing "inside a collection it splices, on every host"
+      (is (= [[1 2]] (rd "[#?@(:clj [1 2])]"))))))

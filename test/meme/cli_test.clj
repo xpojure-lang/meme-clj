@@ -777,3 +777,67 @@
         (testing "an option run does not know does not reach the reader"
           (is (= :clj (nth (run! {:platform "cljs" :features #{:cljs}}) 4)))))
       (finally (.delete f) (remove-ns 'meme.cli-test.elsewhere)))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 4 adversarial review
+;; ---------------------------------------------------------------------------
+
+(deftest an-option-written-before-the-command-is-still-runs
+  ;; P4-R7. `meme --lang m2clj run f` worked while babashka.cli parsed the
+  ;; line. Parsing `run` by hand started at the token after the FIRST one,
+  ;; and took `m2clj` for the file.
+  (let [argv @#'cli/run-argv
+        parse @#'cli/parse-run-args]
+    (is (= {:lang "m2clj" :file "f" :rest-args []} (parse (argv ["--lang" "m2clj" "run" "f"]))))
+    (is (= {:lang "m2clj" :file "f" :rest-args ["a"]} (parse (argv ["--lang=m2clj" "run" "f" "a"]))))
+    (is (= {:file "f" :rest-args ["run" "x"]} (parse (argv ["run" "f" "run" "x"])))
+        "a later `run` is the program's")
+    (is (= {:file "f" :rest-args []} (parse (argv ["run" "f"]))))))
+
+(deftest run-shows-an-error-against-the-text-it-came-from
+  ;; P4-R6. `run` formatted every error against the script's source. A read
+  ;; error in a file the script loaded was shown with its own line number
+  ;; and the SCRIPT's line of that number underneath.
+  (let [dir (doto (java.io.File/createTempFile "run-err" "") (.delete) (.mkdirs))
+        main (java.io.File. dir "main.m1clj")
+        lib (java.io.File. dir "lib_bad.m1clj")
+        run-err (fn [f] (let [err (java.io.StringWriter.)]
+                          (binding [*err* err]
+                            (try (with-out-str (cli/run {:file (str f)}))
+                                 (catch clojure.lang.ExceptionInfo _ nil)))
+                          (str err)))]
+    (try
+      (spit lib "def(a 1)\ndef(b {:a})\n")
+      (testing "a file the script loads"
+        (spit main (str "println(\"line one of main\")\nprintln(\"line two of main\")\n"
+                        "load-file(" (pr-str (.getAbsolutePath lib)) ")\n"))
+        (let [err (run-err main)]
+          (is (str/includes? err "Map must contain an even number of forms") err)
+          (is (not (str/includes? err "line two of main")) "not the script's line 2")
+          (is (str/includes? err "def(b {:a})") "the loaded file's line 2")
+          (is (str/includes? err (.getAbsolutePath lib)) "and its name")))
+      (testing "a string the script reads: no file, so no line of any file"
+        (spit main "println(\"line one of main\")\nm1clj-lang.run/run-string(\"{:a}\")\n")
+        (let [err (run-err main)]
+          (is (str/includes? err "even number of forms") err)
+          (is (not (str/includes? err "line one of main")))))
+      (testing "the script's own read error is still shown against the script"
+        (spit main "println(\"one\")\ndef(b {:a})\n")
+        (let [err (run-err main)]
+          (is (str/includes? err "2 | def(b {:a})") err)
+          (is (not (str/includes? err (.getAbsolutePath main))) "which the user named")))
+      (finally (doseq [f [main lib dir]] (.delete ^java.io.File f))))))
+
+(deftest run-flushes-what-the-script-printed-before-it-failed
+  ;; P4-R9. `print("partial") throw(…)`: the host shows `partial`. The CLI
+  ;; reported the error and exited with the text still in the buffer.
+  (let [f (java.io.File/createTempFile "run-flush" ".m1clj")
+        sw (java.io.StringWriter.)
+        ;; A writer that holds what it is given until it is flushed.
+        out (java.io.BufferedWriter. sw 8192)]
+    (try
+      (spit f "print(\"partial\")\nthrow(Exception.(\"x\"))\n")
+      (binding [*out* out *err* (java.io.StringWriter.)]
+        (try (cli/run {:file (str f)}) (catch clojure.lang.ExceptionInfo _ nil)))
+      (is (= "partial" (str sw)))
+      (finally (.delete f)))))

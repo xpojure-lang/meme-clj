@@ -22,9 +22,30 @@
 (defonce ^:private original-load-file (atom nil))
 (defonce ^:private installed? (atom false))
 (defonce ^:private extensions-fn (atom nil))
-;; Which of the two vars currently hold this namespace's function somewhere
-;; in their root — at the top, or underneath a patch applied after it.
-(defonce ^:private hooked (atom #{}))
+;; `install!` has to know whether a var still leads to this namespace's
+;; function: at its root, or underneath a patch someone applied later. Book-
+;; keeping cannot say — `with-redefs` around an `install!` takes the function
+;; out again without telling anyone (P4-R3) — so the var is asked. A call for
+;; `probe-path`, made with `*probe*` bound, either arrives here, where it is
+;; answered and goes no further, or it does not.
+(def ^:private ^:dynamic *probe* nil)
+(def ^:private probe-path "/meme/loader/probe__not_a_resource")
+
+(defn- probe?
+  "Is this call `in-the-var?` asking whether we are here?"
+  [path]
+  (and *probe* (= probe-path path) (do (vreset! *probe* true) true)))
+
+(defn- in-the-var?
+  "Does a call through `v`'s root reach `f`, this namespace's function?"
+  [v f]
+  (or (identical? @v f)
+      (let [seen (volatile! false)]
+        (binding [*probe* seen]
+          ;; Not reaching us, the call asks the host for a resource that does
+          ;; not exist: FileNotFoundException, or whatever a patch does.
+          (try (@v probe-path) (catch Throwable _ nil)))
+        @seen)))
 
 ;; ---------------------------------------------------------------------------
 ;; Deprecated-extension warning (one-time per process)
@@ -246,10 +267,12 @@
    `(when-not (= path (first *pending-paths*)))` guard and silently skip the
    real load."
   [& paths]
-  (if-not @installed?
+  (cond
+    (probe? (first paths)) nil
     ;; Uninstalled, but still in the var: someone patched `load` over this
     ;; function, and `uninstall!` left their patch in place (P4-1).
-    (apply @original-load paths)
+    (not @installed?) (apply @original-load paths)
+    :else
     (with-load-tracking
       (fn []
         (let [flush! (fn [pending]
@@ -264,6 +287,10 @@
                 (if (and resource
                          (not (compiled-and-current? (subs resolved 1) resource rel)))
                   (do (flush! pending)
+                      ;; `load` says this itself, for the paths it is given.
+                      (when (some-> (resolve 'clojure.core/*loading-verbosely*) deref)
+                        (printf "(clojure.core/load \"%s\")\n" resolved)
+                        (flush))
                       (warn-deprecated-extension! (str resource))
                       (load-guest-resource! resolved rel resource run-fn)
                       (recur (rest remaining) []))
@@ -280,8 +307,10 @@
    var's `:file` then depended on the directory the caller happened to be in
    (G4-1). This half runs on Babashka too."
   [path]
-  (if-not @installed?
-    (@original-load-file path)
+  (cond
+    (probe? path) nil
+    (not @installed?) (@original-load-file path)
+    :else
     (with-load-tracking
       (fn []
         (let [run-fn (when-let [ext-fn @extensions-fn]
@@ -317,19 +346,18 @@
   (locking install-lock
     (when (compare-and-set! installed? false true)
       (reset! extensions-fn registry/registered-extensions)
-      (capture-load-internals!)
-      ;; A var still hooked from an earlier install — because `uninstall!`
-      ;; found a later patch on top and left it — is not hooked again: its
-      ;; root is that patch, and capturing it as "the original" would make
-      ;; this function its own delegate.
-      (when-not (@hooked :load-file)
-        (reset! original-load-file @#'clojure.core/load-file)
-        (alter-var-root #'clojure.core/load-file (constantly lang-load-file))
-        (swap! hooked conj :load-file))
-      (when-not (or (babashka?) (@hooked :load))
-        (reset! original-load @#'clojure.core/load)
-        (alter-var-root #'clojure.core/load (constantly lang-load))
-        (swap! hooked conj :load))))
+      (capture-load-internals!))
+    ;; Checked on every call, not only the first: `run-string` calls this,
+    ;; so a loader taken out of the var is back by the next run (P4-R3).
+    ;; A var that still leads here — underneath a patch `uninstall!` left in
+    ;; place — is not hooked again: its root is that patch, and capturing it
+    ;; as "the original" would make this function its own delegate.
+    (when-not (in-the-var? #'clojure.core/load-file lang-load-file)
+      (reset! original-load-file @#'clojure.core/load-file)
+      (alter-var-root #'clojure.core/load-file (constantly lang-load-file)))
+    (when-not (or (babashka?) (in-the-var? #'clojure.core/load lang-load))
+      (reset! original-load @#'clojure.core/load)
+      (alter-var-root #'clojure.core/load (constantly lang-load))))
   :installed)
 
 (defn uninstall!
@@ -357,12 +385,10 @@
                         {:reason :active-load
                          :in-flight in-flight}))))
     (when (compare-and-set! installed? true false)
-      (when (and (@hooked :load) (identical? @#'clojure.core/load lang-load))
-        (alter-var-root #'clojure.core/load (constantly @original-load))
-        (swap! hooked disj :load))
-      (when (and (@hooked :load-file) (identical? @#'clojure.core/load-file lang-load-file))
-        (alter-var-root #'clojure.core/load-file (constantly @original-load-file))
-        (swap! hooked disj :load-file)))
+      (when (identical? @#'clojure.core/load lang-load)
+        (alter-var-root #'clojure.core/load (constantly @original-load)))
+      (when (identical? @#'clojure.core/load-file lang-load-file)
+        (alter-var-root #'clojure.core/load-file (constantly @original-load-file))))
     ;; Intentionally do NOT reset original-load, original-load-file, or
     ;; extensions-fn to nil. In-flight callers hold references to lang-load /
     ;; lang-load-file and dereference these atoms to delegate to the original

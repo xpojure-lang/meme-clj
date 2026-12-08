@@ -113,11 +113,20 @@
    ordering change is parity, and it is pinned as such."
   [source opts]
   (let [cst (:cst (stages/step-parse {:source source :opts opts}))]
-    ;; The discards written after the last form ride on the root, not on a
-    ;; node. Each is a unit of its own, so it is read — `#_do(` at the end of
-    ;; the input is unfinished, and `#_{:a 1 :a 2}` an error — and reads to
-    ;; no form.
-    (into (vec cst) (get (meta cst) pratt/skipped-key))))
+    ;; Every top-level discard is a unit of its own, in source order, and
+    ;; reads to no form — `#_do(` at the end of the input is unfinished, and
+    ;; `#_{:a 1 :a 2}` an error. The parser parks a discard on the node that
+    ;; follows it, or on the root when none does; taking them all off is what
+    ;; makes the unit sequence a prefix-stable function of the text. The REPL
+    ;; re-splits a growing input and counts the units it has finished: with
+    ;; a trailing discard a unit and a leading one a passenger, the count
+    ;; pointed past the form typed after `#_x #_(…` + newline (P4-R1).
+    (-> []
+        (into (mapcat (fn [node]
+                        (conj (vec (get node pratt/skipped-key))
+                              (dissoc node pratt/skipped-key))))
+              cst)
+        (into (get (meta cst) pratt/skipped-key)))))
 
 (defn read-unit
   "Lower one top-level CST node to the forms `eval` takes: the reader in
@@ -130,7 +139,8 @@
 
    A unit yields one form, or none: a discard after the last form, a `#?`
    or `#?@` with no matching branch. A `#?@` that selects a branch is
-   refused here, as `load` refuses it at the top level (G6-1).
+   refused here, as `load` refuses it at the top level (G6-1) — or, under
+   Babashka, read as Babashka reads it: the branch, as one form (P4-R4).
 
    Public, with `split-units` above, because the REPL drives the same two
    operations over a growing input buffer. A second implementation there is

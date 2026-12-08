@@ -349,6 +349,24 @@
   []
   (create-ns 'user))
 
+(defn- babashka? [] (some? (System/getProperty "babashka.version")))
+
+(defn- run-error-report
+  "What `run` prints for `e`. An error raised while reading says which
+   source it is in (`meme.tools.run`): the script's is shown against the
+   script, another file's against that file and under its name, a string's
+   against nothing (P4-R6). An error that names no source at all — raised by
+   evaluation, or by a lang whose `:run` is its own — is shown as before."
+  [e source script]
+  (let [data (ex-data e)
+        file (:file data)]
+    (cond
+      (not (contains? data :file)) (errors/format-error e source)
+      (= file script) (errors/format-error e source)
+      (nil? file) (errors/format-error e nil)
+      :else (str "In " file ":\n"
+                 (errors/format-error e (try (slurp file) (catch Exception _ nil)))))))
+
 (defn run
   "Run a guest source file as the host runs a `.clj` file: in `user`, with
    `*file*` the file and `*command-line-args*` what follows it.
@@ -368,22 +386,32 @@
                       (binding [*out* *err*]
                         (println (str "Cannot read file: " file
                                       (when-let [m (ex-message e)] (str " — " m)))))
-                      (cli-exit! 1)))]
+                      (cli-exit! 1)))
+        identity (tools-run/source-identity file)]
     (registry/check-support l lang-name :run)
     (try (binding [*ns* (user-ns)
                    ;; nil, not [], when there are none — as both hosts have it.
                    *command-line-args* (seq rest-args)]
            ;; The file's identity is all the runner is told (M24): a lang's
            ;; `:run` takes text, and loads it as `load-file` would the file.
-           ((:run l) source (tools-run/source-identity file)))
+           ((:run l) source identity))
          ;; Throwable, not Exception: deep user recursion throws
          ;; StackOverflowError (an Error, not an Exception), which would
          ;; otherwise escape as a raw JVM stack dump instead of a formatted
          ;; CLI error. Matches the REPL, which already catches Throwable.
          (catch Throwable e
-           (binding [*out* *err*]
-             (println (errors/format-error e source)))
-           (cli-exit! 1)))))
+           ;; What the script printed before it failed is still its output:
+           ;; both hosts show it (P4-R9).
+           (flush)
+           (let [exit (:babashka/exit (ex-data e))]
+             (if (and (int? exit) (babashka?))
+               ;; Babashka's way for a script to choose its exit code: the
+               ;; message alone on stderr, and that code.
+               (do (binding [*out* *err*] (println (ex-message e)))
+                   (cli-exit! exit))
+               (do (binding [*out* *err*]
+                     (println (run-error-report e source (:file identity))))
+                   (cli-exit! 1))))))))
 
 (defn- repl-starter
   "Resolve the lang and check it has a REPL — the part that can fail with a
@@ -750,6 +778,15 @@
                    " (usage: meme run [--lang name] <file> [args...])"))
         :else (assoc opts :file a :rest-args (vec more))))))
 
+(defn- run-argv
+  "The command line of `run`, without the word `run`. An option may be
+   written before the command — `meme --lang m2clj run f` — and babashka.cli
+   steps over it to find the command, so what precedes the first `run` is
+   kept, not assumed to be nothing (P4-R7)."
+  [args]
+  (let [[before [_run & after]] (split-with #(not= "run" %) args)]
+    (concat before after)))
+
 (def ^:private file-spec
   ;; :restrict true surfaces mistyped flags (`--stdou`, `--lnag`) through the
   ;; :org.babashka/cli error branch in -main instead of silently dropping them.
@@ -779,7 +816,7 @@
       (dispatch
         ;; `run` never reaches babashka.cli, which would take the program's
         ;; flags as its own before any `:fn` saw them: see `parse-run-args`.
-        [{:cmds ["run"] :fn (fn [_] (run (parse-run-args (rest args))))}
+        [{:cmds ["run"] :fn (fn [_] (run (parse-run-args (run-argv args))))}
          {:cmds ["repl"]    :fn (fn [m] (vreset! after (repl-starter (:opts m))))
           :restrict true :spec {:lang {:coerce :string}}}
          (assoc file-spec :cmds ["to-clj"]    :fn (file-cmd to-clj))

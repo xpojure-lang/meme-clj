@@ -438,3 +438,28 @@
           (trun/run-file (str f) opts (fn [_ _] (fn [_src o] (reset! got (select-keys o [:file :source-name])))))
           (is (= {:file (.getAbsolutePath f) :source-name (.getName f)} @got))
           (finally (.delete f)))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 4 adversarial review
+;; ---------------------------------------------------------------------------
+
+(deftest the-legacy-run-fn-still-has-its-forms-expanded
+  ;; P4-R2. `:run-fn` is the old contract: it returns the forms a reader
+  ;; makes, and `:expand-forms` turns them into what `eval` takes. The pair
+  ;; replaced it for sources read in eval mode, which need no expansion, and
+  ;; the expansion went with it — here in Phase 3, in the REPL in Phase 4. A
+  ;; caller still on `:run-fn` then evaluated syntax-quote records.
+  (let [opts {:run-fn (fn [_ _] {:forms [:raw 1]})
+              :expand-forms (fn [forms _] (map #(if (= :raw %) :expanded %) forms))
+              :eval identity}
+        seen (atom [])]
+    (testing "run-string"
+      (trun/run-string "x" (assoc opts :eval #(do (swap! seen conj %) %)))
+      (is (= [:expanded 1] @seen)))
+    (testing "the pair is not expanded: its units are prepared for eval already"
+      (reset! seen [])
+      (trun/run-string "x" {:split-units (fn [s _] [s])
+                            :prepare-unit (fn [_ _] [:raw])
+                            :expand-forms (fn [_ _] (throw (ex-info "not for units" {})))
+                            :eval #(do (swap! seen conj %) %)})
+      (is (= [:raw] @seen)))))

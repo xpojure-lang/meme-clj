@@ -155,9 +155,12 @@
     (let [{:keys [out err]} (session [])]
       (is (= "" err))
       (is (not (str/includes? out "  .. ")))))
-  (testing "EOF after partial unbalanced input ends the REPL without an error"
-    (let [{:keys [out err]} (session ["+(1 2"])]
-      (is (= "" err)))))
+  ;; This asserted silence until P4-R11. Both hosts report input that ends
+  ;; inside a form; see `input-that-ends-inside-a-form-is-reported`.
+  (testing "EOF after partial unbalanced input reports the unfinished form, once"
+    (let [{:keys [err]} (session ["+(1 2"])]
+      (is (= 1 (count (re-seq #"Error:" err))))
+      (is (str/includes? err "Unclosed call")))))
 
 (deftest session-discard-only
   (testing "discard-only input yields no forms, so nothing is printed"
@@ -176,7 +179,9 @@
       (is (not (str/includes? out "discarded"))
           "the line inside the discard must not be evaluated")
       (is (str/includes? out "  .. ") "it is a continuation, not a complete unit")
-      (is (= "" err))))
+      ;; The session ends inside the discard, which is reported (P4-R11).
+      (is (str/includes? err "Unclosed call"))
+      (is (not (str/includes? err "discarded")))))
   (testing "closing the discard discards it — still nothing evaluated"
     (let [{:keys [out err]} (session ["#_do(" "println(\"discarded\"))"])]
       (is (not (str/includes? out "discarded")))
@@ -187,7 +192,8 @@
   (testing "other unfinished shapes inside a discard continue too"
     (doseq [src ["#_[" "#_{" "#_#_do("]]
       (let [{:keys [out err]} (session [src])]
-        (is (= "" err) src)
+        ;; Unfinished when the session ends, and reported as that (P4-R11).
+        (is (re-find #"Unclosed|Unexpected end of input" err) src)
         (is (str/includes? out "  .. ") src)))))
 
 (deftest session-malformed-reports-immediately
@@ -479,3 +485,55 @@
       (ns-unmap 'user 'prelude-var)))
   (testing ":banner is printed once, first"
     (is (str/starts-with? (:out (user-session-with ["1"] {:banner "hello"})) "hello\nuser=> 1\n"))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 4 adversarial review
+;; ---------------------------------------------------------------------------
+
+(deftest a-discard-that-spans-lines-does-not-cost-the-form-after-it
+  ;; P4-R1. The reader counted the units it had finished and re-split the
+  ;; input when a line was added. A discard written after the last form was
+  ;; a unit of its own; once the next line put a form after it, it rode on
+  ;; that form instead, the count pointed one unit too far, and the form was
+  ;; never evaluated. Every top-level discard is a unit now, wherever it is.
+  (testing "the form after two discards, the second finished on the next line"
+    (let [{:keys [out err]} (user-session ["#_println(\"a\") #_println(" "  \"b\") println(\"c\")"])]
+      (is (= "" err))
+      (is (str/includes? out "c\nnil"))
+      (is (not (str/includes? out "a")))
+      (is (not (str/includes? out "b")))))
+  (testing "1 #_2 #_⏎3 4 5 is 1 4 5, as in Clojure"
+    (is (= "user=> 1\n  .. 4\n5\nuser=> "
+           (:out (user-session ["1 #_2 #_" "3 4 5"])))))
+  (testing "a discard is read once: its error is reported once, and the form after it still runs"
+    (let [{:keys [out err]} (user-session ["#_{:a 1 :a 2} println(\"after\")"])]
+      (is (= 1 (count (re-seq #"Duplicate key" err))))
+      (is (str/includes? out "after")))))
+
+(deftest the-legacy-run-fn-still-has-its-forms-expanded-at-the-prompt
+  ;; P4-R2, the REPL half: `meme.tools.repl/start` with `:run-fn`.
+  (let [lines (atom ["x"])
+        out (with-out-str
+              (binding [*ns* (the-ns 'user)]
+                (meme.tools.repl/start
+                 {:run-fn (fn [_ _] {:forms [:raw]})
+                  :expand-forms (fn [forms _] (map #(if (= :raw %) :expanded %) forms))
+                  :read-line (fn [] (let [l (first @lines)] (swap! lines rest) l))})))]
+    (is (str/includes? out ":expanded"))
+    (is (not (str/includes? out ":raw")))))
+
+(deftest input-that-ends-inside-a-form-is-reported
+  ;; P4-R11. Both hosts say so — "EOF while reading" — and then leave. The
+  ;; guest left without a word, and a piped script that ended mid-form
+  ;; looked like one that had run.
+  (let [{:keys [out err]} (user-session ["1" "+(1"])]
+    (is (str/starts-with? out "user=> 1\nuser=>   .. "))
+    (is (re-find #"(?i)unclosed|expected|EOF" err) err)
+    (is (str/includes? err "+(1") "shown against the input")))
+
+(deftest a-read-error-thrown-again-is-shown-against-its-own-input
+  ;; P4-R11. `throw(*e)` after a read error raised the same exception, and
+  ;; it was formatted against the line that threw it again.
+  (let [{:keys [err]} (user-session ["+(1 1/)" "throw(*e)"])]
+    (is (= 2 (count (re-seq #"1 \| \+\(1 1/\)" err))) err)
+    (is (not (str/includes? err "1 | throw(*e)")))))

@@ -297,6 +297,44 @@ under `load`, `load-file` and `load-string`.*
   is left in place now, and the loader's function passes calls through
   until the next `install!`.
 
+From the adversarial review of Phase 4:
+
+- **The REPL dropped a form typed after a discard that spanned lines**
+  (P4-R1). `#_println("a") #_println(` then `"b") println("c")` evaluated
+  nothing; `1 #_2 #_` then `3 4 5` gave `1 5`. A discard after the last form
+  was a unit of its own, and rode on the next form once a line added one;
+  the reader's count of finished units then pointed one too far. Every
+  top-level discard is a unit of its own now.
+- **A legacy `:run-fn` has its forms expanded again** (P4-R2), in
+  `meme.tools.run/run-string` and `meme.tools.repl/start`. The
+  `:split-units` / `:prepare-unit` pair is unaffected.
+- **The loader comes back after being taken out of the var** (P4-R3).
+  `with-redefs` around anything that installs the loader — `run-string`
+  does — restores `load` to its earlier value. The loader then counted as
+  installed and was not there; `install!`, and `uninstall!` + `install!`,
+  both left it so. `install!` now checks, on every call, whether a call
+  through the var reaches it.
+- **Under Babashka a top-level `#?@` reads as Babashka reads it** (P4-R4):
+  the branch, as one form. Phase 4 had applied Clojure's refusal to both
+  hosts, and a `.cljc` script that ran under `bb` stopped under
+  `bb meme run`. On Clojure and ClojureScript it is still refused.
+- **`meme run` shows an error against the text it came from** (P4-R6). A
+  read error in a file the script loaded was printed with the script's own
+  line of that number underneath. Read errors now carry `:file` in their
+  ex-data (nil for a string), set by `meme.tools.run/run-string`; the CLI
+  shows the script's against the script, another file's against that file
+  under its name, and a string's without a source line.
+- **`meme --lang m2clj run f` works again** (P4-R7): an option written
+  before the command.
+- **`meme run` flushes what the script printed before it failed, and under
+  Babashka honours `:babashka/exit`** (P4-R9), as `bb x.clj` does.
+- **REPL** (P4-R11): input that ends inside a form is reported, as both
+  hosts report it, where the session ended silently; a read error thrown
+  again (`throw(*e)`) is shown against the input it was read from; under
+  Babashka a read error is shown with its source line and caret again — it
+  arrives wrapped by SCI and was printed as an evaluation error.
+  `(require 'guest.ns :verbose)` prints its `(clojure.core/load …)` line.
+
 *Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode. The
 runner, the REPL and the loader read with `:mode :eval`: the reader selects
 reader-conditional branches and expands syntax-quotes as it lowers each node,

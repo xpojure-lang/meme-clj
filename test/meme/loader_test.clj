@@ -597,3 +597,54 @@
           (alter-var-root #'clojure.core/load (constantly before))
           (remove-ns 'test-meme-ns.greeter)
           (dosync (alter @#'clojure.core/*loaded-libs* disj 'test-meme-ns.greeter)))))))
+
+(deftest the-loader-comes-back-when-it-was-taken-out-of-the-var
+  ;; P4-R3. `with-redefs` around anything that installs the loader — and
+  ;; `run-string` does — restores `load` to its value from before, which is
+  ;; not the loader's. The loader was then installed by its own account and
+  ;; absent from the var, `install!` was a no-op, and `uninstall!` +
+  ;; `install!` did not help either: the first left the var alone because it
+  ;; did not hold the loader, the second because it believed it still did.
+  ;; `install!` now asks the var: a call sent through its root either reaches
+  ;; this namespace's function or it does not.
+  (let [gone! (fn []
+                (remove-ns 'test-meme-ns.greeter)
+                (dosync (alter @#'clojure.core/*loaded-libs* disj 'test-meme-ns.greeter)))
+        loads? (fn [] (gone!)
+                 (try (require 'test-meme-ns.greeter) :loads
+                      (catch java.io.FileNotFoundException _ :fails)))]
+    (loader/uninstall!)
+    (let [clojures @#'clojure.core/load]
+      (try
+        (with-redefs [clojure.core/load (fn [& paths] (apply clojures paths))]
+          (loader/install!)
+          (is (= :loads (loads?)) "inside, installed"))
+        (is (identical? clojures @#'clojure.core/load) "with-redefs put Clojure's back")
+        (testing "install! notices it is not in the var and goes back in"
+          (is (= :installed (loader/install!)))
+          (is (= :loads (loads?))))
+        (testing "back in, it comes out again: the var is Clojure's own after uninstall!"
+          (loader/uninstall!)
+          (is (identical? clojures @#'clojure.core/load))
+          (is (= :fails (loads?))))
+        (testing "and uninstall! + install! is a way back too"
+          (with-redefs [clojure.core/load (fn [& paths] (apply clojures paths))]
+            (loader/install!))
+          (loader/uninstall!)
+          (is (identical? clojures @#'clojure.core/load))
+          (loader/install!)
+          (is (= :loads (loads?))))
+        (finally
+          (alter-var-root #'clojure.core/load (constantly clojures))
+          (loader/install!)
+          (gone!))))))
+
+(deftest a-verbose-require-names-a-guest-load-too
+  ;; P4-R11. `(require 'x :verbose)` prints `(clojure.core/load "/x")` from
+  ;; inside `load`, which a guest path never reached.
+  (remove-ns 'test-meme-ns.greeter)
+  (dosync (alter @#'clojure.core/*loaded-libs* disj 'test-meme-ns.greeter))
+  (let [out (with-out-str (require 'test-meme-ns.greeter :verbose))]
+    (is (str/includes? out "(clojure.core/load \"/test_meme_ns/greeter\")") out))
+  (remove-ns 'test-meme-ns.greeter)
+  (dosync (alter @#'clojure.core/*loaded-libs* disj 'test-meme-ns.greeter)))
