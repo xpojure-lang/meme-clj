@@ -150,7 +150,9 @@ Two consequences are deliberate:
   survives as the *degenerate* case of the pair: the whole source as one
   already-prepared unit. It is expressed that way, rather than as an
   `(if incremental? …)` branch, so there is exactly one loop in the one
-  function every eval path in the programme passes through.
+  function every file-eval path in the programme passes through. (The
+  REPL has no loop of its own: the host's loop calls the same pair, one
+  unit per form it asks for.)
 - **Failure ordering matches `clojure.core/load`.** An error raised while
   reading form N now fires after forms 1..N-1 have run their side effects.
   Measured: this parser is error-tolerant, so `parse` itself throws only
@@ -159,6 +161,46 @@ Two consequences are deliberate:
   during the per-unit read. Clojure behaves identically — `(load-string
   "(println 1)" + a newline + "(foo")` prints 1 and then throws.
 
+
+## Evaluation is `load`, and the REPL is the host's
+
+A `.m1clj` file should behave as the equivalent `.clj` file does under
+`load`: nobody reads a guest language's documentation to find out what
+`*file*` is. So the runtime paths are not designed; they are copied from the
+host, and compared with it (`e2e.load-parity-test`).
+
+- **One load context.** `Compiler.load` pushes a fixed set of thread
+  bindings around a source: `*ns*`, `*warn-on-reflection*`,
+  `*unchecked-math*`, `*data-readers*`, `*read-eval*`, `*file*` and the
+  source name. `meme.tools.run/with-load-context` is that list, written
+  once, and `run-string`, `run-file` and both loader branches load inside
+  it. There were four hand-written frames, each a different subset, and the
+  missing vars were live defects: a guest file's `set!` of
+  `*unchecked-math*` changed its caller's arithmetic.
+- **Each path has its own oracle.** `run-string` is `load-string` (a string
+  has no file: `*file*` is nil), `run-file` and the loader's `load-file`
+  are `load-file` (the absolute path), the loader's `require` is `require`
+  (the classpath-relative name). The loader also makes `RT.load`'s choice
+  between a compiled class and its source.
+- **The REPL is `clojure.main/repl` with a guest `:read`**, not a loop of
+  our own. The host's loop keeps `*1`/`*2`/`*3`/`*e`, isolates the session's
+  bindings and reads on after an error; a hand-rolled loop had to rediscover
+  each of those and had not. The host asks `:read` for one form at a time,
+  which is exactly the incremental order the runner needs.
+- **`meme run` is the host's runner.** It starts in `user`, and everything
+  after the script's path is the program's — which is why `run` is parsed by
+  hand: an option parser cannot know that `--platform cljs` after the file
+  is not for it.
+- **Where the hosts differ, each is followed.** Babashka binds less around
+  its own loads and prompts after every form; the guest does on Babashka
+  what Babashka does.
+
+Two measured host facts shaped the code and are easy to undo by accident.
+Under Babashka, `*1` and `*e` reach evaluated code only through the host's
+default `:eval`, so the REPL passes `:eval` on only when the caller supplies
+one; and a `clojure.main/repl` started inside a `try … catch` never sets
+`*e`, so the CLI resolves the REPL inside its error handler and starts it
+after.
 
 ## Centralized value resolution (meme.tools.clj.resolve)
 

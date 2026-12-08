@@ -179,6 +179,7 @@ differ between guests.
 | ID | Requirement | Status |
 |----|-------------|--------|
 | RE1 | Read m1clj input, eval as Clojure, print result | Done |
+| RE1a | The REPL is the host's `clojure.main/repl` with a guest reader: `*1`/`*2`/`*3`/`*e`, session-local bindings, reading on after an error | Done |
 | RE2 | Multi-line input: wait for balanced brackets and parens | Done |
 | RE3 | Run via `bb meme` | Done |
 
@@ -186,7 +187,7 @@ differ between guests.
 
 | ID | Requirement | Status |
 |----|-------------|--------|
-| C1 | `meme run <file>` — run a .m1clj file | Done |
+| C1 | `meme run [--lang name] <file> [args...]` — run a guest file as the host runs a `.clj` file: in `user`, `*file*` bound, everything after the file is `*command-line-args*` | Done |
 | C2 | `meme repl` — start interactive REPL | Done |
 | C3a | `meme to-clj <file\|dir>` — convert .m1clj files to .clj | Done |
 | C3b | `meme to-m1clj <file\|dir>` — convert .clj/.cljc/.cljs files to .m1clj | Done |
@@ -391,7 +392,7 @@ m1clj rules inside. No opaque regions.
 | ID | Requirement | Status |
 |----|-------------|--------|
 | PL3 | Lang registration: `lang/register!`, `lang/resolve-by-extension`, `lang/resolve-lang` | Done |
-| PL4 | CLI auto-detects guest language from file extension; `run-file` does the same when a `:resolve-lang-for-path` resolver is injected (the CLI wires this to `meme.registry`) | Done |
+| PL4 | CLI auto-detects guest language from file extension; `run-file` does the same when a `:resolve-lang-for-path` resolver is injected | Done |
 | PL5 | `run-string` accepts `:prelude` | Done |
 | PL6 | Pluggable parser: `:parser` option in `step-parse` for guest language parsers | Done |
 | PL8 | Stage contract: spec validation at stage boundaries | Removed — contract validation was deleted during pipeline unification to the scanlet-parselet architecture |

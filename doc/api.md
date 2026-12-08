@@ -400,14 +400,14 @@ The optional `opts` map is forwarded to `stages/run` — useful for callers that
 (m1clj-lang.repl/start opts)
 ```
 
-Start the m1clj REPL. Reads m1clj syntax, evaluates as Clojure, prints results.
+Start the m1clj REPL: the host's `clojure.main/repl`, reading m1clj syntax. `*1`, `*2`, `*3` and `*e` are set; an `ns` or a `set!(*warn-on-reflection* true)` typed at the prompt holds for the session and ends with it; after an error the rest of the line is still read and evaluated, as in Clojure's REPL. A reader error is shown against the input with a caret; an evaluation error is printed by the host.
 
 `m1clj-lang.repl/start` is JVM/Babashka only (`m1clj-lang.repl` is a `.clj`
 namespace — there is no shipped ClojureScript REPL entry point). Options:
 - `:read-line` — custom line reader function (default: `read-line`)
-- `:eval` — custom eval function (default: `eval`)
+- `:eval` — custom eval function (default: the host REPL's own). Under Babashka, `*1` and `*e` are visible only to the default.
 - `:resolve-keyword` — function to resolve `::` keywords at read time (default resolves aliases via the current namespace)
-- `:prelude` — vector of forms to eval before the first user input (e.g., guest language standard library)
+- `:prelude` — vector of forms to eval before the first prompt (e.g., guest language standard library)
 
 `:resolve-symbol` is automatically injected (matching Clojure's syntax-quote resolution, inlined in `m1clj-lang.run`) unless explicitly provided.
 
@@ -420,7 +420,7 @@ user=> map(inc [1 2 3])
 (2 3 4)
 ```
 
-The prompt shows the current namespace (e.g., `user=>`).
+The prompt shows the current namespace (e.g., `user=>`). `meme repl` starts in `user`.
 
 
 ## m1clj-lang.run
@@ -437,10 +437,13 @@ Run `.m1clj` files or m1clj source strings.
 
 Read m1clj source string, eval each form, return the last result. A leading `#!` shebang line is trivia, so line numbers count it. The second argument can be an eval function (backward compatible) or an opts map.
 
+It is `load-string` with a different reader. The source's `ns`, and its `set!` of `*warn-on-reflection*`, `*unchecked-math*` or `*data-readers*`, end with it; `*file*` is nil and a var defined from the string reports `NO_SOURCE_FILE`; `*read-eval*` is true. (Babashka's own `load-string` keeps the caller's `*file*` and `*read-eval*`, and so does this, there.) A `#?@` at the top level is an error, as under `load`.
+
 Options (when passing a map):
 - `:eval` — eval function (default: `eval`; required on CLJS)
 - `:resolve-keyword` — function to resolve `::` keywords at read time. Pass one to override the default; see below.
 - `:prelude` — vector of forms to eval before user code (e.g., guest language standard library)
+- `:file`, `:source-name` — the source's path and name, when the text came from a file. Bound to `*file*` and to the name stack frames show. `run-file`, the loader and the CLI pass them.
 
 On JVM/Babashka, both `:resolve-symbol` and `:resolve-keyword` are automatically injected unless explicitly provided: `meme.tools.clj.run/default-resolve-symbol` matches Clojure's syntax-quote resolution, and `meme.tools.clj.run/default-resolve-keyword` matches its `LispReader` — `::name` against the live `*ns*`, `::alias/name` through `ns-aliases`, and an unregistered alias throws `Invalid token: ::alias/name`. Evaluation is incremental (one top-level form read, then evaluated, then the next), so a file's own `ns` is in effect for the `::` keywords below it.
 
@@ -457,12 +460,12 @@ On JVM/Babashka, both `:resolve-symbol` and `:resolve-keyword` are automatically
 (m1clj-lang.run/run-file path opts)
 ```
 
-Read and eval a `.m1clj` file. Returns the last result. Uses `slurp` internally (JVM/Babashka only). Second argument follows the same convention as `run-string`.
+Read and eval a `.m1clj` file, as `load-file` does: `*file*` is the file's absolute path, a var defined in it reports that path and its line, and a stack frame of its code names the file. Returns the last result. Uses `slurp` internally (JVM/Babashka only). Second argument follows the same convention as `run-string`.
 
 By default runs the file as m1clj and installs `meme.loader` so `require`/`load-file` of `.m1clj` namespaces work from within. Optional opts:
 
 - `:install-loader?` — default `true`. Pass `false` to skip installing the loader (for hosts that own their own `clojure.core/load` interception).
-- `:resolve-lang-for-path` — `(fn [path opts] → run-fn-or-nil)` for extension-based lang dispatch. When non-nil return value handles the file; otherwise falls through to m1clj. The CLI wires this to `meme.registry`.
+- `:resolve-lang-for-path` — `(fn [path opts] → run-fn-or-nil)` for extension-based lang dispatch. When non-nil return value handles the file; otherwise falls through to m1clj. The returned function is called with the source and opts holding `:file` and `:source-name`. (The CLI does not use this option: it resolves the lang itself and calls its `:run`.)
 
 ```clojure
 ;; Default — always runs as m1clj
@@ -586,8 +589,8 @@ Unified CLI for the toolkit. JVM/Babashka only.
 
 | Command | Description |
 |---------|-------------|
-| `meme run <file>` | Run a `.m1clj` file |
-| `meme repl` | Start the m1clj REPL |
+| `meme run [--lang name] <file> [args...]` | Run a guest file as the host runs a `.clj` file: it starts in `user`, `*file*` is the file, and everything after the file's path is the program's — `*command-line-args*`, verbatim (nil when there is none). `--lang` goes before the file; any other option there is an error. |
+| `meme repl [--lang name]` | Start the REPL, in `user` |
 | `meme to-clj <file\|dir>` | Convert `.m1clj` files to `.clj` (in-place). Alias: `from-meme`. |
 | `meme to-m1clj <file\|dir>` | Convert `.clj`/`.cljc`/`.cljs` files to `.m1clj`. Alias: `from-clj`. |
 | `meme to-m2clj <file\|dir>` | Convert `.clj`/`.cljc`/`.cljs` files to `.m2clj` (m2clj guest; bare-paren list syntax). |
@@ -674,6 +677,8 @@ Namespace loader for `.m1clj` files. Intercepts `clojure.core/load` and `clojure
 
 `install!` is idempotent — safe to call multiple times and safe to call concurrently from multiple threads.
 
+`uninstall!` restores `clojure.core/load` and `load-file` only while the loader's function is still what they hold. If something patched `load` after `install!`, that patch is left in place and the loader passes calls through until the next `install!`.
+
 `uninstall!` throws `ex-info` with `{:reason :active-load, :in-flight N}` if any thread — including the calling thread — is currently inside a lang-load when uninstall is requested. This prevents tearing down the `clojure.core/load`/`load-file` overrides while another thread is still dispatching through them. `install!` and `uninstall!` serialize on a shared monitor, so concurrent calls are safe.
 
 ### What gets intercepted
@@ -686,6 +691,10 @@ Namespace loader for `.m1clj` files. Intercepts `clojure.core/load` and `clojure
 **Automatic installation:** `m1clj-lang.run/run-string`, `run-file`, and `m1clj-lang.repl/start` install the loader by default. The CLI (`bb meme run`, `bb meme repl`) goes through these, so the loader is up before any user code runs. Opt out with `:install-loader? false` (e.g. when embedding the toolkit in a host that owns its own `clojure.core/load` interception).
 
 **Precedence:** the search goes host extension by host extension, in Clojure's own order — `.clj`, then `.cljc` — and within one host extension a guest source beats the native one. So `my/ns.m1clj` beats `my/ns.clj`, a native `my/ns.clj` beats `my/ns.m1cljc` (as `.clj` beats `.cljc` in Clojure), and a `.m1cljs` source — hosted by `.cljs` — is never loaded on the JVM. Each guest extension's host extension comes from its lang map's `:host-extensions`.
+
+**The load context.** A guest source is loaded inside the thread bindings `Compiler.load` pushes (`meme.tools.run/with-load-context`): its `ns` and its `set!` of a compiler var end with it, and `*file*` is the classpath-relative name under `require` and the absolute path under `load-file`, as for a `.clj` file. A lang's `:run` receives `{:file … :source-name …}` as its opts.
+
+**Compiled classes.** When a `<ns>__init.class` newer than the guest source is on the classpath, the class is loaded and the source is not read — `RT.load`'s rule.
 
 **Babashka limitation:** Babashka's SCI interpreter does not dispatch `require` through `clojure.core/load`, so `require` of `.m1clj` namespaces is JVM-only. `load-file` works on both platforms. For Babashka projects that need `require`, use `meme transpile` to precompile `.m1clj` to `.clj`.
 
