@@ -351,21 +351,46 @@
 
 (defn- babashka? [] (some? (System/getProperty "babashka.version")))
 
+(defn- compiler-exception?
+  "Is `e` what a failed load throws on the JVM? By name: Babashka reads this
+   file too, and has no such class."
+  [e]
+  (= "clojure.lang.Compiler$CompilerException" (.getName (class e))))
+
 (defn- run-error-report
-  "What `run` prints for `e`. An error raised while reading says which
-   source it is in (`meme.tools.run`): the script's is shown against the
-   script, another file's against that file and under its name, a string's
-   against nothing (P4-R6). An error that names no source at all — raised by
-   evaluation, or by a lang whose `:run` is its own — is shown as before."
+  "What `run` prints for `e`.
+
+   On the JVM a failed load throws a CompilerException around the error, as
+   `Compiler.load` does (D-9). One around a guest reader's error is opened,
+   and the error shown as below. Any other is the host's to word, and is
+   printed as `clojure.main` prints it for a `.clj` script: a runtime error
+   with the function, file and line it was raised at.
+
+   An error raised while reading says which source it is in
+   (`meme.tools.run`): the script's is shown against the script, another
+   file's against that file and under its name, a string's against nothing
+   (P4-R6). An error that names no source at all — raised by a lang whose
+   `:run` is its own, or by evaluation under Babashka, which does not wrap —
+   is shown against the script."
   [e source script]
-  (let [data (ex-data e)
+  (let [wrapped (when (compiler-exception? e) (ex-cause e))
+        guest-read-error (when (and wrapped
+                                    (= :read-source (:clojure.error/phase (ex-data e)))
+                                    (:line (ex-data wrapped)))
+                           wrapped)
+        shown (or guest-read-error e)
+        data (ex-data shown)
         file (:file data)]
     (cond
-      (not (contains? data :file)) (errors/format-error e source)
-      (= file script) (errors/format-error e source)
-      (nil? file) (errors/format-error e nil)
+      (and (compiler-exception? e) (not guest-read-error))
+      (str/trimr ((requiring-resolve 'clojure.main/ex-str)
+                  ((requiring-resolve 'clojure.main/ex-triage) (Throwable->map e))))
+
+      (not (contains? data :file)) (errors/format-error shown source)
+      (= file script) (errors/format-error shown source)
+      (nil? file) (errors/format-error shown nil)
       :else (str "In " file ":\n"
-                 (errors/format-error e (try (slurp file) (catch Exception _ nil)))))))
+                 (errors/format-error shown (try (slurp file) (catch Exception _ nil)))))))
 
 (defn run
   "Run a guest source file as the host runs a `.clj` file: in `user`, with

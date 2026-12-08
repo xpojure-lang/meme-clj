@@ -73,10 +73,13 @@
 
 (deftest eval-fn-exception-propagates
   (testing "an exception from :eval is surfaced, not swallowed"
-    (let [boom (fn [_] (throw (ex-info "boom" {:from :eval-fn})))]
-      (is (thrown-with-msg?
-            clojure.lang.ExceptionInfo #"boom"
-            (trun/run-string "a" (assoc base-opts :eval boom)))))))
+    (let [boom (fn [_] (throw (ex-info "boom" {:from :eval-fn})))
+          e (try (trun/run-string "a" (assoc base-opts :eval boom)) nil
+                 (catch clojure.lang.Compiler$CompilerException e e))]
+      ;; As `Compiler.load` surfaces it (D-9): wrapped, phase `:execution`.
+      (is (= :execution (:clojure.error/phase (ex-data e))))
+      (is (= "boom" (ex-message (ex-cause e))))
+      (is (= {:from :eval-fn} (ex-data (ex-cause e)))))))
 
 (deftest eval-fn-throw-mid-sequence-halts-remaining
   (testing "when :eval throws on form N, forms after N are not evaluated"
@@ -280,12 +283,15 @@
     ;; the Clojure-surface parser turns out to be error-tolerant and defers
     ;; nearly everything to the per-unit read.
     (let [evaled (atom [])]
-      (is (thrown-with-msg?
-            clojure.lang.ExceptionInfo #"bad syntax"
-            (trun/run-string "a\nb" {:split-units (fn [_ _] (throw (ex-info "bad syntax" {})))
-                                     :prepare-unit stub-prepare-unit
-                                     :expand-forms identity-expand
-                                     :eval (fn [f] (swap! evaled conj f) f)})))
+      (let [e (try (trun/run-string "a\nb" {:split-units (fn [_ _] (throw (ex-info "bad syntax" {})))
+                                            :prepare-unit stub-prepare-unit
+                                            :expand-forms identity-expand
+                                            :eval (fn [f] (swap! evaled conj f) f)})
+                   nil
+                   (catch clojure.lang.Compiler$CompilerException e e))]
+        ;; As `Compiler.load` throws a reader's error (D-9).
+        (is (= :read-source (:clojure.error/phase (ex-data e))))
+        (is (= "bad syntax" (ex-message (ex-cause e)))))
       (is (= [] @evaled)))))
 
 (deftest run-string-unit-yielding-no-forms-keeps-previous-result

@@ -191,6 +191,18 @@ host, and compared with it (`e2e.load-parity-test`).
   after the script's path is the program's — which is why `run` is parsed by
   hand: an option parser cannot know that `--platform cljs` after the file
   is not for it.
+- **A failed load throws what `Compiler.load` throws** (D-9): a
+  `CompilerException` around the error — phase `:read-source` for a
+  reader's, `:execution` for one a form raised, with the source's path and
+  the position `load` reports. That position is where the form *before* the
+  failing one ended, not where the error was raised; it is copied, not
+  improved, because what an embedder or an editor does with a failed
+  `load-file` must not depend on the file's extension. The line a user
+  wants is in the cause's stack trace, and `meme run` prints it from there,
+  through `clojure.main/ex-triage`, word for word as `clojure -M x.clj`
+  does. A guest reader's error is the one thing `run` words itself: the
+  toolkit's message with the source line and a caret says more than the
+  host's `Syntax error reading source at (…)`.
 - **Where the hosts differ, each is followed.** Babashka binds less around
   its own loads, prompts after every form, and reads a top-level `#?@` as
   `#?` where `load` refuses it; the guest does on Babashka what Babashka

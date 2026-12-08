@@ -76,8 +76,8 @@
    saying which source it is in: `:file`, nil for a string. A line number
    means nothing without it once one source loads another, and `meme run`
    showed a loaded file's error over the script's own line of that number
-   (P4-R6). Only reading is wrapped: what evaluation raises is the
-   program's."
+   (P4-R6). Only reading is named: what evaluation raises is the program's,
+   and `executing` says where."
   [file f]
   (try (f)
        (catch clojure.lang.ExceptionInfo e
@@ -86,6 +86,67 @@
                     (doto (ex-info (ex-message e) (assoc d :file file) (ex-cause e))
                       (.setStackTrace (.getStackTrace e)))
                     e))))))
+
+;; ---------------------------------------------------------------------------
+;; What a failed load throws (D-9)
+;; ---------------------------------------------------------------------------
+;;
+;; `Compiler.load` lets nothing out but a `CompilerException`. One raised by
+;; the compiler passes as it is. An error of the reader becomes one with
+;; phase `:read-source`, at the reader's position. Anything else — whatever
+;; a form raised when it ran — becomes one with phase `:execution`, at the
+;; position where the form BEFORE it ended, and with the source's path. The
+;; error itself is the cause. That is where a `.clj` file's runtime error
+;; gets a file and a line from; a guest file's had neither.
+;;
+;; The JVM only. Babashka's loads do not wrap, and SCI has no such class.
+
+(def ^:private compiler-exception-class
+  (when-not babashka? (Class/forName "clojure.lang.Compiler$CompilerException")))
+
+(def ^:private compiler-exception-ctor
+  ;; Reached by reflection because this file is read by Babashka too, where
+  ;; the class does not resolve.
+  (when compiler-exception-class
+    (.getConstructor ^Class compiler-exception-class
+                     (into-array Class [String Integer/TYPE Integer/TYPE
+                                        (Class/forName "clojure.lang.Symbol")
+                                        (Class/forName "clojure.lang.Keyword")
+                                        Throwable]))))
+
+(defn- as-load-throws
+  "Call `f`; rethrow what it throws as `Compiler.load` would have thrown it:
+   wrapped, unless it is a CompilerException already. `pos-of` gives the
+   `{:line :col}` to report for an exception."
+  [phase file pos-of f]
+  (if-not compiler-exception-ctor
+    (f)
+    (try (f)
+         (catch Throwable e
+           (throw (if (instance? compiler-exception-class e)
+                    e
+                    (let [pos (pos-of e)]
+                      (.newInstance ^java.lang.reflect.Constructor compiler-exception-ctor
+                                    (object-array [file
+                                                   (int (or (:line pos) 0))
+                                                   (int (or (:col pos) 0))
+                                                   nil phase e])))))))))
+
+(defn- reading
+  "Call `f`, the reading of a piece of the source that begins at `pos`. What
+   it throws says which source it is in (`naming-the-source`) and is thrown
+   as `load` throws a reader's error: phase `:read-source`, at the error's
+   own position when it has one."
+  [file pos f]
+  (as-load-throws :read-source file
+                  (fn [e] (let [d (ex-data e)] (if (:line d) d pos)))
+                  #(naming-the-source file f)))
+
+(defn- executing
+  "Call `f`, the evaluation of a form of the source. What it throws is thrown
+   as `load` throws it: phase `:execution`, at `pos`."
+  [file pos f]
+  (as-load-throws :execution file (constantly pos) f))
 
 (defn run-string
   "Split source into top-level units, then for each unit in order: prepare it
@@ -103,7 +164,16 @@
      :eval          — eval fn (default: eval)
      :prelude       — vector of forms to eval before user code
      :file          — the source's path, when it has one. Bound to `*file*`.
-     :source-name   — its name. See `with-load-context`."
+     :source-name   — its name. See `with-load-context`.
+     :unit-position — (fn [unit] → {:line :col}), where a unit begins in
+                      the source, counting what is written before it that
+                      is not whitespace. Optional; 1:1 without it.
+
+   On the JVM, what a failed load throws is what `Compiler.load` throws: a
+   `CompilerException` whose cause is the error. `:clojure.error/phase` is
+   `:read-source` for an error of the reader and `:execution` for one a form
+   raised; `:clojure.error/source` is `:file`. See `as-load-throws`. The
+   prelude is the caller's code and is not wrapped."
   ([s opts]
    ;; State the predicate, do not just state the conclusion: relaxing this to
    ;; drop the `:run-fn` arm turns `run-string-requires-run-fn` from a passing
@@ -152,10 +222,26 @@
        ;; it. `clojure.core/load` has no such trap and neither does this.
        ;; A unit that yields no forms leaves the volatile alone and so carries
        ;; the previous result forward — `(run-string "42 #_a")` is still 42.
-       (let [last-result (volatile! nil)]
-         (doseq [unit (naming-the-source (:file opts) #(doall (split-units s reader-opts)))
-                 form (naming-the-source (:file opts) #(doall (prepare-unit unit reader-opts)))]
-           (vreset! last-result (eval-fn form)))
+       (let [last-result (volatile! nil)
+             file (:file opts)
+             start {:line 1 :col 1}
+             unit-position (or (:unit-position opts) (constantly nil))
+             ;; Where the form now being read began: where the one before it
+             ;; ended, whitespace skipped. That, and not the form's own
+             ;; position, is what `Compiler.load` reports when the form
+             ;; throws — `LINE_BEFORE`. A unit that reads to no form (a
+             ;; discard, a conditional with no branch) does not move it, as
+             ;; the host's reader goes on to the next form in the same call.
+             before (volatile! nil)]
+         (doseq [unit (reading file start #(doall (split-units s reader-opts)))]
+           (when-not @before
+             (vreset! before (or (unit-position unit) start)))
+           (let [pos @before
+                 forms (reading file pos #(doall (prepare-unit unit reader-opts)))]
+             (when (seq forms)
+               (vreset! before nil)
+               (doseq [form forms]
+                 (vreset! last-result (executing file pos #(eval-fn form)))))))
          @last-result))))))
 
 (defn run-file

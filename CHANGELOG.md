@@ -233,6 +233,28 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   and `unsupported?`, which stood for a literal with no value; there is no
   such literal now.
 
+- **A failed load throws what `Compiler.load` throws** (D-9). A guest
+  load let an error out as it was raised: `meme run` printed `Error: boom`
+  with no file or line, and code catching what `load-file` throws caught
+  nothing. **Changed, breaking for embedders:** on the JVM, `run-string`,
+  `run-file`, and `require` and `load-file` of a guest file throw a
+  `clojure.lang.Compiler$CompilerException` whose cause is the error —
+  `:clojure.error/phase` `:execution` for an error a form raised,
+  `:read-source` for one of the reader, with the source's path and the
+  position `load` reports. Code that caught `ExceptionInfo` from
+  `run-string` now finds it at `(ex-cause e)`; the toolkit's read error
+  keeps its `:line`, `:col` and `:file` there. Compared with `load-string`
+  over 19 failing sources — class, ex-data, cause — and with `load-file`,
+  `load-string` and `require` in the load-parity gate, which gains five
+  probes. `meme run` words such a failure as `clojure.main` does —
+  `Execution error (ExceptionInfo) at user/f (app.m1clj:3).` and the
+  message — identical to the host's output for the `.clj` twin. A guest
+  reader's error is still shown against the source with a caret.
+  `meme.tools.run/run-string` takes `:unit-position`, and
+  `meme.tools.clj.run/unit-position` is public. Babashka's loads do not
+  wrap and neither does a guest load there; `bb meme run` still prints
+  `Error: boom`.
+
 *Phase 6 of the 2026-09-26 remediation — where the host has the semantic,
 it is the host's.*
 

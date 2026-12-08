@@ -452,6 +452,16 @@ On JVM/Babashka, both `:resolve-symbol` and `:resolve-keyword` are automatically
 ;=> 43
 ```
 
+**What a failed load throws.** On the JVM, what `load-string` throws: a `clojure.lang.Compiler$CompilerException` whose cause is the error.
+
+| The failure | `:clojure.error/phase` | `:clojure.error/line`, `/column` | The cause |
+|---|---|---|---|
+| A form raised an error when it ran | `:execution` | where the form before it ended — whitespace skipped, a comment or a `#_` not | the error, untouched |
+| The source could not be read | `:read-source` | where the reader says | the toolkit's error: `:line`, `:col` and `:file` in its `ex-data` |
+| The compiler refused a form | the compiler's own (`:compile-syntax-check`, `:macro-syntax-check`, …) | the compiler's | the compiler's |
+
+`:clojure.error/source` is `:file` when one was passed, and absent for a string. A load inside a load is not wrapped twice. The `:prelude` is the caller's code and is not wrapped. So an embedder gets at the program's error with `(ex-cause e)`, and `(-> e Throwable->map clojure.main/ex-triage clojure.main/ex-str)` words it as the Clojure REPL would — which is what `meme run` prints. Babashka's own loads do not wrap, and neither does this, there: the error arrives as it was raised.
+
 ### run-file
 
 ```clojure

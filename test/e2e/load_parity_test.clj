@@ -6,7 +6,9 @@
    numbers, namespace and result. `Compiler.load` pushes bindings for `*ns*`,
    `*file*`, `*warn-on-reflection*`, `*unchecked-math*`, `*data-readers*` and
    `*read-eval*`, and reads forms carrying `:line`/`:column`; each case below
-   probes one of those clauses.
+   probes one of those clauses. And it throws one thing, a CompilerException
+   around whatever went wrong (D-9): five cases probe its class, phase,
+   position, source and cause.
 
    Each case is a `.clj` fixture and its m1clj twin, laid out on the same
    lines. Clojure loads the first three ways — `load-file`, `load-string`,
@@ -58,7 +60,28 @@
    ;; The dynamic-vars fixture again, loaded from a thread with no binding
    ;; frames: `load` establishes the frame `set!` needs.
    :raw-thread         ["(ns NS)\n(set! *unchecked-math* true)\n"
-                        "ns(NS)\nset!(*unchecked-math* true)\n"]})
+                        "ns(NS)\nset!(*unchecked-math* true)\n"]
+   ;; What a load THROWS (D-9). `Compiler.load` wraps whatever a form raises
+   ;; in a CompilerException: phase `:execution`, the source's path, and the
+   ;; position where the form before it ended — whitespace skipped, a
+   ;; comment or a `#_` not. Here that is the `do`, at 4:3.
+   :runtime-error      ["(ns NS)\n\n(defn f [] (throw (ex-info \"boom\" {:k 1})))\n  (do (f))\n"
+                        "ns(NS)\n\ndefn(f [] throw(ex-info(\"boom\" {:k 1})))\n  do(f())\n"]
+   ;; … and here the comment, at 3:3: two lines above the form that throws.
+   :runtime-error-after-comment
+   ["(ns NS)\n(def a 1)\n  ;; why\n\n  #_(x) (do (throw (Error. \"e\")))\n"
+    "ns(NS)\ndef(a 1)\n  ;; why\n\n  #_x() do(throw(Error.(\"e\")))\n"]
+   ;; A `def`'s init is evaluated by the compiler's own `eval`, which wraps
+   ;; it itself: at the init's position, and under the source's NAME.
+   :runtime-error-in-def ["(ns NS)\n(def b\n    (throw (ex-info \"boom\" {})))\n"
+                          "ns(NS)\ndef(b\n    throw(ex-info(\"boom\" {})))\n"]
+   :macro-error        ["(ns NS)\n(defmacro m [] (throw (ex-info \"in macro\" {})))\n\n (m)\n"
+                        "ns(NS)\ndefmacro(m [] throw(ex-info(\"in macro\" {})))\n\n m()\n"]
+   ;; A source that cannot be read: phase `:read-source`. Where, and in what
+   ;; words, is each reader's own; that it is a CompilerException naming the
+   ;; source is not.
+   :read-error         ["(ns NS)\n(def a [1 2\n"
+                        "ns(NS)\ndef(a [1 2\n"]})
 
 (def ^:private oracles
   "guest path → the Clojure path it must agree with."
@@ -116,6 +139,14 @@
            d (some #(let [d (ex-data %)] (when (or (:clojure.error/line d) (:line d)) d)) chain)]
        {:line (or (:clojure.error/line d) (:line d))
         :source (:clojure.error/source d)}))
+   (defn thrown-facts [^Throwable e]
+     (let [d (ex-data e) c (.getCause e)]
+       {:class (.getName (class e))
+        :phase (:clojure.error/phase d) :line (:clojure.error/line d) :column (:clojure.error/column d)
+        :source (:clojure.error/source d) :symbol (:clojure.error/symbol d)
+        :message (.getMessage e)
+        :cause-class (some-> c class .getName) :cause-message (some-> c .getMessage)
+        :cause-data (some-> c ex-data)}))
    (defn load-by [probe path]
      (let [file (fixture-file probe path)]
        (case path
@@ -135,6 +166,10 @@
            :ns-after (do (load-by probe path) (str *ns*))
            :result (load-by probe path)
            :compile-error (try (load-by probe path) :no-error (catch Throwable e (error-facts e)))
+           (:runtime-error :runtime-error-after-comment :runtime-error-in-def :macro-error)
+           (try (load-by probe path) :no-error (catch Throwable e (thrown-facts e)))
+           :read-error (try (load-by probe path) :no-error
+                            (catch Throwable e (select-keys (thrown-facts e) [:class :phase :source])))
            :file-binding (do (load-by probe path) @(v 'file))
            :stack-frame (do (load-by probe path)
                             (try ((v 'f)) :no-throw
@@ -149,7 +184,9 @@
                          (deref p 60000 :timeout))))))
    (prn (into (sorted-map)
               (for [probe [:var-meta :dynamic-vars :ns-after :result :compile-error :file-binding
-                           :stack-frame :read-eval :raw-thread]
+                           :stack-frame :read-eval :raw-thread
+                           :runtime-error :runtime-error-after-comment :runtime-error-in-def
+                           :macro-error :read-error]
                     path [:load-file :guest-load-file :guest-run-file
                           :load-string :guest-run-string
                           :require :guest-require]]

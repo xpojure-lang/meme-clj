@@ -128,6 +128,33 @@
               cst)
         (into (get (meta cst) pratt/skipped-key)))))
 
+(defn- leftmost-token
+  "The token a CST node begins with. A node's tokens are its direct values;
+   its children are nodes or vectors of them, and only the first of a vector
+   can come first."
+  [node]
+  (let [candidates (keep (fn [v]
+                           (cond
+                             (and (map? v) (:offset v)) v
+                             (and (map? v) (:node v)) (leftmost-token v)
+                             (and (vector? v) (map? (first v)) (:node (first v)))
+                             (leftmost-token (first v))))
+                         (vals node))]
+    (when (seq candidates)
+      (apply min-key :offset candidates))))
+
+(defn unit-position
+  "`{:line :col}` of where a unit begins, as `Compiler.load` counts it: the
+   first thing written after the form before it that is not whitespace — a
+   comment, a `#_`, or the unit's own first token. `load` reports a form's
+   runtime error there (D-9)."
+  [node]
+  (when-let [tok (leftmost-token node)]
+    (select-keys (or (first (remove #(#{:whitespace :newline} (:type %))
+                                    (:trivia/before tok)))
+                     tok)
+                 [:line :col])))
+
 (defn read-unit
   "Lower one top-level CST node to the forms `eval` takes: the reader in
    `:eval` mode, which selects reader-conditional branches and expands
@@ -161,6 +188,7 @@
   [opts reader-opts]
   {:split-units split-units
    :prepare-unit read-unit
+   :unit-position unit-position
    ;; For the prelude, which is given as forms and may hold tooling records.
    :expand-forms stages/expand-syntax-quotes
    :reader-opts reader-opts

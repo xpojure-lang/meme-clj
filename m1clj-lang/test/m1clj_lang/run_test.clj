@@ -10,6 +10,14 @@
 ;; run-string
 ;; ---------------------------------------------------------------------------
 
+(defn- load-error
+  "The error a failed load is about. `run-string` throws what `Compiler.load`
+   throws (D-9): a CompilerException, with the error as its cause. Anything
+   else escapes, and fails the test that called this."
+  [f]
+  (try (f) nil
+       (catch clojure.lang.Compiler$CompilerException e (ex-cause e))))
+
 (deftest run-string-single-form
   (testing "evaluates a single form and returns the result"
     (is (= 3 (run/run-string "+(1 2)")))))
@@ -341,26 +349,26 @@
 (deftest read-error-fires-after-earlier-forms-have-run
   (testing "a malformed reader conditional in form 2 does not un-run form 1"
     (let [seen (atom [])]
-      (is (thrown-with-msg? Exception #"even number of forms"
-                            (run/run-string "a() #?(:clj)"
-                                            {:eval (fn [f] (swap! seen conj f) f)
-                                             :install-loader? false})))
+      (is (re-find #"even number of forms"
+                   (ex-message (load-error #(run/run-string "a() #?(:clj)"
+                                                            {:eval (fn [f] (swap! seen conj f) f)
+                                                             :install-loader? false})))))
       (is (= '[(a)] @seen))))
   (testing "and neither does an unclosed delimiter — also a read error here"
     (let [seen (atom [])]
-      (is (thrown-with-msg? Exception #"Unclosed call"
-                            (run/run-string "a()\nfoo("
-                                            {:eval (fn [f] (swap! seen conj f) f)
-                                             :install-loader? false})))
+      (is (re-find #"Unclosed call"
+                   (ex-message (load-error #(run/run-string "a()\nfoo("
+                                                            {:eval (fn [f] (swap! seen conj f) f)
+                                                             :install-loader? false})))))
       (is (= '[(a)] @seen)))))
 
 (deftest split-time-error-fires-before-anything-runs
   (testing "the one error class the parser raises itself stops the whole source"
     (let [seen (atom [])
           deep (str "a()\n" (apply str (repeat 5000 "(")) "x")]
-      (is (thrown-with-msg? Exception #"nesting depth"
-                            (run/run-string deep {:eval (fn [f] (swap! seen conj f) f)
-                                                  :install-loader? false})))
+      (is (re-find #"nesting depth"
+                   (ex-message (load-error #(run/run-string deep {:eval (fn [f] (swap! seen conj f) f)
+                                                                  :install-loader? false})))))
       (is (= [] @seen)))))
 
 ;; ---------------------------------------------------------------------------
@@ -395,8 +403,7 @@
   ;; value baked into compiled code. Measured against the oracle: Clojure
   ;; resolves through ns-aliases ONLY, and throws otherwise.
   (testing "message and position match clojure.core's wording"
-    (let [e (try (run/run-string "ns(review.strict)\n  ::nosuch/kw" {:install-loader? false})
-                 (catch clojure.lang.ExceptionInfo e e))]
+    (let [e (load-error #(run/run-string "ns(review.strict)\n  ::nosuch/kw" {:install-loader? false}))]
       (is (= "Invalid token: ::nosuch/kw (line 2, col 3)" (ex-message e)))
       ;; `:file nil`: an error raised while reading says which source it is
       ;; in, and a string is none (P4-R6).
@@ -411,8 +418,9 @@
   (testing "a loaded namespace that is not aliased throws too — measured parity"
     ;; (read-string "::clojure.string/x") throws in Clojure even with
     ;; clojure.string loaded. Aliases are the only resolution path.
-    (is (thrown-with-msg? Exception #"Invalid token: ::clojure\.string/x"
-                          (run/run-string "::clojure.string/x" {:install-loader? false}))))
+    (is (re-find #"Invalid token: ::clojure\.string/x"
+                 (ex-message (load-error #(run/run-string "::clojure.string/x"
+                                                          {:install-loader? false}))))))
   (remove-ns 'review.strict))
 
 (deftest namespaced-map-unknown-alias-does-not-leak-the-probe  ; Q1
@@ -421,8 +429,7 @@
   ;; resolver the probe's own spelling would surface in the diagnostic.
   ;; Clojure has a separate message for this position; so do we.
   (testing "the message names the alias, not the synthetic ::alias/_ probe"
-    (let [e (try (run/run-string "#::nosuch{:a 1}" {:install-loader? false})
-                 (catch clojure.lang.ExceptionInfo e e))]
+    (let [e (load-error #(run/run-string "#::nosuch{:a 1}" {:install-loader? false}))]
       (is (re-find #"^Unknown auto-resolved namespace alias: nosuch" (ex-message e)))
       (is (not (re-find #"::nosuch/_" (ex-message e))))
       (is (= "nosuch" (:alias (ex-data e))))))
@@ -508,11 +515,11 @@
     (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
                           (read-string "#_::nosuch/kw 42"))))
   (testing "and so does the toolkit — the discard is read, then dropped"
-    (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
-                          (run/run-string "#_::nosuch/kw 42" {:install-loader? false}))))
+    (is (re-find #"Invalid token: ::nosuch/kw"
+                 (ex-message (load-error #(run/run-string "#_::nosuch/kw 42" {:install-loader? false}))))))
   (testing "outside a discard the two agree"
-    (is (thrown-with-msg? Exception #"Invalid token: ::nosuch/kw"
-                          (run/run-string "::nosuch/kw" {:install-loader? false}))))
+    (is (re-find #"Invalid token: ::nosuch/kw"
+                 (ex-message (load-error #(run/run-string "::nosuch/kw" {:install-loader? false}))))))
   (testing "a WELL-FORMED discard is still discarded, not evaluated"
     (is (= 42 (run/run-string "#_::nosuch 42" {:install-loader? false})))
     (is (= 42 (run/run-string "#_throw(ex-info(\"boom\" {})) 42"
@@ -777,8 +784,8 @@
           m1)))
   (testing "an unquote no backtick consumes is still an error"
     (doseq [src ["~x" "~@xs" "`~~x" "[~x]"]]
-      (is (thrown-with-msg? Exception #"no matching enclosing syntax-quote"
-                            (run/run-string src))
+      (is (re-find #"no matching enclosing syntax-quote"
+                   (ex-message (load-error #(run/run-string src))))
           src))))
 
 ;; ---------------------------------------------------------------------------
@@ -812,9 +819,10 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest an-error-after-a-shebang-reports-its-own-line
-  (let [d (try (run/run-string "#!/usr/bin/env bb\n+(1 1)\n#{1 1}") nil
-               (catch Exception e (ex-data e)))]
-    (is (= 3 (:line d)))))
+  (let [e (try (run/run-string "#!/usr/bin/env bb\n+(1 1)\n#{1 1}") nil
+               (catch Exception e e))]
+    (is (= 3 (:clojure.error/line (ex-data e))) "where the load says it failed")
+    (is (= 3 (:line (ex-data (ex-cause e)))) "and where the reader does")))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar (V2, 2026-12-07 review). `#()` lowered to `(fn …)`, and `fn` resolves
@@ -889,3 +897,81 @@
     (testing "a var of something that is not a symbol is the compiler's error, as in Clojure"
       (is (thrown? Throwable (run/run-string "#'[a]" {:install-loader? false}))))
     (finally (remove-ns 'scar.p6.varquote))))
+
+;; ---------------------------------------------------------------------------
+;; Scar (D-9, decided 2026-12-08). A guest load let a form's error out as it
+;; was raised: `meme run` printed `Error: boom`, where the host prints the
+;; function, the file and the line, and an embedder catching what `load-string`
+;; throws caught nothing. `Compiler.load` throws a CompilerException around
+;; every error; a guest load now throws the same one.
+;;
+;; The table is read by both sides. What is compared is the exception's class
+;; and its whole ex-data — phase, line, column, source — and the cause.
+;; ---------------------------------------------------------------------------
+
+(defn- failure-facts [f]
+  (try (f) :no-error
+       (catch Throwable e
+         {:class (class e) :data (ex-data e) :message (ex-message e)
+          :cause-class (some-> (ex-cause e) class)
+          :cause-message (some-> (ex-cause e) ex-message)})))
+
+(deftest a-failed-load-throws-what-compiler-load-throws
+  (doseq [[m1 clj]
+          [;; where the form before it ended, not where it threw
+           ["do(throw(Error.(\"e\")))"                    "(do (throw (Error. \"e\")))"]
+           ["def(a 1)\n\n  let([x 1]\n throw(Error.(\"e\")))" "(def a 1)\n\n  (let [x 1]\n (throw (Error. \"e\")))"]
+           ["defn(f [] throw(Error.(\"e\")))\n\n f()"     "(defn f [] (throw (Error. \"e\")))\n\n (f)"]
+           ["1\n[throw(Error.(\"e\"))]"                   "1\n[(throw (Error. \"e\"))]"]
+           ["1\n {:a throw(Error.(\"e\"))}"               "1\n {:a (throw (Error. \"e\"))}"]
+           ["1\n @delay(throw(Error.(\"e\")))"            "1\n @(delay (throw (Error. \"e\")))"]
+           ["1\n  assert(false)"                          "1\n  (assert false)"]
+           ["1\n  require('no.such.ns.d9)"                "1\n  (require 'no.such.ns.d9)"]
+           ["1\n  Long/parseLong(\"x\")"                  "1\n  (Long/parseLong \"x\")"]
+           ;; whitespace is skipped — commas are whitespace — and nothing else
+           ["1 , ,\n ,  do(throw(Error.(\"e\")))"         "1 , ,\n ,  (do (throw (Error. \"e\")))"]
+           ["1\n ;; why\n\ndo(throw(Error.(\"e\")))"      "1\n ;; why\n\n(do (throw (Error. \"e\")))"]
+           ["1\n  #_x \n do(throw(Error.(\"e\")))"        "1\n  #_x \n (do (throw (Error. \"e\")))"]
+
+           [";; first\ndo(throw(Error.(\"e\")))"          ";; first\n(do (throw (Error. \"e\")))"]
+           ["\n\n   do(throw(Error.(\"e\")))"             "\n\n   (do (throw (Error. \"e\")))"]
+           ;; what the compiler's own `eval` wraps passes as it is
+           ["def(x\n  throw(Error.(\"e\")))"              "(def x\n  (throw (Error. \"e\")))"]
+           ["1\n  undefined-fn-d9()"                      "1\n  (undefined-fn-d9)"]
+           ["defmacro(m9 [] throw(Error.(\"e\")))\n m9()" "(defmacro m9 [] (throw (Error. \"e\")))\n (m9)"]
+           ;; a load inside a load: the inner failure, not wrapped again
+           ["1\n load-string(\"\\n\\n(do (throw (Error. \\\"e\\\")))\")"
+            "1\n (load-string \"\\n\\n(do (throw (Error. \\\"e\\\")))\")"]
+           ;; any Throwable
+           ["defn(so9 [] so9())\n do(so9())"              "(defn so9 [] (so9))\n (do (so9))"]]]
+    (testing m1
+      (is (= (binding [*ns* (the-ns 'user)] (failure-facts #(load-string clj)))
+             (binding [*ns* (the-ns 'user)] (failure-facts #(run/run-string m1))))))))
+
+(deftest a-failed-load-names-its-source
+  (testing "with a path: `:clojure.error/source`, as `load-file` has it"
+    (let [e (try (run/run-string "1\n do(throw(ex-info(\"boom\" {:k 1})))"
+                                 {:file "/tmp/d9/x.m1clj" :source-name "x.m1clj"})
+                 (catch clojure.lang.Compiler$CompilerException e e))]
+      (is (= #:clojure.error{:phase :execution :line 2 :column 2 :source "/tmp/d9/x.m1clj"}
+             (ex-data e)))
+      (is (= "boom" (ex-message (ex-cause e))))
+      (is (= {:k 1} (ex-data (ex-cause e))) "the program's error is the cause, untouched")))
+  (testing "a reader's error: phase `:read-source`, at the error's position"
+    (let [e (try (run/run-string "def(a 1)\n\n  {:a}" {:file "/tmp/d9/x.m1clj"})
+                 (catch clojure.lang.Compiler$CompilerException e e))]
+      (is (= #:clojure.error{:phase :read-source :line 3 :column 3 :source "/tmp/d9/x.m1clj"}
+             (ex-data e)))
+      (is (= {:line 3 :col 3 :file "/tmp/d9/x.m1clj"}
+             (select-keys (ex-data (ex-cause e)) [:line :col :file]))
+          "the toolkit's error, with its own data, is the cause")))
+  (testing "the forms above a failure have run, and the ones below have not"
+    (let [seen (atom [])]
+      (is (thrown? clojure.lang.Compiler$CompilerException
+                   (run/run-string "a()\nboom()\nc()"
+                                   {:eval (fn [f] (swap! seen conj f)
+                                            (when (= '(boom) f) (throw (ex-info "x" {}))))})))
+      (is (= '[(a) (boom)] @seen))))
+  (testing "the prelude is the caller's code and is not wrapped"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"in prelude"
+                          (run/run-string "1" {:prelude ['(throw (ex-info "in prelude" {}))]})))))

@@ -828,6 +828,50 @@
           (is (not (str/includes? err (.getAbsolutePath main))) "which the user named")))
       (finally (doseq [f [main lib dir]] (.delete ^java.io.File f))))))
 
+(deftest run-reports-a-runtime-error-as-the-host-does
+  ;; D-9. `meme run` printed `Error: boom` for an error a form raised: no
+  ;; file, no line. `clojure -M x.clj` prints where. The load now throws what
+  ;; `Compiler.load` throws, and `run` words it as `clojure.main` does.
+  (let [dir (doto (java.io.File/createTempFile "run-rt" "") (.delete) (.mkdirs))
+        main (java.io.File. dir "main_d9.m1clj")
+        twin (java.io.File. dir "main_d9.clj")
+        lib (java.io.File. dir "lib_d9.m1clj")
+        run-err (fn [f] (let [err (java.io.StringWriter.)]
+                          (binding [*err* err]
+                            (try (with-out-str (cli/run {:file (str f)}))
+                                 (catch clojure.lang.ExceptionInfo _ nil)))
+                          (str/trim (str err))))
+        host-says (fn [f] (try (binding [*ns* (the-ns 'user)] (load-file (str f))) nil
+                               (catch Throwable e
+                                 (str/trim (clojure.main/ex-str
+                                            (clojure.main/ex-triage (Throwable->map e)))))))]
+    (try
+      (testing "a runtime error: the function, the file and the line it was raised at"
+        (spit main "def(a 1)\n\ndefn(f-d9 [] throw(ex-info(\"boom\" {:k 1})))\n  do(f-d9())\n")
+        (spit twin "(def a 1)\n\n(defn f-d9 [] (throw (ex-info \"boom\" {:k 1})))\n  (do (f-d9))\n")
+        (let [err (run-err main)]
+          (is (= "Execution error (ExceptionInfo) at user/f-d9 (main_d9.m1clj:3).\nboom" err))
+          (is (= (str/replace (host-says twin) ".clj:" ".m1clj:") err)
+              "word for word what the host prints for the `.clj` twin")))
+      (testing "a compile error: the host's words, and its location"
+        (spit main "def(a 1)\n\n  undefined-fn-d9(1)\n")
+        (spit twin "(def a 1)\n\n  (undefined-fn-d9 1)\n")
+        (let [err (run-err main)]
+          (is (str/starts-with? err "Syntax error compiling at (") err)
+          (is (str/includes? err "main_d9.m1clj:3:3") err)
+          (is (= (-> (host-says twin) (str/replace "main_d9.clj" "main_d9.m1clj")) err))))
+      (testing "a runtime error in a file the script loads: that file's name and line"
+        (spit lib "def(b 1)\ndefn(g-d9 [] throw(ex-info(\"in lib\" {})))\n\ng-d9()\n")
+        (spit main (str "def(a 1)\nload-file(" (pr-str (.getAbsolutePath lib)) ")\n"))
+        (let [err (run-err main)]
+          (is (= "Execution error (ExceptionInfo) at user/g-d9 (lib_d9.m1clj:2).\nin lib" err))))
+      (testing "a read error is still shown against the text, with the caret"
+        (spit main "println(\"one\")\ndef(b {:a})\n")
+        (let [err (run-err main)]
+          (is (str/includes? err "2 | def(b {:a})") err)
+          (is (str/includes? err "Map must contain an even number of forms") err)))
+      (finally (doseq [f [main twin lib dir]] (.delete ^java.io.File f))))))
+
 (deftest run-flushes-what-the-script-printed-before-it-failed
   ;; P4-R9. `print("partial") throw(…)`: the host shows `partial`. The CLI
   ;; reported the error and exited with the text still in the buffer.
