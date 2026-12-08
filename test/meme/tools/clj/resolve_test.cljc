@@ -4,7 +4,8 @@
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.resolve :as resolve]
-            [meme.tools.clj.values :as values]))
+            [meme.tools.clj.values :as values]
+            #?(:cljs [cljs.reader :as cljs-reader])))
 
 ;; ---------------------------------------------------------------------------
 ;; Numbers
@@ -615,3 +616,44 @@
      (is (= "#\"a\"" (values/emit-regex-str (re-pattern "a"))))
      (testing "a flag Clojure cannot write is not written"
        (is (= "#\"(?i)a\"" (values/emit-regex-str (js/RegExp. "a" "gi")))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 6, H13: on ClojureScript `#inst` is `cljs.reader`'s.
+;;
+;; The resolver built the instant with `(js/Date. s)`, which is JavaScript's
+;; date parser and not the reader's: a timestamp with no offset is LOCAL
+;; time there (UTC in Clojure and in `cljs.reader`), the 30th of February
+;; is the 1st of March, `"1"` is the year 2001, and `#inst 0` is the epoch.
+;; One source, two instants, depending on the machine's time zone.
+;; `cljs.reader/read-date` validates every field and is what ClojureScript
+;; itself reads `#inst` with.
+;; ---------------------------------------------------------------------------
+
+#?(:cljs
+   (deftest an-inst-literal-is-cljs-readers
+     (let [rd (fn [mode src] (first (clj-parser/clj->forms src {:mode mode})))
+           outcome (fn [f] (try [:ok (.getTime (f))] (catch :default _ [:error])))]
+       (doseq [s ["2020-01-01" "2020-01-01T00:00:00" "2020-01-01T00:00:00Z" "2020-01-01T12:30:00.123+02:00"
+                  "2020" "2020-06" "2020-02-29" "2019-02-29" "2020-02-30" "2020-13-01" "2020-01-01T24:00:00"
+                  "1" "" "x" "2020-01-01 00:00:00" "2020-1-1"]
+               mode [:tooling :eval]]
+         (testing (str mode " " (pr-str s))
+           (is (= (outcome #(cljs-reader/read-date s))
+                  (outcome #(rd mode (str "#inst " (pr-str s))))))))
+       (testing "a timestamp with no offset is UTC, whatever the machine's zone"
+         (is (= 1577836800000 (.getTime (rd :tooling "#inst \"2020-01-01T00:00:00\"")))))
+       (testing "only a string"
+         (doseq [src ["#inst 0" "#inst :a" "#inst [2020]" "#inst nil"]]
+           (is (thrown? js/Error (rd :tooling src)) src)
+           (is (thrown? js/Error (rd :eval src)) src)))
+       (testing "the error names its place once"
+         (let [msg (try (rd :tooling "[1\n #inst \"2020-02-30\"]") (catch :default e (ex-message e)))]
+           (is (re-find #"2020-02-30" msg))
+           (is (= 1 (count (re-seq #"line 2" msg))) msg))))))
+
+#?(:cljs
+   (deftest a-uuid-literal-is-cljs-readers
+     (let [rd (fn [src] (first (clj-parser/clj->forms src)))]
+       (is (= (cljs-reader/read-uuid "ABCDEF00-0000-0000-0000-000000000000")
+              (rd "#uuid \"ABCDEF00-0000-0000-0000-000000000000\"")))
+       (is (thrown? js/Error (rd "#uuid 1"))))))

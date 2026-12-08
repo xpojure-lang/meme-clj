@@ -252,6 +252,14 @@ it is the host's.*
   case-sensitive. A regex literal is now `re-pattern`'s, which lifts a
   leading `(?flags)` into the RegExp's flags, and the printer writes them
   back as that group.
+- **ClojureScript: `#inst` and `#uuid` are `cljs.reader`'s** (H13). `#inst`
+  went through `js/Date.`, JavaScript's date parser: a timestamp with no
+  offset was local time, so one source was two instants in two time zones.
+  **Changed:** `#inst "2020-01-01T00:00:00"` is UTC, as in Clojure;
+  `#inst "2020-02-30"`, `#inst "1"` and `#inst 0` are errors, where they
+  read as the 1st of March, the year 2001 and the epoch; `#uuid` takes only
+  a string and lower-cases it. `meme.tools.clj.resolve` now requires
+  `cljs.reader` on ClojureScript.
 
 *Phase 4 of the 2026-09-26 remediation — evaluation is `clojure.core/load`
 with a different reader. A guest source now behaves as its Clojure twin does

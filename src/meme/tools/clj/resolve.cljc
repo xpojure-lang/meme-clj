@@ -3,7 +3,8 @@
    All resolution is native — no delegation to read-string."
   (:require [meme.tools.clj.errors :as errors]
             [meme.tools.clj.forms :as forms]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            #?(:cljs [cljs.reader :as cljs-reader])))
 
 ;; ---------------------------------------------------------------------------
 ;; String resolution — process escape sequences natively
@@ -853,26 +854,27 @@
                 :else (errors/meme-error (str "No reader function for tag " tag)
                                          (assoc loc :type :m1clj/unresolved-tag :tag tag)))))
        :cljs (cond
-               ;; #inst — ISO 8601 string → js/Date
+               ;; `#inst` and `#uuid` are `cljs.reader`'s, the readers
+               ;; ClojureScript itself has for them (H13). `(js/Date. s)` is
+               ;; JavaScript's date parser, not a reader: a timestamp with no
+               ;; offset is local time there, the 30th of February is the 1st
+               ;; of March, `"1"` is a year and `0` is the epoch. `read-date`
+               ;; validates each field and reads an offset-less timestamp as
+               ;; UTC, as Clojure does; both refuse what is not a string.
+               ;; `read-uuid` is as permissive about the string as
+               ;; `cljs.core/uuid` — the JVM's `UUID/fromString` is stricter.
                (= tag 'inst)
-               (try (let [d (js/Date. value)]
-                      (if (js/isNaN (.getTime d))
-                        (errors/meme-error
-                          (str "Invalid #inst value: " (pr-str value)) loc)
-                        d))
+               (try (cljs-reader/read-date value)
                     (catch :default e
                       (errors/meme-error
-                        (str "Tagged literal #inst reader threw: " (.-message e))
+                        (str "Invalid #inst " (pr-str value) " — " (.-message e))
                         (assoc loc :cause e))))
 
-               ;; #uuid — produce cljs.core/UUID via the uuid factory.
-               ;; Matches cljs.core/uuid's permissive behaviour (no strict
-               ;; format check); JVM's UUID/fromString validates strictly.
                (= tag 'uuid)
-               (try (cljs.core/uuid value)
+               (try (cljs-reader/read-uuid value)
                     (catch :default e
                       (errors/meme-error
-                        (str "Tagged literal #uuid reader threw: " (.-message e))
+                        (str "Invalid #uuid " (pr-str value) " — " (.-message e))
                         (assoc loc :cause e))))
 
                strict?
