@@ -25,7 +25,8 @@
 | G6 | Landed between Phases 1 and 2: the structural differential gate (item below) | `037d794` |
 | 2 | Landed: a discard is trivia (I2: H4, H5, M1, M2, M4, R6, C4, D4 and H1's residual, G1-1, G1-2), M6, M13, the I3 census in build; C5 closed ahead of Phase 7; its adversarial review's findings closed (Phase 2 item 9 below) | `bc4e90b` I2, `501bc9c` M13, `937cb96` I3, `ed8f066` review |
 | 3 | Landed: evaluation is a mode of lowering (I1b: C3, M16, M17 by decision D-3, AST-12, G6-2…G6-6, G6-8, the JVM half of H11), H6, M22, H3's forms half, the form stage shares the reader's rule (D-4), G6-7 by design, the ClojureScript half of H11; G3-1 closed ahead of Phase 5; G3 reads both modes; the vendor gate reads the corpus as `eval` is handed it; its adversarial review's findings closed (Phase 3 item 14 below) | `25cd6bf` G6-5/G6-8, `9926409` G6-2/G6-3, `f6d472a` eval mode, `f83e3c0` H6, `c45eca7` + `18a39f0` M22, `6caec20` H3, `75f4ec0` D-4, `041c2a8` G6-7, `a61a4cf` H11 (cljs), `d543511` docs, `f3c38a2` vendor gate, `aa6cfad` review |
-| 4–8 | Not started | — |
+| 4 | Landed: evaluation is `load` (I5: C6, M24, H3's compiler side, H7, M19, M25, L11, L12), G6-1 by decision, D-6 measured; two of the three suspected items reproduced and fixed (P4-1, P4-2); G4's `known-bad` is empty; its adversarial review's regressions closed, three findings open (P4-R5 as D-9, P4-R10 as D-10, P4-R8 — Phase 4 item 10 below) | `d46ed35` load context, `7e83c3c` CLI run, `143827e` REPL, `8a27c96` G6-1, `09f13bc` loader, `bf387b4` docs, `e2dd552` review |
+| 5–8 | Not started | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
 plans. Each changes what a later phase has to do.
@@ -422,6 +423,145 @@ Corrections measured while executing Phase 3.
     read, because `#'` requires a symbol and gets an unquote. It is in
     Phase 6 as a reader divergence; it is a macro that works in Clojure
     and cannot be written here.
+
+Corrections measured while executing Phase 4.
+
+1. **Each guest path has its own oracle, and G4 had one.** The gate
+   compared the loader and `run-file` with `load-file`. `run-string` is
+   `load-string` and the loader's other branch is `require`, and they bind
+   differently: `load-string` binds `*file*` to nil, `require` the
+   classpath-relative name. G4 now pairs four guest paths with three
+   oracles. Written before the fix it pinned 26 known-bad rows where the
+   old gate had 6; all are deleted.
+2. **`load-file` binds the absolute path (G4-1).** The loader's `load-file`
+   branch bound the path as given, and its comment said that was what
+   `load-file` does. It is not: `Compiler.loadFile` passes
+   `getAbsolutePath`. The old gate compared base names and could not see
+   it; the driver now runs in the fixture directory with relative names.
+3. **A string has no file (G4-2).** The plan did not separate `run-string`
+   from `run-file`. Under `load-string` `*file*` is nil and a var reports
+   `NO_SOURCE_FILE`; `run-string` left the caller's file, with a line that
+   indexed the string. Changed, so `:file`/`:source-name` are opts of
+   `run-string`, and the loader and the CLI pass them: a lang's `:run`
+   takes text, and received `{}`.
+4. **The loader keeps a frame of its own.** "Three of the four frames are
+   deleted" holds for the lists: there is one, `with-load-context`. But the
+   loader calls it as well as `run-string`, because it is the replacement
+   of `load` whatever a lang's `:run` does, and a `:run` that is
+   `load-string` binds `*file*` to nil inside it. So the identity is stated
+   twice there, as a frame and as opts.
+5. **The verify step for Babashka held, with two exceptions that are the
+   host's.** SCI honours `:line` on forms and every var in the list binds.
+   But Babashka's own `load-file` leaves `*read-eval*` and `*source-path*`
+   alone and its `load-string` keeps the caller's `*file*`, so the context
+   binds less there: the oracle on Babashka is Babashka.
+6. **D-6 is measured: no decision is needed.** Babashka's
+   `clojure.main/repl` prints its banner from its default `:init` only.
+   The guest REPL always passes `:init`.
+7. **Two Babashka facts the plan could not have known.** `*1` and `*e`
+   reach evaluated code only through the host's default `:eval`, so `:eval`
+   is passed on only when a caller supplies one. And a `clojure.main/repl`
+   started inside a `try … catch` never sets `*e` and loses error
+   locations — measured on Babashka's own REPL — so `-main` resolves the
+   REPL inside its handler and starts it after.
+8. **The REPL reads on after an error.** `input-state` did not become the
+   `:read`'s completeness test: the `:read` uses the splitter and the
+   per-unit reader directly, which is what `input-state` wraps, and keeps
+   the "prepare each unit once" property. And the old loop abandoned the
+   rest of the input after an error, with a test that called this parity
+   with `clojure.main/repl`. Measured, Clojure's REPL reads on, after an
+   evaluation error and after a reader error. The guest does now.
+9. **G6-1 is decided as the plan suggested, and the three suspicions were
+   probed.** A selected top-level `#?@` is `load`'s error; 584 gate rows
+   closed. Of the suspected items: `uninstall!` clobbering a later patch
+   reproduces (P4-1, fixed); the loader re-evaluating source beside newer
+   AOT classes reproduces (P4-2, fixed — it is `RT.load`'s own choice, and
+   G4 has the case); `build` inheriting the Babashka classpath is true and
+   by design, since that is how a project's dependencies reach the compile
+   step.
+10. **The adversarial review of Phase 4.** An independent reviewer, given the
+    five commits and the claim — a guest source behaves as its twin does
+    under `load`, the host's runner and the host's REPL — reproduced eleven
+    findings against Clojure 1.12 and Babashka. What held: a five-file chain
+    of nested loads through all four paths; 13 probes × 4 path pairs; 62
+    sources read by `load-string` and by `clj-lang`'s `run-string`; 49
+    command lines; 40 REPL transcripts; 52 top-level `#?@` texts × 3
+    grammars; 12 arrangements of classes and sources. The load context
+    itself drew no finding.
+
+    Three were regressions of this phase, and are closed:
+
+    - **P4-R1 — the REPL dropped a form.** `#_x #_(` + newline + `…) f()`
+      never evaluated `f()`. The `:read` counts finished units and re-splits
+      the growing input, on the stated invariant that a finished unit cannot
+      move. It could: a discard after the last form was a unit, and became a
+      passenger of the next form once a line added one. The old loop had the
+      same defect; the rewrite kept it. `split-units` now makes every
+      top-level discard a unit, which is what makes the invariant true.
+    - **P4-R2 — a legacy `:run-fn` lost `:expand-forms`**, in the REPL here
+      and in `run-string` since Phase 3. Restored on that arm only.
+    - **P4-R3 — the loader could not be re-hooked.** P4-1's bookkeeping
+      (`hooked`) recorded that the var held the loader; `with-redefs` around
+      an `install!` takes it out without telling. Bookkeeping cannot know,
+      so `install!` asks the var: a probe call through its root either
+      arrives or does not. It asks on every call, so the next `run-string`
+      repairs it.
+    - **P4-R7 — `meme --lang m2clj run f`** took `m2clj` for the file.
+
+    One was this phase applying one host's rule to the other:
+
+    - **P4-R4 — Babashka reads a top-level `#?@` as `#?`.** G6-1 took
+      `load`'s refusal for every host. Measured: `bb -e '#?@(:clj [1 2])'`
+      is `[1 2]`. The reader follows the host it runs on (`#?(:bb …)` in
+      `ast.lower`); the scar is in `ast.lower-test`, which `bb
+      test-portable` runs.
+
+    Closed, though older than the phase: **P4-R6** (`meme run` showed a
+    loaded file's read error over the script's line of that number — read
+    errors now say which source they are in), **P4-R9** (unflushed output
+    lost on error; `:babashka/exit` ignored), and from **P4-R11**: input
+    ending inside a form was silent where both hosts report it, a rethrown
+    read error was shown against the wrong input, `:verbose` printed
+    nothing for a guest load. Verifying P4-R11 on Babashka found one more
+    regression of this phase, which the review's value-only comparison
+    there could not see: SCI wraps what a `:read` throws, so `:caught`
+    took every reader error for an evaluation error and printed it without
+    its source line. G4 now runs three of the guest reader's own behaviours
+    on both hosts, comparing stderr.
+
+    **Open, and not closed here. Three need a decision.**
+
+    - **P4-R5 (D-9) — a failed load has no Clojure envelope.** `Compiler.
+      load` wraps what a form throws in a `CompilerException` carrying
+      `:clojure.error/phase`, `/source` and `/line`; a guest load throws
+      the bare exception, and a read error has `{:line :col}` and now
+      `:file`. `(ex-message e)` and `(class e)` differ from the twin's on
+      all four paths, and `meme run` prints `Error: boom` where both hosts
+      print the file and line. It is the one place I5 is still false.
+      Wrapping in `run-string`'s loop, on the JVM only (Babashka does not
+      wrap), is a day's work — and changes the exception type every
+      embedder of `run-string` catches, which is why it is a decision and
+      not a fix. *Recommendation: do it, in 6.0.0, which already breaks.*
+    - **P4-R10 (D-10) — `#?` in a `.m1clj`.** The host of `.m1clj` is
+      `.clj`, where Clojure refuses a reader conditional; the guest reads
+      it everywhere. So a `.m1clj` with `#?` runs under `meme run` and
+      `require`, and `meme transpile` writes a `.clj` the JVM rejects.
+      Either the eval reader refuses `#?` when the host extension is
+      `.clj` (parity, and breaks such files), or transpile refuses or
+      renames. *Recommendation: transpile and build refuse, naming
+      `.m1cljc`; the reader stays permissive until 7.*
+    - **P4-R8 — `(compile 'guest.ns)` with the loader installed** reports
+      success, writes no `__init.class`, and AOT-compiles whatever toolkit
+      namespaces the load pulled in lazily into the caller's
+      `*compile-path*`. `meme build` is the supported route and does not
+      go through the loader. A loader that honours `*compile-files*` is a
+      feature (transpile, then `Compiler/compile`), not a fix; until then
+      it should refuse rather than half-succeed. Phase 8.
+
+    By design, and documented: the guest REPL prompts again after a line
+    that reads to no form (`#_x`), where Clojure waits silently; its
+    `  .. ` continuation prompt is its own. `[1 2)` reads as unfinished and
+    swallows the lines after it — the mismatched-closer class, Phase 5.
 
 ## Contents
 
@@ -1111,6 +1251,8 @@ Each has a recommendation. D-1 is resolved: the diff was checkpointed at
 | D-6 | Babashka's `clojure.main/repl` prints its own banner | **Accept, or pass an `:init` that prints the guest banner instead**, whichever bb supports | Measure during Phase 4 |
 | D-7 | The `:parser` option (PRD PL6): remove it, or make it an alias for `:grammar`? | **Remove** | It has never been read (`stages.cljc:97`); an alias adds a second name for one fact (I6) |
 | D-8 | ClojureScript numeric literals the host reads and the toolkit refuses (G3-2): accept all as `cljs.tools.reader` does, or only the exact ones? | **Accept hex, octal and radix, which JS numbers represent exactly; decide `N`, `M` and ratios with the owner** | Hex/octal/radix refusal is a gratuitous divergence (I7). `1N` → 1, `1M` → 1 and `1/2` → 0.5 are what ClojureScript does, but they drop precision or type silently, which the toolkit has so far refused on purpose |
+| D-9 | A failed load: wrap what a form throws in a `CompilerException` with phase, source and line, as `Compiler.load` does (P4-R5)? | **Wrap, on the JVM, in `run-string`'s loop, in 6.0.0** | It is the one place a guest load still differs from its twin on every path, and `meme run` prints no location for a runtime error. It changes the exception type every embedder of `run-string` catches, so it is not a fix to slip in |
+| D-10 | `#?` in a `.m1clj`, whose host extension is `.clj`, where Clojure refuses a reader conditional (P4-R10) | **`meme transpile` and `meme build` refuse it, naming `.m1cljc`; the eval reader stays permissive until 7** | Today such a file runs and its transpiled `.clj` does not load. Refusing at read time is the parity answer and breaks working guest files |
 
 ---
 
