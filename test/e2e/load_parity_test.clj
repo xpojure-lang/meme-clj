@@ -331,3 +331,66 @@
             (is (= (values oracle) (values (drop-banner guest)))))))
       (finally
         (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
+;; Compiled classes: `RT.load` prefers a class newer than its source
+;; ---------------------------------------------------------------------------
+
+(defn- clojure-e
+  "Evaluate `code` in a fresh JVM in `dir`, the toolkit and `paths` on the
+   classpath. Returns the last line it printed."
+  [^File dir paths code]
+  (let [root (.getCanonicalPath (io/file "."))
+        paths-edn (str "{:paths ["
+                       (str/join " " (map pr-str (concat paths
+                                                         (map #(str root "/" %)
+                                                              ["src" "m1clj-lang/src" "m2clj-lang/src"
+                                                               "clj-lang/src" "resources"]))))
+                       "]}")
+        pb (ProcessBuilder. ^java.util.List ["clojure" "-Sdeps" paths-edn "-M" "-e" code])
+        _  (.directory pb dir)
+        p  (.start pb)
+        out (slurp (.getInputStream p))
+        err (slurp (.getErrorStream p))]
+    {:exit (.waitFor p) :err err :last (last (str/split-lines out))}))
+
+(deftest a-compiled-guest-namespace-loads-as-its-twin-does
+  ;; P4-2. An application built with `meme build` and run with its sources
+  ;; still on the classpath: `require` read every guest source again, class
+  ;; or no class. Clojure loads the class when it is newer than the source,
+  ;; and the source when it is not.
+  (let [dir (temp-dir)
+        write! (fn [origin]
+                 (spit-fixture! dir "aotp.twin" ".clj" (str "(ns NS)\n(def origin " origin ")\n"))
+                 (spit-fixture! dir "aotp.core" ".m1clj" (str "ns(NS)\ndef(origin " origin ")\n")))
+        sources [(io/file dir "aotp/twin.clj") (io/file dir "aotp/core.m1clj")]
+        origins "(require 'meme.loader 'm1clj-lang.api) (meme.loader/install!)
+                 (require 'aotp.twin 'aotp.core)
+                 (prn [aotp.twin/origin aotp.core/origin])"]
+    (try
+      (write! :compiled)
+      ;; What `meme build` does: the guest transpiled to Clojure, then both
+      ;; compiled.
+      (let [gen (io/file dir "gen/aotp/core.clj")]
+        (io/make-parents gen)
+        (spit gen "(ns aotp.core)\n(def origin :compiled)\n"))
+      (.mkdirs (io/file dir "classes"))
+      (let [{:keys [exit err]}
+            (clojure-e dir ["gen" "classes"]
+                       "(spit \"gen/aotp/twin.clj\" (slurp \"aotp/twin.clj\"))
+                        (binding [*compile-path* \"classes\"] (compile 'aotp.twin) (compile 'aotp.core))")]
+        (is (zero? exit) err)
+        (is (.exists (io/file dir "classes/aotp/core__init.class"))))
+      (write! :source)
+      (testing "classes newer than the sources: the classes are loaded"
+        (doseq [^File f sources] (.setLastModified f 946684800000))
+        (let [{:keys [exit err last]} (clojure-e dir ["." "classes"] origins)]
+          (is (zero? exit) err)
+          (is (= "[:compiled :compiled]" last))))
+      (testing "sources newer than the classes: the sources are read"
+        (doseq [^File f sources] (.setLastModified f (+ (System/currentTimeMillis) 60000)))
+        (let [{:keys [exit err last]} (clojure-e dir ["." "classes"] origins)]
+          (is (zero? exit) err)
+          (is (= "[:source :source]" last))))
+      (finally
+        (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))

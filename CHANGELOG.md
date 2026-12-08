@@ -284,6 +284,19 @@ under `load`, `load-file` and `load-string`.*
   `{:mode :eval}`, when a branch is selected; with no branch for the
   platform nothing is read, as before. Tooling forms keep the conditional.
 
+- **A compiled guest namespace loads its classes** (P4-2). With the loader
+  installed, `require` read a guest source whenever it found one — also
+  when a newer `__init.class` sat beside it, which Clojure loads instead.
+  An application built with `meme build` and run with its sources still on
+  the classpath evaluated every guest namespace again at startup. The
+  loader now makes `RT.load`'s choice: the class when it is newer than the
+  source, the source otherwise.
+- **`meme.loader/uninstall!` no longer removes someone else's patch**
+  (P4-1). It restored `clojure.core/load` to what it was before `install!`,
+  silently dropping anything that patched `load` in between. A later patch
+  is left in place now, and the loader's function passes calls through
+  until the next `install!`.
+
 *Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode. The
 runner, the REPL and the loader read with `:mode :eval`: the reader selects
 reader-conditional branches and expands syntax-quotes as it lowers each node,

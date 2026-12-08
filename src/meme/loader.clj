@@ -22,6 +22,9 @@
 (defonce ^:private original-load-file (atom nil))
 (defonce ^:private installed? (atom false))
 (defonce ^:private extensions-fn (atom nil))
+;; Which of the two vars currently hold this namespace's function somewhere
+;; in their root — at the top, or underneath a patch applied after it.
+(defonce ^:private hooked (atom #{}))
 
 ;; ---------------------------------------------------------------------------
 ;; Deprecated-extension warning (one-time per process)
@@ -100,6 +103,30 @@
               ;; A native source at this tier wins over every later tier.
               (when-not (io/resource (str base host))
                 (recur more))))))))
+
+;; ---------------------------------------------------------------------------
+;; Compiled classes
+;; ---------------------------------------------------------------------------
+
+(defn- compiled-and-current?
+  "Is there an AOT-compiled `<base>__init.class` newer than the guest source?
+
+   `RT.load` loads the class in that case and does not read the source at
+   all — the rule that makes AOT compilation worth doing. `lang-load` read
+   the guest source whenever it found one, so an application shipped with
+   both (`meme build` output beside its sources) evaluated every guest
+   namespace again at startup, and redefined the records and protocols its
+   compiled callers were already linked to (P4-2). Such a path is left to
+   the original `load`, which loads the class.
+
+   The comparison is `RT.load`'s own: strictly newer, by
+   `RT/lastModified`, which knows a jar entry from a file."
+  [base resource rel]
+  (when (instance? java.net.URL resource)
+    (let [classfile (str base "__init.class")]
+      (when-let [class-url (io/resource classfile)]
+        (> (clojure.lang.RT/lastModified class-url classfile)
+           (clojure.lang.RT/lastModified resource rel))))))
 
 ;; ---------------------------------------------------------------------------
 ;; clojure.core/load's own internals
@@ -219,22 +246,28 @@
    `(when-not (= path (first *pending-paths*)))` guard and silently skip the
    real load."
   [& paths]
-  (with-load-tracking
-    (fn []
-      (let [flush! (fn [pending]
-                     (when (seq pending) (apply @original-load pending)))]
-        (loop [remaining paths
-               pending  []]
-          (if (empty? remaining)
-            (flush! pending)
-            (let [path (first remaining)
-                  resolved (resolve-load-path path)]
-              (if-let [[resource run-fn rel] (find-lang-resource resolved)]
-                (do (flush! pending)
-                    (warn-deprecated-extension! (str resource))
-                    (load-guest-resource! resolved rel resource run-fn)
-                    (recur (rest remaining) []))
-                (recur (rest remaining) (conj pending path))))))))))
+  (if-not @installed?
+    ;; Uninstalled, but still in the var: someone patched `load` over this
+    ;; function, and `uninstall!` left their patch in place (P4-1).
+    (apply @original-load paths)
+    (with-load-tracking
+      (fn []
+        (let [flush! (fn [pending]
+                       (when (seq pending) (apply @original-load pending)))]
+          (loop [remaining paths
+                 pending  []]
+            (if (empty? remaining)
+              (flush! pending)
+              (let [path (first remaining)
+                    resolved (resolve-load-path path)
+                    [resource run-fn rel] (find-lang-resource resolved)]
+                (if (and resource
+                         (not (compiled-and-current? (subs resolved 1) resource rel)))
+                  (do (flush! pending)
+                      (warn-deprecated-extension! (str resource))
+                      (load-guest-resource! resolved rel resource run-fn)
+                      (recur (rest remaining) []))
+                  (recur (rest remaining) (conj pending path)))))))))))
 
 (defn- lang-load-file
   "Replacement for clojure.core/load-file that handles .m1clj files.
@@ -247,16 +280,18 @@
    var's `:file` then depended on the directory the caller happened to be in
    (G4-1). This half runs on Babashka too."
   [path]
-  (with-load-tracking
-    (fn []
-      (let [run-fn (when-let [ext-fn @extensions-fn]
-                     (some (fn [[ext run-fn]]
-                             (when (str/ends-with? path ext) run-fn))
-                           (ext-fn)))]
-        (if run-fn
-          (do (warn-deprecated-extension! path)
-              (run-source! (run/source-identity path) run-fn (slurp path)))
-          (@original-load-file path))))))
+  (if-not @installed?
+    (@original-load-file path)
+    (with-load-tracking
+      (fn []
+        (let [run-fn (when-let [ext-fn @extensions-fn]
+                       (some (fn [[ext run-fn]]
+                               (when (str/ends-with? path ext) run-fn))
+                             (ext-fn)))]
+          (if run-fn
+            (do (warn-deprecated-extension! path)
+                (run-source! (run/source-identity path) run-fn (slurp path)))
+            (@original-load-file path)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Platform detection
@@ -283,11 +318,18 @@
     (when (compare-and-set! installed? false true)
       (reset! extensions-fn registry/registered-extensions)
       (capture-load-internals!)
-      (reset! original-load-file @#'clojure.core/load-file)
-      (alter-var-root #'clojure.core/load-file (constantly lang-load-file))
-      (when-not (babashka?)
+      ;; A var still hooked from an earlier install — because `uninstall!`
+      ;; found a later patch on top and left it — is not hooked again: its
+      ;; root is that patch, and capturing it as "the original" would make
+      ;; this function its own delegate.
+      (when-not (@hooked :load-file)
+        (reset! original-load-file @#'clojure.core/load-file)
+        (alter-var-root #'clojure.core/load-file (constantly lang-load-file))
+        (swap! hooked conj :load-file))
+      (when-not (or (babashka?) (@hooked :load))
         (reset! original-load @#'clojure.core/load)
-        (alter-var-root #'clojure.core/load (constantly lang-load)))))
+        (alter-var-root #'clojure.core/load (constantly lang-load))
+        (swap! hooked conj :load))))
   :installed)
 
 (defn uninstall!
@@ -297,6 +339,12 @@
    Throws ex-info with {:reason :active-load, :in-flight N} if any thread
    — including the calling thread — is currently inside a lang-load. This
    prevents tearing down the var overrides while another thread is mid-load.
+
+   A var is restored only while this namespace's function is still what it
+   holds. If something patched `load` after `install!` — a profiler, another
+   loader — restoring the original would silently remove that patch too
+   (P4-1). It is left in place: this function stays underneath it and passes
+   every call through until the next `install!`.
 
    Thread-safe: serialized with install! on a shared monitor. Safe to call
    concurrently with itself (second caller sees installed? false and is a
@@ -309,10 +357,12 @@
                         {:reason :active-load
                          :in-flight in-flight}))))
     (when (compare-and-set! installed? true false)
-      (when-let [orig @original-load]
-        (alter-var-root #'clojure.core/load (constantly orig)))
-      (when-let [orig @original-load-file]
-        (alter-var-root #'clojure.core/load-file (constantly orig))))
+      (when (and (@hooked :load) (identical? @#'clojure.core/load lang-load))
+        (alter-var-root #'clojure.core/load (constantly @original-load))
+        (swap! hooked disj :load))
+      (when (and (@hooked :load-file) (identical? @#'clojure.core/load-file lang-load-file))
+        (alter-var-root #'clojure.core/load-file (constantly @original-load-file))
+        (swap! hooked disj :load-file)))
     ;; Intentionally do NOT reset original-load, original-load-file, or
     ;; extensions-fn to nil. In-flight callers hold references to lang-load /
     ;; lang-load-file and dereference these atoms to delegate to the original

@@ -554,3 +554,46 @@
       (is (re-find #"Cyclic load dependency" msg))
       (is (re-find #"test_meme_ns/cyc_a" msg)
           "and it names the cycle, the way native's message does"))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (Phase 4 — P4-1): `uninstall!` under a later patch.
+;;
+;; `uninstall!` restored `clojure.core/load` to what it was BEFORE
+;; `install!`. Anything that patched `load` in between — another loader, a
+;; profiler — was removed with it, silently. Now a var is restored only while
+;; this namespace's function is what it holds; under a later patch the
+;; function stays, and passes every call through.
+;; ---------------------------------------------------------------------------
+
+(deftest uninstall-leaves-a-later-patch-in-place
+  (loader/install!)
+  (let [before @#'clojure.core/load
+        calls (atom 0)]
+    (alter-var-root #'clojure.core/load
+                    (fn [f] (fn [& paths] (swap! calls inc) (apply f paths))))
+    (let [later @#'clojure.core/load]
+      (try
+        (loader/uninstall!)
+        (testing "the later patch is still the var's root"
+          (is (identical? later @#'clojure.core/load)))
+        (testing "and loading goes through it, and through to Clojure"
+          (require 'clojure.set :reload)
+          (is (pos? @calls)))
+        (testing "uninstalled means guest sources are no longer found"
+          (remove-ns 'test-meme-ns.greeter)
+          (dosync (alter @#'clojure.core/*loaded-libs* disj 'test-meme-ns.greeter))
+          (is (thrown? java.io.FileNotFoundException (require 'test-meme-ns.greeter))))
+        (testing "install! again does not capture the patch as the original"
+          (loader/install!)
+          (is (identical? later @#'clojure.core/load))
+          (reset! calls 0)
+          (require 'test-meme-ns.greeter)
+          (is (find-ns 'test-meme-ns.greeter))
+          (is (pos? @calls)))
+        (finally
+          ;; Take the test's own patch off, and leave the loader installed
+          ;; as the fixture expects.
+          (loader/install!)
+          (alter-var-root #'clojure.core/load (constantly before))
+          (remove-ns 'test-meme-ns.greeter)
+          (dosync (alter @#'clojure.core/*loaded-libs* disj 'test-meme-ns.greeter)))))))
