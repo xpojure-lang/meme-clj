@@ -261,6 +261,20 @@ under `load`, `load-file` and `load-string`.*
     `--lang` goes before the file, and any other option there is an error.
     `-T:meme run` no longer forwards unknown keys to the reader.
 
+- **The REPL is the host's** (M25, H7). It was a hand-rolled loop; it is
+  `clojure.main/repl` with a guest reader.
+  - `*1`, `*2`, `*3` and `*e` are set. `inc(*1)` was a NullPointerException.
+  - A `set!(*warn-on-reflection* true)` typed at the prompt holds for the
+    session and ends with it; it changed the caller's value.
+  - `bb meme repl` starts in `user`. It evaluated in Babashka's task
+    namespace `user-<uuid>` while the prompt, rewritten, said `user`.
+  - **Changed:** after an error the rest of the line is still read and
+    evaluated, as in Clojure's REPL (`/(1 0) println(:after)` prints the
+    error, then `:after`); the rest was abandoned. An evaluation error is
+    printed by the host (`Execution error (ArithmeticException) at …`), a
+    reader error against the input with a caret, as before. A `:prelude`
+    that throws is reported and the session goes on.
+
 *Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode. The
 runner, the REPL and the loader read with `:mode :eval`: the reader selects
 reader-conditional branches and expands syntax-quotes as it lowers each node,

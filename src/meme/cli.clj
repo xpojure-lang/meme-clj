@@ -385,12 +385,21 @@
              (println (errors/format-error e source)))
            (cli-exit! 1)))))
 
-(defn repl
-  "Start an interactive REPL (m1clj by default; selectable via --lang)."
+(defn- repl-starter
+  "Resolve the lang and check it has a REPL — the part that can fail with a
+   message for the user — and return the function that starts it."
   [{:keys [lang] :as opts}]
   (let [[lang-name l] (get-lang lang nil)]
     (registry/check-support l lang-name :repl)
-    ((:repl l) (lang-opts opts))))
+    ;; In `user`, as `clojure.main` and `bb repl` start (H7). The REPL binds
+    ;; its own frame over this one, so the namespace typed into ends with it.
+    (fn [] (binding [*ns* (user-ns)]
+             ((:repl l) (lang-opts opts))))))
+
+(defn repl
+  "Start an interactive REPL (m1clj by default; selectable via --lang)."
+  [opts]
+  ((repl-starter opts)))
 
 (defn to-clj
   "Convert guest files of the resolved lang to Clojure and print to stdout
@@ -760,13 +769,19 @@
   ;; command functions below directly and never reaches this require.
   (require 'babashka.cli)
   (let [dispatch (resolve 'babashka.cli/dispatch)
-        file-cmd (fn [f] (fn [m] (f (collect-file-args m))))]
+        file-cmd (fn [f] (fn [m] (f (collect-file-args m))))
+        ;; What to run once the `try` below is left. The REPL must not start
+        ;; inside a `try … catch`: under Babashka a `clojure.main/repl`
+        ;; started there never sets `*e` and reports errors without their
+        ;; location — measured on Babashka's own REPL, with no guest code.
+        after (volatile! nil)]
     (try
       (dispatch
         ;; `run` never reaches babashka.cli, which would take the program's
         ;; flags as its own before any `:fn` saw them: see `parse-run-args`.
         [{:cmds ["run"] :fn (fn [_] (run (parse-run-args (rest args))))}
-         {:cmds ["repl"]    :fn (comp repl :opts) :restrict true :spec {:lang {:coerce :string}}}
+         {:cmds ["repl"]    :fn (fn [m] (vreset! after (repl-starter (:opts m))))
+          :restrict true :spec {:lang {:coerce :string}}}
          (assoc file-spec :cmds ["to-clj"]    :fn (file-cmd to-clj))
          (assoc file-spec :cmds ["from-meme"] :fn (file-cmd to-clj))
          (assoc file-spec :cmds ["to-m1clj"]   :fn (file-cmd to-m1clj))
@@ -817,4 +832,6 @@
             (do (binding [*out* *err*] (println (str "Error: " (ex-message e))))
                 (System/exit 1))
 
-            :else (throw e)))))))
+            :else (throw e)))))
+    (when-let [f @after] (f))))
+

@@ -229,15 +229,23 @@
       (is (str/includes? out "7"))
       (is (< (str/index-of out "3") (str/index-of out "7"))))))
 
-(deftest units-above-an-error-have-already-run
-  ;; Parity with clojure.main/repl and with clj-split-units' contract for the
-  ;; file runner: this is a deliberate change from the old whole-buffer
-  ;; semantics, where one bad form suppressed the entire input.
-  (testing "the units before the error ran; the ones after it are abandoned"
-    (let [{:keys [out err]} (session ["println(\"ran-first\") no-such-symbol-xyz println(\"never\")"])]
+(deftest an-error-does-not-end-the-line
+  ;; What `clojure.main/repl` does, measured: `(/ 1 0) (println :after)` on
+  ;; one line prints the error and then `:after`, and so does a line whose
+  ;; first form does not read (`#nosuch 1 (println :after)`). The hand-rolled
+  ;; loop abandoned the rest of the input after the first error, and this
+  ;; test said that was parity with the host. It was not; since Phase 4 the
+  ;; loop IS the host's.
+  (testing "after an evaluation error the rest of the line still runs"
+    (let [{:keys [out err]} (session ["println(\"ran-first\") no-such-symbol-xyz println(\"after\")"])]
       (is (str/includes? out "ran-first"))
-      (is (not (str/includes? out "never")))
-      (is (not= "" err)))))
+      (is (str/includes? out "after"))
+      (is (< (str/index-of out "ran-first") (str/index-of out "after")))
+      (is (not= "" err))))
+  (testing "and after a form that does not read"
+    (let [{:keys [out err]} (session ["#nosuch-tag-xyz 1 println(\"after\")"])]
+      (is (str/includes? out "after"))
+      (is (str/includes? err "No reader function for tag nosuch-tag-xyz")))))
 
 (deftest prepare-unit-runs-once-per-unit
   ;; The old loop re-read the whole growing buffer on every line, so a data
@@ -373,3 +381,101 @@
     (is (= :invalid (input-state "{:a 1 :a 2}"))))
   (testing "and unfinished input stays :incomplete, resolution or not"
     (is (= :incomplete (input-state "#nosuch/tag [")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (Phase 4 — M25, H7, L11): the REPL is `clojure.main/repl` with
+;; a guest `:read`.
+;;
+;; The loop was hand-rolled, and had none of what the host's loop keeps:
+;; `*1`/`*2`/`*3`/`*e` were never set, so `inc(*1)` was a NullPointerException
+;; (M25); the only binding frame was `*ns*`, so `set!(*warn-on-reflection* …)`
+;; at the prompt changed the CALLER's value. The prompt printed `user` for a
+;; namespace named `user-<uuid>` — Babashka's task namespace — which hid that
+;; the REPL was evaluating there (H7).
+;; ---------------------------------------------------------------------------
+
+(defn- user-session-with [lines extra]
+  (binding [*ns* (the-ns 'user)]
+    (session lines extra)))
+
+(defn- user-session
+  "`session`, started in `user` whatever namespace the test runs in."
+  [lines]
+  (user-session-with lines nil))
+
+(deftest the-repl-keeps-the-hosts-result-vars
+  (testing "*1 *2 *3 hold the last three results"
+    (let [{:keys [out err]} (user-session ["+(1 2)" "inc(*1)" "[*1 *2 *3]"])]
+      (is (= "" err))
+      (is (str/includes? out "[4 3 nil]"))))
+  (testing "*e holds the last error — raised by evaluation, or by reading"
+    (let [{:keys [out]} (user-session ["/(1 0)" "ex-message(*e)"])]
+      (is (str/includes? out "\"Divide by zero\"")))
+    (let [{:keys [out]} (user-session ["1/" "some?(*e)"])]
+      (is (str/includes? out "true")))))
+
+(deftest a-session-ends-with-its-own-bindings
+  (binding [*ns* (the-ns 'user) *warn-on-reflection* false *unchecked-math* false]
+    (let [{:keys [out err]} (session ["set!(*warn-on-reflection* true)"
+                                      "set!(*unchecked-math* true)"
+                                      "ns(scar.p4.session)"
+                                      "[*warn-on-reflection* *unchecked-math* str(*ns*)]"])]
+      (is (= "" err))
+      (is (str/includes? out "[true true \"scar.p4.session\"]")
+          "inside the session they hold")
+      (is (false? *warn-on-reflection*))
+      (is (false? *unchecked-math*))
+      (is (= 'user (ns-name *ns*)))))
+  (remove-ns 'scar.p4.session))
+
+(deftest the-transcript-is-the-hosts
+  ;; Exact, because the two ways this went wrong are both about counting: a
+  ;; prompt printed twice after the last form of a line, and none printed
+  ;; after an input that yields no form.
+  (testing "one prompt per input; none between two forms of one line"
+    (is (= (str "user=> 3\n"
+                "user=> 1\n2\n"
+                "user=> "            ; #_x — nothing to evaluate
+                "user=> "            ; a blank line
+                "user=> nil\n"
+                "scar.p4.transcript=> :scar.p4.transcript/k\n"
+                "scar.p4.transcript=> ")
+           (:out (user-session ["+(1 2)" "1 2" "#_x" "" "ns(scar.p4.transcript)" "::k"]))))
+    (remove-ns 'scar.p4.transcript))
+  (testing "a continuation prompt per extra line, then the result"
+    (is (= "user=>   ..   .. [1 2 3]\nuser=> "
+           (:out (user-session ["vector(1" "2" "3)"])))))
+  (testing "a form before an unfinished one is evaluated before more is asked for"
+    (is (= "user=> 1\n  .. [2]\nuser=> "
+           (:out (user-session ["1 vector(" "2)"])))))
+  (testing "the prompt is the namespace, as it is"
+    (let [n (create-ns 'user-12345678-9abc)]
+      (try
+        (is (str/starts-with? (:out (binding [*ns* n] (session ["1"]))) "user-12345678-9abc=> "))
+        (finally (remove-ns 'user-12345678-9abc))))))
+
+(deftest errors-are-printed-by-whoever-raised-them
+  (testing "a reader error: against the input, with a caret"
+    (let [{:keys [err]} (user-session ["+(1 1/)"])]
+      (is (str/includes? err "Invalid number: 1/"))
+      (is (str/includes? err "1 | +(1 1/)"))
+      (is (str/includes? err "^"))))
+  (testing "an evaluation error: by the host, as in any clojure.main REPL"
+    (let [{:keys [err]} (user-session ["/(1 0)"])]
+      (is (str/includes? err "Divide by zero"))
+      (is (str/includes? err "Execution error (ArithmeticException)"))
+      (is (not (str/includes? err " | "))))))
+
+(deftest the-embedders-knobs-still-turn
+  (testing ":eval is the caller's evaluator"
+    (let [seen (atom [])
+          {:keys [out]} (user-session-with ["+(1 2)" "3"] {:eval (fn [form] (swap! seen conj form) :evaluated)})]
+      (is (= '[(+ 1 2) 3] @seen))
+      (is (= "user=> :evaluated\nuser=> :evaluated\nuser=> " out))))
+  (testing ":prelude runs before the first prompt, inside the session"
+    (let [{:keys [out err]} (user-session-with ["prelude-var"] {:prelude '[(def prelude-var 41)]})]
+      (is (= "" err))
+      (is (= "user=> 41\nuser=> " out))
+      (ns-unmap 'user 'prelude-var)))
+  (testing ":banner is printed once, first"
+    (is (str/starts-with? (:out (user-session-with ["1"] {:banner "hello"})) "hello\nuser=> 1\n"))))

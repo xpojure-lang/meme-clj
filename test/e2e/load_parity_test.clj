@@ -265,3 +265,69 @@
             (is (= (norm (:out oracle)) (norm (:out guest)))))))
       (finally
         (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
+;; The REPL: a guest session against the host's own
+;; ---------------------------------------------------------------------------
+
+(def ^:private repl-session
+  "One session, as [clj m1clj] lines. What it prints to stdout — prompts and
+   values — is what is compared: an error is printed to stderr, by the host
+   in both, and a reader error has no twin."
+  [["(+ 1 2)"                          "+(1 2)"]
+   ["(inc *1)"                         "inc(*1)"]                  ; M25
+   ["[*1 *2 *3]"                       "[*1 *2 *3]"]
+   ["(/ 1 0) (println :after)"         "/(1 0) println(:after)"]   ; the line goes on
+   ["(ex-message *e)"                  "ex-message(*e)"]           ; M25
+   ["1 2"                              "1 2"]
+   [""                                 ""]
+   ["[(str *ns*) ::k]"                 "[str(*ns*) ::k]"]          ; H7
+   ["(ns g4.repl)"                     "ns(g4.repl)"]
+   ["::k"                              "::k"]
+   ["(set! *unchecked-math* true)"     "set!(*unchecked-math* true)"]
+   ["*unchecked-math*"                 "*unchecked-math*"]
+   ["(def x 5)"                        "def(x 5)"]
+   ["(inc x)"                          "inc(x)"]])
+
+(defn- pipe
+  "Run `cmd` in `dir` with `input` on stdin; return its stdout."
+  [dir input cmd]
+  (let [pb (ProcessBuilder. ^java.util.List cmd)
+        _  (.directory pb (io/file dir))
+        p  (.start pb)]
+    (future (slurp (.getErrorStream p)))
+    (with-open [w (io/writer (.getOutputStream p))] (.write w ^String input))
+    (let [out (slurp (.getInputStream p))]
+      (.waitFor p)
+      out)))
+
+(defn- drop-banner [out] (subs out (inc (str/index-of out "\n"))))
+
+(deftest a-guest-repl-session-is-the-hosts
+  (let [root (.getCanonicalPath (io/file "."))
+        clj (str (str/join "\n" (map first repl-session)) "\n")
+        m1clj (str (str/join "\n" (map second repl-session)) "\n")
+        paths-edn (str "{:paths ["
+                       (str/join " " (map #(pr-str (str root "/" %))
+                                          ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources"]))
+                       "]}")
+        dir (temp-dir)]
+    (try
+      (testing "Clojure: clojure.main/repl"
+        (let [oracle (pipe dir clj ["clojure" "-Sdeps" "{:paths []}" "-M" "-e" "(clojure.main/repl)"])
+              guest (pipe dir m1clj ["clojure" "-Sdeps" paths-edn "-M" "-e"
+                                     "(require 'meme.cli) (meme.cli/repl {})"])]
+          (is (str/includes? oracle "user=> 4\nuser=> [4 3 nil]\n"))
+          (is (= oracle (drop-banner guest)))))
+      (testing "Babashka: its clojure.main/repl, and `bb meme repl`"
+        (let [oracle (pipe dir clj ["bb" "-e" "(clojure.main/repl :init (fn []))"])
+              guest (pipe dir m1clj ["bb" "--config" (str root "/bb.edn") "meme" "repl"])]
+          ;; Values only. Babashka's loop asks for a prompt after every form
+          ;; (`need-prompt` is constantly true there), so `1 2` on a line is
+          ;; `1`, a prompt, `2`; the guest counts prompts as Clojure does,
+          ;; which the block above compares exactly.
+          (let [values #(str/replace % #"[\w.\-]+=> " "")]
+            (is (str/includes? oracle "user=> [\"user\" :user/k]\n"))
+            (is (= (values oracle) (values (drop-banner guest)))))))
+      (finally
+        (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
