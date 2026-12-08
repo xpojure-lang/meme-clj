@@ -8,6 +8,7 @@
   (:require [meme.tools.clj.errors :as errors]
             [meme.tools.clj.stages :as stages]
             [meme.registry :as registry]
+            [meme.tools.run :as tools-run]
             ;; Built-in lang registrations fire on ns-load:
             [m1clj-lang.api]
             [m2clj-lang.api]
@@ -340,13 +341,26 @@
          :verb      verb
          :warn-skipped? warn-skipped?}))))
 
+(defn- user-ns
+  "The namespace a program starts in: `user`, as under `clojure -M x.clj`
+   and `bb x.clj`. A Babashka task runs in a namespace named `user-<uuid>`,
+   new on every run, and `bb meme run` evaluated there — so a `::kw` a
+   script wrote out differed every time it ran (H7)."
+  []
+  (create-ns 'user))
+
 (defn run
-  "Run an m1clj source file (or any registered guest). Requires :file in opts.
-   Binds *command-line-args* to the user's args (excluding the command verb and filename).
+  "Run a guest source file as the host runs a `.clj` file: in `user`, with
+   `*file*` the file and `*command-line-args*` what follows it.
+
+   opts: `:file` (required), `:lang`, and `:rest-args` — the program's
+   arguments. Nothing else reaches the runner: a flag written after the
+   script was forwarded into the reader's opts, where `--platform cljs`
+   silently changed which reader-conditional branch ran (M19).
    The lang's :run installs the loader by default."
-  [{:keys [file lang rest-args] :as opts}]
+  [{:keys [file lang rest-args]}]
   (when-not file
-    (binding [*out* *err*] (println "Usage: meme run <file> [--lang name] [-- args...]"))
+    (binding [*out* *err*] (println "Usage: meme run [--lang name] <file> [args...]"))
     (cli-exit! 1))
   (let [[lang-name l] (get-lang lang file)
         source (try (slurp file)
@@ -356,8 +370,12 @@
                                       (when-let [m (ex-message e)] (str " — " m)))))
                       (cli-exit! 1)))]
     (registry/check-support l lang-name :run)
-    (try (binding [*command-line-args* (or rest-args [])]
-           ((:run l) source (lang-opts opts)))
+    (try (binding [*ns* (user-ns)
+                   ;; nil, not [], when there are none — as both hosts have it.
+                   *command-line-args* (seq rest-args)]
+           ;; The file's identity is all the runner is told (M24): a lang's
+           ;; `:run` takes text, and loads it as `load-file` would the file.
+           ((:run l) source (tools-run/source-identity file)))
          ;; Throwable, not Exception: deep user recursion throws
          ;; StackOverflowError (an Error, not an Exception), which would
          ;; otherwise escape as a raw JVM stack dump instead of a formatted
@@ -647,7 +665,7 @@
     (println "meme-clj — syntax-experimentation toolkit (m1clj is the first language)")
     (println)
     (println "Commands:")
-    (when (has? :run)     (println "  meme run <file> [--lang name]"))
+    (when (has? :run)     (println "  meme run [--lang name] <file> [args...]"))
     (when (has? :repl)    (println "  meme repl [--lang name]"))
     (when (has? :to-clj)  (println "  meme to-clj   <file|dir> [--lang name] [--stdout]  (alias: from-meme)"))
     (when (has? :to-m1clj) (println "  meme to-m1clj  <file|dir> [--lang name] [--stdout]  (alias: from-clj)"))
@@ -700,6 +718,29 @@
    positional into a vector instead of letting each one overwrite the last."
   {:coerce []})
 
+(defn- parse-run-args
+  "`meme run [--lang name] <file> [args...]` → `{:lang :file :rest-args}`.
+
+   Parsed by hand because the line has two owners. What precedes the file is
+   the CLI's; the file and everything after it is the program's, verbatim —
+   `--` included, which is what `bb x.clj -- a` and `clojure -M x.clj -- a`
+   hand over. babashka.cli took any `--flag` anywhere as an option of `run`:
+   `meme run f.m1clj --platform cljs` gave the program no arguments and the
+   reader a platform (M19)."
+  [args]
+  (let [fail (fn [msg] (throw (ex-info msg {:meme/user-error true})))]
+    (loop [[a & more] args, opts {}]
+      (cond
+        (nil? a) opts
+        (= a "--lang") (if (seq more)
+                         (recur (rest more) (assoc opts :lang (first more)))
+                         (fail "--lang needs a value"))
+        (str/starts-with? a "--lang=") (recur more (assoc opts :lang (subs a 7)))
+        (and (str/starts-with? a "-") (not= a "-"))
+        (fail (str "Unknown option before the file: " a
+                   " (usage: meme run [--lang name] <file> [args...])"))
+        :else (assoc opts :file a :rest-args (vec more))))))
+
 (def ^:private file-spec
   ;; :restrict true surfaces mistyped flags (`--stdou`, `--lnag`) through the
   ;; :org.babashka/cli error branch in -main instead of silently dropping them.
@@ -722,18 +763,9 @@
         file-cmd (fn [f] (fn [m] (f (collect-file-args m))))]
     (try
       (dispatch
-        ;; `run` deliberately keeps `:args->opts [:file]` while every other
-        ;; file command moved to `all-positionals`. It takes exactly ONE
-        ;; input file and forwards the remaining positionals to the program
-        ;; as *command-line-args*. Measured: `meme run f.m1clj a --lang x`
-        ;; hands the program ["a" "--lang" "x"], which is the documented
-        ;; contract (`meme run <file> [--lang name] [-- args...]`) and not
-        ;; an instance of the lost-flag class — binding every positional to
-        ;; :file here would try to read `a` as a second input and destroy
-        ;; the program's arguments.
-        [{:cmds ["run"]     :fn (fn [{:keys [opts args]}]
-                                      (run (assoc opts :rest-args (vec args))))
-          :args->opts [:file] :spec {:lang {:coerce :string}}}
+        ;; `run` never reaches babashka.cli, which would take the program's
+        ;; flags as its own before any `:fn` saw them: see `parse-run-args`.
+        [{:cmds ["run"] :fn (fn [_] (run (parse-run-args (rest args))))}
          {:cmds ["repl"]    :fn (comp repl :opts) :restrict true :spec {:lang {:coerce :string}}}
          (assoc file-spec :cmds ["to-clj"]    :fn (file-cmd to-clj))
          (assoc file-spec :cmds ["from-meme"] :fn (file-cmd to-clj))

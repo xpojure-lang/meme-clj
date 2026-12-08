@@ -246,6 +246,21 @@ under `load`, `load-file` and `load-string`.*
   `run-string` when the text came from a file. A lang's `:run` receives both
   from the loader, where it received `{}`.
 
+- **`meme run` runs a file as the host runs one** (H7, M19, M24).
+  - Under Babashka it evaluated in the task namespace `user-<uuid>`, new on
+    every run, so a `::kw` a script wrote out differed each time. It starts
+    in `user`, as `bb x.clj` and `clojure -M x.clj` do.
+  - `*file*` is the script, and a var's `:file` with it; it was
+    `NO_SOURCE_PATH`.
+  - Everything after the script's path is the program's, verbatim.
+    `meme run f.m1clj --platform cljs` gave the program no arguments and
+    silently ran the `:cljs` branch of every reader conditional; `--lang`
+    after the file was taken by the CLI; `--` was dropped.
+    `*command-line-args*` is nil when there are none, where it was `[]`.
+  - **Changed:** the usage is `meme run [--lang name] <file> [args...]`.
+    `--lang` goes before the file, and any other option there is an error.
+    `-T:meme run` no longer forwards unknown keys to the reader.
+
 *Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode. The
 runner, the REPL and the loader read with `:mode :eval`: the reader selects
 reader-conditional branches and expands syntax-quotes as it lowers each node,

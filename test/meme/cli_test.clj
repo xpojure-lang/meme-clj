@@ -728,3 +728,52 @@
         to-clj (fn [s] ((requiring-resolve 'm1clj-lang.api/m1clj->clj) s))]
     (is (= "" (render to-clj "﻿#!/usr/bin/env bb\n" "a.m1clj" "a.clj")))
     (is (= ";; c\n" (render to-clj "﻿;; c\n" "a.m1clj" "a.clj")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (Phase 4 — H7, M19, M24): `meme run` is the host running a
+;; file. `e2e.load-parity-test` compares `bb meme run x.m1clj …` with
+;; `bb x.clj …` over real command lines; these pin the two pieces.
+;;
+;; M19: babashka.cli took any `--flag` on the line as an option of `run`, and
+;; `run` forwarded every option it did not know into the runner's opts. So
+;; `meme run f.m1clj --platform cljs` gave the program no arguments and
+;; silently ran the `:cljs` branch of every reader conditional.
+;; ---------------------------------------------------------------------------
+
+(deftest run-arguments-belong-to-the-program-after-the-file
+  (let [parse @#'cli/parse-run-args]
+    (testing "the file and what follows it, verbatim"
+      (is (= {:file "f.m1clj" :rest-args []} (parse ["f.m1clj"])))
+      (is (= {:file "f.m1clj" :rest-args ["a" "b"]} (parse ["f.m1clj" "a" "b"])))
+      (is (= {:file "f.m1clj" :rest-args ["--platform" "cljs"]}
+             (parse ["f.m1clj" "--platform" "cljs"])))
+      (is (= {:file "f.m1clj" :rest-args ["--lang" "m2clj"]}
+             (parse ["f.m1clj" "--lang" "m2clj"]))
+          "--lang after the file is the program's")
+      (is (= {:file "f.m1clj" :rest-args ["--" "a"]} (parse ["f.m1clj" "--" "a"]))
+          "-- is handed over, as `bb x.clj -- a` hands it over"))
+    (testing "before the file, the CLI's own option"
+      (is (= {:lang "m2clj" :file "f" :rest-args ["x"]} (parse ["--lang" "m2clj" "f" "x"])))
+      (is (= {:lang "m2clj" :file "f" :rest-args []} (parse ["--lang=m2clj" "f"]))))
+    (testing "and nothing else"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown option before the file: --platform"
+                            (parse ["--platform" "cljs" "f"])))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"--lang needs a value" (parse ["--lang"])))
+      (is (:meme/user-error (try (parse ["--x" "f"]) (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+    (testing "no file is left for `run` to report"
+      (is (= {} (parse []))))))
+
+(deftest run-starts-in-user-with-the-file-and-its-arguments
+  (let [f (java.io.File/createTempFile "run-scar" ".m1clj")
+        run! (fn [opts] (read-string (with-out-str (cli/run (assoc opts :file (str f))))))]
+    (try
+      (spit f "prn([str(*ns*) ::k *command-line-args* *file* #?(:clj :clj :cljs :cljs)])")
+      (binding [*ns* (create-ns 'meme.cli-test.elsewhere)]
+        (testing "in user, whatever namespace the caller is in"
+          (is (= ["user" :user/k nil (.getAbsolutePath f) :clj] (run! {}))))
+        (testing "the program's arguments, and nil when there are none"
+          (is (= '("a" "--b") (nth (run! {:rest-args ["a" "--b"]}) 2)))
+          (is (nil? (nth (run! {:rest-args []}) 2))))
+        (testing "an option run does not know does not reach the reader"
+          (is (= :clj (nth (run! {:platform "cljs" :features #{:cljs}}) 4)))))
+      (finally (.delete f) (remove-ns 'meme.cli-test.elsewhere)))))

@@ -215,33 +215,53 @@
                 (str oracle-path " observes " (pr-str oracle) ", " path " " (pr-str actual)))))))))
 
 ;; ---------------------------------------------------------------------------
-;; Babashka: the starting namespace
+;; The command line: `bb meme run x.m1clj …` against `bb x.clj …`
 ;; ---------------------------------------------------------------------------
 
-(defn- bb [& args]
+(defn- bb [dir & args]
   (let [pb (ProcessBuilder. ^java.util.List (into ["bb"] args))
-        _  (.directory pb (io/file "."))
+        _  (.directory pb (io/file dir))
         p  (.start pb)
         out (slurp (.getInputStream p))
         err (slurp (.getErrorStream p))]
     {:out (str/trim out) :err err :exit (.waitFor p)}))
 
-(deftest babashka-starts-a-guest-file-where-it-starts-a-clj-file
-  ;; Known-bad (H7): `bb meme run` evaluates in bb's task namespace
-  ;; `user-<uuid>`, which changes on every run, so a `::kw` a script writes
-  ;; out differs every time. `bb x.clj` — the oracle — starts in `user`.
+(def ^:private script
+  ["(ns-unmap *ns* 'f)\n(defn f [] 1)\n(prn [(str *ns*) ::k *command-line-args* *file* (select-keys (meta #'f) [:file :line])])\n"
+   "ns-unmap(*ns* 'f)\ndefn(f [] 1)\nprn([str(*ns*) ::k *command-line-args* *file* select-keys(meta(var(f)) [:file :line])])\n"])
+
+(def ^:private command-lines
+  "What is written after the script's path. Everything there is the
+   program's: `bb x.clj` and `clojure -M x.clj` hand it over verbatim, `--`
+   included, and hand over nil when there is nothing."
+  [[]
+   ["a" "b"]
+   ["--platform" "cljs"]            ; M19: was taken as a runner option
+   ["a" "--lang" "m2clj"]
+   ["--lang" "m2clj"]               ; M19: was taken as the CLI's own option
+   ["--" "a"]])
+
+(deftest the-cli-runs-a-guest-file-as-the-host-runs-a-clj-file
+  ;; H7: `bb meme run` evaluated in bb's task namespace `user-<uuid>`, which
+  ;; changes on every run, so a `::kw` a script wrote out differed every
+  ;; time. M19: a flag written after the script was parsed as an option of
+  ;; the runner. M24: `*file*` was not the script.
   (let [dir (temp-dir)
-        clj (io/file dir "probe.clj")
-        m1clj (io/file dir "probe.m1clj")]
+        root (.getCanonicalPath (io/file "."))
+        norm #(-> %
+                  (str/replace (.getCanonicalPath ^File dir) "<dir>")
+                  (str/replace (.getAbsolutePath ^File dir) "<dir>")
+                  (str/replace #"\.(clj|m1clj)\b" ".<ext>"))]
     (try
-      (spit clj "(prn [(str *ns*) ::k])\n")
-      (spit m1clj "prn([str(*ns*) ::k])\n")
-      (let [oracle (bb (str clj))
-            guest (bb "meme" "run" (str m1clj))]
-        (is (zero? (:exit oracle)) (:err oracle))
-        (is (zero? (:exit guest)) (:err guest))
-        (is (= "[\"user\" :user/k]" (:out oracle)))
-        (is (not= (:out oracle) (:out guest))
-            "known-bad H7 now matches `bb x.clj` — turn this into an equality"))
+      (spit (io/file dir "probe.clj") (first script))
+      (spit (io/file dir "probe.m1clj") (second script))
+      (doseq [args command-lines]
+        (testing (pr-str args)
+          (let [oracle (apply bb dir "probe.clj" args)
+                guest (apply bb dir "--config" (str root "/bb.edn") "meme" "run" "probe.m1clj" args)]
+            (is (zero? (:exit oracle)) (:err oracle))
+            (is (zero? (:exit guest)) (:err guest))
+            (is (str/starts-with? (:out oracle) "[\"user\" :user/k"))
+            (is (= (norm (:out oracle)) (norm (:out guest)))))))
       (finally
         (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
