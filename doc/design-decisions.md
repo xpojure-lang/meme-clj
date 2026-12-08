@@ -215,10 +215,14 @@ host, and compared with it (`e2e.load-parity-test`).
   The eval reader asks with Clojure's option, `:read-cond :allow`; the
   tooling reader keeps every conditional as a record and is not asked, so
   `format`, `to-clj` and `to-m1clj` work on any file.
-- **Where the hosts differ, each is followed.** Babashka binds less around
-  its own loads, prompts after every form, and reads a top-level `#?@` as
-  `#?` where `load` refuses it; the guest does on Babashka what Babashka
-  does.
+- **Where the hosts differ in how they run, each is followed; in how they
+  read, Clojure is.** Babashka binds less around its own loads and prompts
+  after every form, and the guest does on Babashka what Babashka does.
+  Reading is another matter: a guest file is Clojure source, and is read by
+  Clojure's rules wherever it runs. Babashka reads a top-level `#?@` as
+  `#?`, reads `#?` in a `.clj`, and names syntax-quoted symbols by SCI's
+  rules; the guest reader does none of the three. A Babashka language with
+  its own reading rules would be a guest of its own.
 
 Two measured host facts shaped the code and are easy to undo by accident.
 Under Babashka, `*1` and `*e` reach evaluated code only through the host's

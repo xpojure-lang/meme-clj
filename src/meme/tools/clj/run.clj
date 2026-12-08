@@ -182,8 +182,8 @@
 
    A unit yields one form, or none: a discard after the last form, a `#?`
    or `#?@` with no matching branch. A `#?@` that selects a branch is
-   refused here, as `load` refuses it at the top level (G6-1) — or, under
-   Babashka, read as Babashka reads it: the branch, as one form (P4-R4).
+   refused here, as `load` refuses it at the top level (G6-1), under
+   Babashka too.
 
    Public, with `split-units` above, because the REPL drives the same two
    operations over a growing input buffer. A second implementation there is

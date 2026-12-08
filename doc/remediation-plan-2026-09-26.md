@@ -516,7 +516,8 @@ Corrections measured while executing Phase 4.
       `load`'s refusal for every host. Measured: `bb -e '#?@(:clj [1 2])'`
       is `[1 2]`. The reader follows the host it runs on (`#?(:bb …)` in
       `ast.lower`); the scar is in `ast.lower-test`, which `bb
-      test-portable` runs.
+      test-portable` runs. **Taken back by decision D-11 (2026-12-08):
+      reading follows Clojure on every host.**
 
     Closed, though older than the phase: **P4-R6** (`meme run` showed a
     loaded file's read error over the script's line of that number — read
@@ -730,8 +731,12 @@ way than recommended, or further.
 5. **D-11 leaves a question behind it.** Phase 4's P4-R4 made a top-level
    `#?@` read under Babashka as Babashka reads it (the branch, as one
    form), on the principle D-11 now declines for names. After D-10 it
-   applies only to `.m1cljc`/`.cljc` sources. Whether to take it back is
-   the owner's to say; it is not changed here.
+   applies only to `.m1cljc`/`.cljc` sources. Whether to take it back was
+   the owner's to say. **Taken back, 2026-12-08:** a top-level `#?@` that
+   selects a branch is refused on every host. The scar in `ast.lower-test`
+   now asserts the refusal under `bb test-portable` (it was `[[1 2]]`), and
+   the `bb x.cljc` against `bb meme run x.m1cljc` row left G4 for a row
+   that asserts the refusal: the two differ there, by decision.
 6. **The adversarial review (`P7-R#`): eight findings, none severe; D-10
    and D-9's position rule held.** One independent reviewer on a snapshot,
    told what was already tested. It compared positions with `load-string`

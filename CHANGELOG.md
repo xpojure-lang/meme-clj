@@ -276,6 +276,16 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   probes, eight rows). `meme.loader/host-extension` is new.
   `test/examples/tests/15_reader_conditionals` is now a `.m1cljc`.
 
+- **Reading follows Clojure on every host** (D-11). Asked whether
+  syntax-quote under Babashka should name symbols as SCI does, the owner
+  declined: a guest file is not read by Babashka's rules. Nothing changes
+  there. **Changed, by the same decision:** a top-level `#?@` that selects
+  a branch is refused under Babashka as under Clojure (`Reader conditional
+  splicing not allowed at the top level`). Phase 4's review had made the
+  guest read it there as Babashka does, the branch as one form (P4-R4); a
+  `.m1cljc` or `.cljc` script that relied on that under `bb meme run`
+  stops with the error.
+
 *After the adversarial review of D-8 to D-10 (eight findings, P7-R1 to R8).*
 
 - **A missing namespace is reported at the form that required it**
@@ -469,10 +479,8 @@ From the adversarial review of Phase 4:
   installed and was not there; `install!`, and `uninstall!` + `install!`,
   both left it so. `install!` now checks, on every call, whether a call
   through the var reaches it.
-- **Under Babashka a top-level `#?@` reads as Babashka reads it** (P4-R4):
-  the branch, as one form. Phase 4 had applied Clojure's refusal to both
-  hosts, and a `.cljc` script that ran under `bb` stopped under
-  `bb meme run`. On Clojure and ClojureScript it is still refused.
+- *(P4-R4, which made a top-level `#?@` read under Babashka as Babashka
+  reads it, was taken back by decision D-11; see above.)*
 - **`meme run` shows an error against the text it came from** (P4-R6). A
   read error in a file the script loaded was printed with the script's own
   line of that number underneath. Read errors now carry `:file` in their

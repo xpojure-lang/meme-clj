@@ -322,11 +322,7 @@
 (def ^:private endings
   "How a script ends, as [name clj m1clj]. Compared on stdout and exit code;
    what Babashka writes to stderr about an error is its own report."
-  [;; P4-R4: Babashka reads a top-level `#?@` as `#?`, where `load` refuses it.
-   ["top-level-splice"
-    "(println :before)\n#?@(:clj [(println :x) (println :y)])\n(println :after)\n"
-    "println(:before)\n#?@(:clj [println(:x) println(:y)])\nprintln(:after)\n"]
-   ;; P4-R9: what was printed before the failure is still shown …
+  [;; P4-R9: what was printed before the failure is still shown …
    ["unflushed-output"
     "(print \"partial\")\n(throw (Exception. \"x\"))\n"
     "print(\"partial\")\nthrow(Exception.(\"x\"))\n"]
@@ -347,6 +343,19 @@
                 guest (bb dir "--config" (str root "/bb.edn") "meme" "run" (str nm ".m1cljc"))]
             (is (= (:out oracle) (:out guest)))
             (is (= (:exit oracle) (:exit guest)) (:err guest)))))
+      ;; Not compared with Babashka, by decision (D-11): `bb` reads a
+      ;; top-level `#?@` as `#?` and runs this script to its end. A guest
+      ;; source is read by Clojure's rules under either host, and `load`
+      ;; refuses it (G6-1). Phase 4's review had made the guest follow
+      ;; Babashka here (P4-R4).
+      (testing "a top-level #?@ is refused under Babashka as under Clojure"
+        (spit (io/file dir "splice.m1cljc")
+              "println(:before)\n#?@(:clj [println(:x) println(:y)])\nprintln(:after)\n")
+        (let [guest (bb dir "--config" (str root "/bb.edn") "meme" "run" "splice.m1cljc")]
+          (is (= ":before" (str/trim (:out guest))))
+          (is (not (zero? (:exit guest))))
+          (is (str/includes? (:err guest) "Reader conditional splicing not allowed at the top level")
+              (:err guest))))
       (testing "an option before the command (P4-R7)"
         (spit (io/file dir "q.m1clj") "prn((1 2 3))\n")
         (let [guest (bb dir "--config" (str root "/bb.edn") "meme" "--lang" "m2clj" "run" "q.m1clj")]
