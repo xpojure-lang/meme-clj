@@ -707,36 +707,88 @@
 
 #?(:clj
    (defn- record-literal
-     "Resolve a dotted tag as a record, mirroring Clojure's
-      `LispReader.CtorReader`: `#my.ns.Rec{…}` calls the map factory
-      `my.ns/map->Rec` and `#my.ns.Rec[…]` the positional `my.ns/->Rec`.
-      Returns nil when the data is neither a map nor a vector, or the factory
-      var is absent, or the call fails — the caller then falls back to a
-      `TaggedLiteral`.
+     "Build the value a dotted tag names. Returns it, or nil when there is
+      nothing to build — the caller then keeps a `TaggedLiteral`, or, when
+      strict, reports the tag.
 
-      **Never throws, where Clojure does**; `resolve-tagged-literal` decides
-      what nil means, an error when strict. For tooling forms the fallback is
-      a deliberate divergence, recorded in doc/design-decisions.md: Clojure
-      raises `ClassNotFoundException` for an unknown record class, and
+      The tag is a CLASS name: `(pr-str (->Rec 1))` in `my-app.core` writes
+      `#my_app.core.Rec{:a 1}`. Looking for a factory var `my_app.core/map->Rec`
+      found no such namespace, so a record from a hyphenated namespace did
+      not read back (H10).
+
+      **JVM** — what `LispReader.CtorReader` does, by calling what it calls:
+      the class from `RT/classForNameNonLoading`, then its static `create`
+      for a map or the constructor of that arity for a vector. Strict (the
+      reader in `:eval` mode), this is Clojure's reader exactly: any class
+      with such a constructor, `*read-eval*` required, and the host's own
+      complaint — rethrown with a position — when it has one. Not strict
+      (tooling forms), only a record's class is built, and nothing throws:
+      a formatter reads source it was only asked to lay out, and
+      `#java.io.FileOutputStream[\"x\"]` is a constructor call. Clojure
+      raises `ClassNotFoundException` for an unknown class there; a
+      `TaggedLiteral`, which prints back as written, is the deliberate
+      divergence (doc/design-decisions.md) —
       `test/vendor/malli/test/malli/parser_test.cljc` carries a dozen
-      `#malli.core.Tag{…}` literals. The parity gate skips that file today
-      only because `read-string` errors on it first, so a throwing resolver
-      here would be an unexploded charge under any future tightening.
+      `#malli.core.Tag{…}` literals.
 
-      JVM/Babashka only. Both resolve a factory var the same way;
-      ClojureScript has no runtime var resolution, so a record literal stays
-      a `TaggedLiteral` there."
-     [tag data]
-     (let [s (name tag)
-           idx (str/last-index-of s ".")
-           ns-part (when (and idx (pos? idx)) (subs s 0 idx))
-           rec-name (when ns-part (subs s (inc idx)))
-           factory (cond (map? data) "map->" (vector? data) "->")]
-       (when (and ns-part (seq ns-part) (seq rec-name) factory)
-         (when-let [v (try (resolve (symbol ns-part (str factory rec-name)))
-                           (catch Exception _ nil))]
-           (try (if (map? data) (v data) (apply v data))
-                (catch Exception _ nil)))))))
+      **Babashka** — records are not classes. The factory var is looked up,
+      under the namespace as written and as demunged; Babashka itself reads
+      both spellings.
+
+      ClojureScript has no runtime resolution, so a record literal stays a
+      `TaggedLiteral` there."
+     [tag data strict? loc]
+     #?(:bb
+        (let [s (name tag)
+              idx (str/last-index-of s ".")
+              ns-part (when (and idx (pos? idx)) (subs s 0 idx))
+              rec-name (when ns-part (subs s (inc idx)))
+              factory (cond (map? data) "map->" (vector? data) "->")]
+          (when (and ns-part (seq ns-part) (seq rec-name) factory)
+            (some (fn [ns-name]
+                    (when-let [v (try (resolve (symbol ns-name (str factory rec-name)))
+                                      (catch Exception _ nil))]
+                      (try (if (map? data) (v data) (apply v data))
+                           (catch Exception _ nil))))
+                  (distinct [ns-part (str/replace ns-part "_" "-")]))))
+
+        :clj
+        (let [fail (fn [msg cause]
+                     (errors/meme-error (str "Cannot construct #" tag ": " msg)
+                                        (assoc loc :type :m1clj/unresolved-tag :tag tag
+                                               :cause cause)))
+              build (fn [^Class c]
+                      (cond
+                        (vector? data)
+                        (if (some #(= (count data) (count (.getParameterTypes ^java.lang.reflect.Constructor %)))
+                                  (.getConstructors c))
+                          (clojure.lang.Reflector/invokeConstructor c (object-array data))
+                          (throw (ex-info (str "Unexpected number of constructor arguments to "
+                                               c ": got " (count data))
+                                          {})))
+
+                        (map? data)
+                        (if-let [k (first (remove keyword? (keys data)))]
+                          (throw (ex-info (str "Unreadable defrecord form: key must be of type "
+                                               "clojure.lang.Keyword, got " k)
+                                          {}))
+                          (clojure.lang.Reflector/invokeStaticMethod
+                            c "create" ^objects (object-array [data])))
+
+                        :else
+                        (throw (ex-info "a record literal takes a map or a vector" {}))))]
+          (if strict?
+            (do (when-not *read-eval*
+                  (fail "record construction syntax can only be used when *read-eval* == true" nil))
+                (let [c (try (clojure.lang.RT/classForNameNonLoading (str tag))
+                             (catch Exception e (fail "no such class" e)))]
+                  (try (build c)
+                       (catch Exception e (fail (or (ex-message e) (str e)) e)))))
+            (when *read-eval*
+              (try (let [c (clojure.lang.RT/classForNameNonLoading (str tag))]
+                     (when (.isAssignableFrom clojure.lang.IRecord c)
+                       (build c)))
+                   (catch Exception _ nil))))))))
 
 (defn resolve-tagged-literal
   "Resolve a tagged literal, mirroring `clojure.core/read-string`:
@@ -772,7 +824,7 @@
               ;; A dotted tag never reaches the data readers in Clojure, so it
               ;; does not here either. On failure it falls back to a
               ;; TaggedLiteral rather than consulting them.
-              (or (record-literal tag value)
+              (or (record-literal tag value strict? loc)
                   (if strict?
                     (errors/meme-error
                       (str "Cannot construct record " tag ": no such record "

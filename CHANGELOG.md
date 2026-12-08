@@ -219,6 +219,34 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   to `clojure.core/fn`. The vendor parity oracle and G6 no longer equate `fn`
   with `fn*`: the head is compared.
 
+*Phase 6 of the 2026-09-26 remediation — where the host has the semantic,
+it is the host's.*
+
+- **`#'` takes any form** (DIFF-6). `` `#'~v `` — how a macro names the var
+  its argument names, as in `` (defmacro bump [v] `(alter-var-root #'~v inc)) ``
+  — was a read error: `#'` was refused before anything but a symbol.
+  Clojure's reader does not look; the compiler does. **Changed:**
+  `#'foo(bar)` reads `(var (foo bar))`, where it was "requires a symbol".
+- **Syntax-quote resolves a symbol as Clojure does** (M18, SQ-7).
+  `` `Date/.getTime `` is `java.util.Date/.getTime` (it was left
+  unresolved); `` `s/String. `` keeps its namespace (it became
+  `java.lang.String.`); `` `s/a.b `` is left alone (the alias was
+  expanded); and a symbol that merely ends in `__auto__` is qualified like
+  any other — only one the reader gensymmed itself is exempt. An
+  auto-gensym is named `x__12__auto__`, as in Clojure, not
+  `x__G__12__auto__`.
+- **A record literal from a hyphenated namespace reads back** (H10).
+  `(pr-str (->Rec 1))` in `my-app.core` writes `#my_app.core.Rec{:a 1}`,
+  and that was a `TaggedLiteral` in tooling forms and an error in eval
+  mode. On the JVM the class is now found and built as `LispReader` builds
+  it. **Changed, on the JVM:** the tag is the class name only —
+  `#my-app.core.Rec{…}`, which Clojure does not read, no longer does
+  either; read with `:mode :eval`, any class with a constructor of that
+  arity is built (`#java.util.Date[0]`), as in Clojure, and `*read-eval*`
+  false refuses the syntax; an error carries the host's message. Tooling
+  forms build only records, and nothing when `*read-eval*` is false.
+  Babashka reads both spellings, as its own reader does.
+
 *Phase 4 of the 2026-09-26 remediation — evaluation is `clojure.core/load`
 with a different reader. A guest source now behaves as its Clojure twin does
 under `load`, `load-file` and `load-string`.*

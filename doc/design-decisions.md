@@ -878,14 +878,27 @@ be an unexploded charge under any future tightening of that gate. The same
 fallback covers data that is neither a map nor a vector, where Clojure raises
 "Unreadable constructor form".
 
-**Record literals ignore `*read-eval*`.** Clojure gates record construction
-on it and raises "Record construction syntax can only be used when
-`*read-eval*` == true". meme's resolver calls a generated `defrecord` factory
-var, not `eval`, and the reader is otherwise a pure function with no dynamic
-state; installing a guest lang is already the trust decision. The divergence
-bites only under an explicit `(binding [*read-eval* false] …)`, which is what
-`meme.test-util/read-clj-forms` does for the vendor oracle — so the oracle
-errors there while meme reads the form.
+**A record literal is built by the host, and only for evaluation is it
+Clojure's reader in full.** The tag names a class — `pr-str` of a record in
+`my-app.core` writes `#my_app.core.Rec{…}` — and on the JVM the reader calls
+what `LispReader`'s `CtorReader` calls: the class's static `create` for a
+map, the constructor of that arity for a vector. Read with `:mode :eval`
+that is Clojure exactly: any class with such a constructor
+(`#java.util.Date[0]`), `*read-eval*` required, and the host's own error
+with a position added. Read as tooling forms it is narrower on purpose:
+only a record's class is built, nothing throws, and with `*read-eval*`
+false nothing is built at all. `#java.io.FileOutputStream["x"]` is a
+constructor call, and a formatter reads source it was only asked to lay
+out. Until Phase 6 of the 2026-09-26 remediation the resolver looked up a
+factory var, `my_app.core/map->Rec`, under the class's munged name — a
+namespace that does not exist — so a record from a hyphenated namespace did
+not read back, while the namespace's own spelling, which Clojure refuses,
+did. It also ignored `*read-eval*`, on the argument that a factory var is
+not `eval`; a constructor is, near enough.
+
+Babashka's records are not classes. There the factory var is looked up,
+under the namespace as written and as demunged, which is what Babashka's
+own reader accepts.
 
 
 ### Leading-dot floats (`.5`, `.5M`, `.5e1`)

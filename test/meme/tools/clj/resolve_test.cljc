@@ -232,8 +232,17 @@
 
 #?(:clj
    (deftest resolve-tagged-literal-builds-records
+     ;; The tag is the CLASS name, as `pr-str` writes it: this namespace is
+     ;; hyphenated, so `resolve_test`. Until H10 this test spelled it
+     ;; `resolve-test`, which Clojure does not read and which was the only
+     ;; spelling that worked here.
      (let [loc {:line 1 :col 1}
-           tag 'meme.tools.clj.resolve-test.ResolveTestRec]
+           tag 'meme.tools.clj.resolve_test.ResolveTestRec]
+       (testing "the namespace's own spelling names no class"
+         (let [r (resolve/resolve-tagged-literal 'meme.tools.clj.resolve-test.ResolveTestRec {:a 1} loc)]
+           ;; Babashka's records are not classes, and it reads both spellings.
+           #?(:bb (is (record? r))
+              :clj (is (tagged-literal? r)))))
        (testing "a map calls the map factory"
          (let [r (resolve/resolve-tagged-literal tag {:a 1 :b 2} loc)]
            (is (record? r))
@@ -487,3 +496,81 @@
                (is (= (mask (read-string "``x#"))
                       (mask (first (clj-parser/clj->forms "``x#" {:mode :eval}))))))))
          (finally (remove-ns 'meme.scar.sq-resolve))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 6, H10: a record literal names a CLASS.
+;;
+;; `(pr-str (->Rec 1 2))` in the namespace `my-app.core` is
+;; `#my_app.core.Rec{:a 1, :b 2}` — the class name, munged. The reader looked
+;; for the factory var `my_app.core/map->Rec`, in a namespace that does not
+;; exist, so a record from any hyphenated namespace did not read back: a
+;; `TaggedLiteral` in tooling forms, an error in eval mode. This namespace is
+;; itself hyphenated, which is all the fixture the test needs.
+;;
+;; On the JVM the reader now does what `LispReader`'s `CtorReader` does:
+;; finds the class and calls its `create` (map) or its constructor (vector).
+;; Babashka's records are not classes; there the var is looked up under the
+;; demunged namespace too.
+;; ---------------------------------------------------------------------------
+
+#?(:clj (defrecord P6Rec [a b]))
+#?(:clj (deftype P6Type [a]))
+
+#?(:clj
+   (deftest a-record-literal-reads-back-as-pr-str-wrote-it
+     (let [printed (pr-str (->P6Rec 1 2))
+           rd (fn [src opts] (first (clj-parser/clj->forms src opts)))]
+       (is (= "#meme.tools.clj.resolve_test.P6Rec{:a 1, :b 2}" printed))
+       (testing "for evaluation"
+         (is (= (->P6Rec 1 2) (rd printed {:mode :eval})))
+         (is (= (->P6Rec 1 2) (rd "#meme.tools.clj.resolve_test.P6Rec[1 2]" {:mode :eval})))
+         (is (= (->P6Rec 1 (->P6Rec 2 nil))
+                (rd "#meme.tools.clj.resolve_test.P6Rec{:a 1 :b #meme.tools.clj.resolve_test.P6Rec{:a 2}}"
+                    {:mode :eval}))))
+       (testing "and as a tooling form"
+         (is (= (->P6Rec 1 2) (rd printed nil)))))))
+
+#?(:bb nil
+   :clj
+   (deftest a-record-literal-is-clojures-ctor-reader
+     ;; Differential against `clojure.core/read-string`, row by row.
+     (let [rd (fn [src] (first (clj-parser/clj->forms src {:mode :eval})))
+           outcome (fn [f] (try (let [v (f)]
+                                  [:value (class v) (cond (record? v) v
+                                                          (instance? P6Type v) (.-a ^P6Type v)
+                                                          :else (str v))])
+                                (catch Throwable _ [:error])))
+           R "#meme.tools.clj.resolve_test.P6Rec"]
+       (doseq [src [(str R "{:a 1}") (str R "[1 2]") (str R " {:a 1}") (str R "{:a 1 :z 9}")
+                    (str "[" R "{:a 1}]") (str "'" R "{:a 1}")
+                    ;; any class with a constructor of that arity, as in Clojure
+                    "#java.util.Date[0]" "#java.lang.StringBuilder[\"abc\"]"
+                    "#meme.tools.clj.resolve_test.P6Type[1]"
+                    ;; refused
+                    (str R "[1]") (str R "[]") (str R "{\"a\" 1}") (str R " 5")
+                    "#meme.tools.clj.resolve_test.P6Type{:a 1}"
+                    "#meme.tools.clj.resolve_test.Nope{:a 1}"
+                    ;; the namespace's own spelling is not a class name
+                    "#meme.tools.clj.resolve-test.P6Rec{:a 1}"]]
+         (testing src
+           (let [host (outcome #(let [v (read-string src)]
+                                  (if (and (seq? v) (= 'quote (first v))) (second v) (if (vector? v) (first v) v))))
+                 ours (outcome #(let [v (rd src)]
+                                  (if (and (seq? v) (= 'quote (first v))) (second v) (if (vector? v) (first v) v))))]
+             (is (= host ours)))))
+       (testing "with *read-eval* false Clojure refuses the syntax, and so does eval mode"
+         (binding [*read-eval* false]
+           (is (thrown? Exception (read-string (str R "{:a 1}"))))
+           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"\*read-eval\*" (rd (str R "{:a 1}"))))))
+       (testing "an error says what the host said, and where"
+         (let [e (try (rd (str "[1\n " R "[1]]")) (catch clojure.lang.ExceptionInfo e e))]
+           (is (re-find #"Unexpected number of constructor arguments" (ex-message e)))
+           (is (= {:line 2 :col 2} (select-keys (ex-data e) [:line :col])))))
+       (testing "tooling never runs a constructor that is not a record's"
+         ;; `meme format` reads source it was only asked to lay out.
+         (doseq [src ["#java.lang.StringBuilder[\"abc\"]" "#java.util.Date[0]"
+                      "#meme.tools.clj.resolve_test.P6Type[1]" "#meme.tools.clj.resolve_test.Nope{:a 1}"
+                      (str R "[1]") (str R "{\"a\" 1}")]]
+           (is (tagged-literal? (first (clj-parser/clj->forms src))) src))
+         (binding [*read-eval* false]
+           (is (tagged-literal? (first (clj-parser/clj->forms (str R "{:a 1}"))))))))))

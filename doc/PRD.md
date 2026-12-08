@@ -133,7 +133,7 @@ differ between guests.
 | R31 | Zero `read-string` delegation — all values resolved natively | Done |
 | R32 | `::kw` and `#::alias{}` resolved at read time against the live namespace on every eval path; unregistered aliases throw as `clojure.core` does | Done |
 | R33 | A call head's notation is preserved only when re-reading the emitted text yields the same form: `'f`/`@f`/`#'f` and `~f`/`~@f` in head position are re-spelled as explicit calls; `` `f ``/`#tag f`/`^meta f` throw `:m1clj/unrepresentable-head` | Done |
-| R34 | `#my.ns.Rec{…}` / `#my.ns.Rec[…]` read back as record instances via the record's factories; unknown record classes fall back to a tagged literal. JVM/Babashka only | Done |
+| R34 | `#my.ns.Rec{…}` / `#my.ns.Rec[…]` read back as record instances. The tag is the class name (`#my_app.core.Rec` for `my-app.core`); the JVM builds it as `LispReader` does, respecting `*read-eval*`; in tooling forms an unknown class falls back to a tagged literal. JVM/Babashka only | Done |
 | R35 | Records print as their tagged literal in all three guests, so a record survives read→print→read | Done |
 | R36 | A vector in metadata position is Clojure 1.12 `:param-tags` | Done |
 | R37 | `#_` is transparent to a prefix reader macro's operand: `'#_a b` is `(quote b)`, and the discard text is written back in place | Done |

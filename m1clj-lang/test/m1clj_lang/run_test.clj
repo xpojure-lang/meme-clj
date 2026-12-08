@@ -616,32 +616,32 @@
 
 (deftest a-record-literal-survives-evaluation
   (testing "the review's probe"
-    (is (true? (run/run-string "record?(#m1clj-lang.run-test.RunTestRec{:a 1 :b 2})")))
+    (is (true? (run/run-string "record?(#m1clj_lang.run_test.RunTestRec{:a 1 :b 2})")))
     (is (= (->RunTestRec 1 2)
-           (run/run-string "identity(#m1clj-lang.run-test.RunTestRec{:a 1 :b 2})"))))
+           (run/run-string "identity(#m1clj_lang.run_test.RunTestRec{:a 1 :b 2})"))))
 
   (testing "reading alone always worked — it is the eval path that lost it"
     (is (record? (first (lang/m1clj->forms
-                         "#m1clj-lang.run-test.RunTestRec{:a 1 :b 2}")))))
+                         "#m1clj_lang.run_test.RunTestRec{:a 1 :b 2}")))))
 
   (testing "nested in the collections the walkers rebuild"
     (is (true? (run/run-string
-                "record?(first([#m1clj-lang.run-test.RunTestRec{:a 1 :b 2}]))")))
+                "record?(first([#m1clj_lang.run_test.RunTestRec{:a 1 :b 2}]))")))
     (is (true? (run/run-string
-                "record?(:k({:k #m1clj-lang.run-test.RunTestRec{:a 1 :b 2}}))"))))
+                "record?(:k({:k #m1clj_lang.run_test.RunTestRec{:a 1 :b 2}}))"))))
 
   (testing "inside a syntax quote — expand-sq, a site the review did not name"
     (is (true? (run/run-string
-                "record?(eval(`#m1clj-lang.run-test.RunTestRec{:a 1 :b 2}))")))
+                "record?(eval(`#m1clj_lang.run_test.RunTestRec{:a 1 :b 2}))")))
     (testing "and an unquote in there still expands, as it always did"
       (is (= (->RunTestRec 42 0)
              (run/run-string
-              "let([x 42] eval(`#m1clj-lang.run-test.RunTestRec{:a ~x :b 0}))")))))
+              "let([x 42] eval(`#m1clj_lang.run_test.RunTestRec{:a ~x :b 0}))")))))
 
   (testing "a reader conditional inside the literal still materialises"
     (is (= (->RunTestRec 1 3)
            (run/run-string
-            "#m1clj-lang.run-test.RunTestRec{:a #?(:clj 1 :cljs 2) :b 3}"))))
+            "#m1clj_lang.run_test.RunTestRec{:a #?(:clj 1 :cljs 2) :b 3}"))))
 
   (testing "a plain map is untouched"
     (is (= {:a 1 :b 2} (run/run-string "identity({:a 1 :b 2})")))))
@@ -669,7 +669,7 @@
     ;; would in user source.
     (is (= [255 1000.0]
            (run/run-string
-             (str "let([r #m1clj-lang.run-test.EvalDecodedRec{:a 0xFF :b 1e3}]\n"
+             (str "let([r #m1clj_lang.run_test.EvalDecodedRec{:a 0xFF :b 1e3}]\n"
                   "  [:a(r) :b(r)])")))))
   (testing "a registered custom reader gets the decoded value, not the wrapper"
     (binding [*data-readers* (assoc *data-readers* 'scar/probe (fn [x] [:got x]))]
