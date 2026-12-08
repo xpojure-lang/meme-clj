@@ -245,7 +245,7 @@ it is the host's.*
   arity is built (`#java.util.Date[0]`), as in Clojure, and `*read-eval*`
   false refuses the syntax; an error carries the host's message. Tooling
   forms build only records, and nothing when `*read-eval*` is false.
-  Babashka reads both spellings, as its own reader does.
+  Babashka reads both spellings of the map form, as its own reader does.
 - **ClojureScript: `#"(?i)a"` reads, and prints back** (M23). It was a read
   error — JavaScript has no `(?i)` group — and a RegExp that carried flags
   printed without them, so a case-insensitive regex came back
@@ -260,6 +260,26 @@ it is the host's.*
   read as the 1st of March, the year 2001 and the epoch; `#uuid` takes only
   a string and lower-cases it. `meme.tools.clj.resolve` now requires
   `cljs.reader` on ClojureScript.
+
+*From the adversarial review of Phase 6.*
+
+- **Syntax-quote asks the namespace's mappings, not `ns-resolve`** (P6-R1).
+  A var whose metadata was copied from another (potemkin's `import-vars`)
+  was named as the other var; `` `java.util.Date `` loaded and initialised
+  the class; `` `ns `` in a namespace that refers nothing became
+  `clojure.core/ns`; and `` `java.util.Map/entry ``, with `java.util.Map`
+  an alias, was taken for a class member. All four now read as Clojure
+  reads them.
+- **Tooling builds a record only from whole data** (P6-R2, P6-R3).
+  `#my.Rec{#?@(:clj [:a 1])}` was built from the reader's own deferred-map
+  record, and `#my.Rec[1 1 1]` through a constructor that takes metadata,
+  giving a value that threw when printed. Both stay a `TaggedLiteral`.
+- **Babashka: a tag `ns.X` calls a factory only when `ns` holds the record
+  type `X`** (P6-R5). Any function named `->X` or `map->X` was called.
+- **A record with primitive fields inside a syntax-quote** no longer throws
+  `NullPointerException`, and an unquote inside a non-record constructor
+  literal is refused instead of leaving a `CljUnquote` in the value
+  (P6-R4).
 
 *Phase 4 of the 2026-09-26 remediation — evaluation is `clojure.core/load`
 with a different reader. A guest source now behaves as its Clojure twin does

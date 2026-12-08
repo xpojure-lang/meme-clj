@@ -567,99 +567,102 @@
        'deftype* 'reify* 'letfn* 'case* 'clojure.core/import* '& '.}))
 
 #?(:clj
+   (defn- ns-mapping
+     "What `*ns*` maps the unqualified symbol to: a var, a class, or nil.
+
+      `Compiler.resolveSymbol` asks `Namespace.getMapping`, and so does this.
+      Not `ns-resolve`, which is the compiler's LOOKUP and does more: it
+      loads and initialises a class named in full, and it knows `ns` and
+      `in-ns` in a namespace that refers nothing (P6-R1).
+
+      Babashka has no `Namespace` to ask; there `ns-resolve` is SCI's."
+     [sym]
+     #?(:bb (try (ns-resolve *ns* sym) (catch Exception _ nil))
+        :clj (.getMapping ^clojure.lang.Namespace *ns* sym))))
+
+#?(:clj
+   (defn- var-symbol
+     "The symbol that names a var: its namespace and its own symbol.
+
+      `:refer [join] :rename {join combine}` maps `combine` to
+      `clojure.string/join`, and the name is the var's, not the spelling that
+      found it. On the JVM it is read off the var (`v.ns`, `v.sym`), as
+      `resolveSymbol` reads it, not off its metadata: metadata is the user's
+      to change, and a var given another's (`alter-meta!` with
+      `(meta #'other)`, which is how potemkin's `import-vars` leaves them)
+      was named as the other var (P6-R1). SCI's vars carry only metadata."
+     [v]
+     #?(:bb (let [m (meta v)]
+              (symbol (name (ns-name (:ns m))) (name (:name m))))
+        :clj (symbol (name (.-name (.-ns ^clojure.lang.Var v)))
+                     (name (.-sym ^clojure.lang.Var v))))))
+
+#?(:clj
    (defn host-resolve-symbol
-     "Resolve a symbol for syntax-quote, matching Clojure's SyntaxQuoteReader
-      and `Compiler.resolveSymbol`. `resolve-test` reads a table of symbols
+     "Resolve a symbol for syntax-quote, as Clojure's `SyntaxQuoteReader` and
+      `Compiler.resolveSymbol` do. `resolve-test` reads tables of symbols
       with this and with `clojure.core/read-string`, and compares.
 
-      Cases (in order):
-       special form    →  passthrough    (compiler primitives)
-       `Foo.`           →  `pkg.Foo.`     (constructor — resolve class, keep dot)
-       `.method`        →  passthrough    (interop call)
-       `Class/member`   →  `pkg.Class/member` (the namespace part names a class)
-       `ns/dotted.name` →  passthrough    (an interior dot: already qualified)
-       `alias/var`      →  `full.ns/var`  (namespace alias → aliased ns name)
-       `ns/var`         →  passthrough    (already fully-qualified, not an alias)
-       `name`           →  resolve via `*ns*`'s mappings (var → defining ns,
-                          class → fully-qualified, otherwise current ns)
+      In order:
+       special form     →  as written    (compiler primitives)
+       `Foo.`           →  `pkg.Foo.`    (a constructor: the class, with its dot)
+       `.method`        →  as written
+       `dotted.name`    →  as written    (a class named in full; never loaded)
+       `name`           →  what `*ns*` MAPS it to: a var → its namespace and
+                           symbol, a class → its full name; unmapped →
+                           `<current-ns>/name`
+       `Class/member`   →  `pkg.Class/member`, when `*ns*` maps `Class` to a class
+       `ns/dotted.name` →  as written    (an interior dot: already qualified)
+       `alias/name`     →  `full.ns/name`
+       `ns/name`        →  as written
 
       A constructor or a method is one only with NO namespace: Clojure tests
-      `sym.ns == null` on both. `s/String.` is a symbol in `s`, not `String.`
-      (it lost its namespace here), and `Date/.getTime` — Clojure 1.12's
-      qualified method — is a member of `Date`, to be resolved like any
-      other, not passed through (M18)."
+      `sym.ns == null` on both. `s/String.` is a symbol in `s`, not `String.`,
+      and `Date/.getTime` — Clojure 1.12's qualified method — is a member of
+      `Date`, resolved like any other (M18).
+
+      The namespace part names a class only when `*ns*` maps it to one — an
+      import. `java.util.Map/entry`, where `java.util.Map` is an alias here,
+      is the alias's (P6-R1)."
      [sym]
      (let [n (name sym)
            ns-str (namespace sym)
-           ctor? (and (nil? ns-str)
-                      (> (count n) 1)
-                      (str/ends-with? n ".")
-                      (not= n "."))]
+           interior-dot? (pos? (or (str/index-of n ".") -1))]
        (cond
          (contains? sq-special-forms sym) sym
 
-         ctor?
+         ns-str
+         (let [mapped (ns-mapping (symbol ns-str))]
+           (cond
+             (class? mapped) (symbol (.getName ^Class mapped) n)
+             ;; `resolveSymbol` returns such a symbol untouched, before it
+             ;; looks at aliases.
+             interior-dot? sym
+             :else (if-let [alias-ns (get (ns-aliases *ns*) (symbol ns-str))]
+                     (symbol (name (ns-name alias-ns)) n)
+                     sym)))
+
+         ;; `Foo.` — but not `.` or `..`, which are not constructors.
+         (and (> (count n) 1) (str/ends-with? n ".") (not (str/starts-with? n ".")))
          (let [base (subs n 0 (dec (count n)))
-               base-sym (symbol nil base)
-               resolved (try (ns-resolve *ns* base-sym)
-                             (catch Exception _ nil))]
-           (if (class? resolved)
-             (symbol (str (.getName ^Class resolved) "."))
+               mapped (when-not (str/includes? base ".") (ns-mapping (symbol base)))]
+           (if (class? mapped)
+             (symbol (str (.getName ^Class mapped) "."))
              sym))
 
-         (and (nil? ns-str) (str/starts-with? n ".")) sym
+         (str/starts-with? n ".") sym
 
-         ;; Namespace-prefixed. Resolution order matches SyntaxQuoteReader:
-         ;;   1. ns component resolves to a class → Class/member static call,
-         ;;      rewrite ns to the fully-qualified class name (class wins, so a
-         ;;      name that is both a class and an alias resolves to the class);
-         ;;   2. the name has an interior dot → passthrough: `resolveSymbol`
-         ;;      returns any such symbol untouched, before it looks at aliases;
-         ;;   3. ns component is a namespace alias → rewrite to the aliased ns's
-         ;;      full name (applies whether or not `n` names a var there);
-         ;;   4. otherwise passthrough (already fully-qualified).
-         ns-str
-         (let [ns-sym   (symbol ns-str)
-               resolved (try (ns-resolve *ns* ns-sym)
-                             (catch Exception _ nil))]
-           (cond
-             (class? resolved)
-             (symbol (.getName ^Class resolved) n)
-
-             (pos? (or (str/index-of n ".") -1))
-             sym
-
-             :else
-             (if-let [alias-ns (get (ns-aliases *ns*) ns-sym)]
-               (symbol (name (ns-name alias-ns)) n)
-               sym)))
+         ;; Already a class's full name, or meant as one. Not looked up: to
+         ;; look a class up is to load it.
+         interior-dot? sym
 
          :else
-         (if-let [resolved (ns-resolve *ns* sym)]
+         (let [mapped (ns-mapping sym)]
            (cond
-             ;; Name the var that was RESOLVED, not the local spelling that found
-             ;; it. `:refer [join] :rename {join combine}` makes `combine` resolve
-             ;; to `clojure.string/join`; taking the namespace from the var and the
-             ;; name from the symbol produced `clojure.string/combine`, which does
-             ;; not exist, and a macro using it failed with "No such var".
-             ;; `meta` rather than `.-ns` interop: Var meta carries both :ns and
-             ;; :name, is portable, and keeps this file clean of the host-field
-             ;; access that host_interop_guard_test polices for Babashka.
-             (var? resolved)
-             (let [m (meta resolved)]
-               (symbol (name (ns-name (:ns m))) (name (:name m))))
-             (class? resolved)
-             (symbol (.getName ^Class resolved))
-             :else sym)
-           ;; Unresolved unqualified symbol. Two cases:
-           ;;   • Contains a `.` — treat as already-qualified class name
-           ;;     (e.g. `cljs.core.async.impl.protocols.Channel`). RS does
-           ;;     the same — adding *ns*/ would mis-attribute it.
-           ;;   • Otherwise — assume it's a var defined later or in a
-           ;;     CLJS-only branch; qualify with *ns*.
-           (if (str/includes? n ".")
-             sym
-             (symbol (name (ns-name *ns*)) n)))))))
+             (var? mapped) (var-symbol mapped)
+             (class? mapped) (symbol (.getName ^Class mapped))
+             ;; Unmapped: a var defined later, or in another platform's branch.
+             :else (symbol (name (ns-name *ns*)) n)))))))
 
 #?(:clj
    (defn host-resolve-keyword
@@ -712,6 +715,32 @@
        (nil? (namespace tag))
        (str/includes? (name tag) ".")))
 
+(defn- whole-record-data?
+  "Can tooling build a record from this data — is its shape known here?
+   Not a deferred map (a record of the reader's own, which satisfies
+   `map?`), and not a vector holding a reader conditional: how many
+   arguments that is, the platform decides."
+  [data]
+  (cond
+    (record? data) false
+    (map? data) true
+    (vector? data) (not-any? forms/clj-reader-conditional? data)
+    :else false))
+
+#?(:clj
+   (defn record-class?
+     "Does this tag name a record class on this host? The eval reader asks
+      before it reads the literal's data: a record's fields are read inside
+      the enclosing syntax-quote (the expander rebuilds a record), any other
+      class's are not. Never initialises a class. On Babashka, whose records
+      are not classes, every record tag is taken for one."
+     [tag]
+     #?(:bb (record-tag? tag)
+        :clj (and (record-tag? tag)
+                  (try (.isAssignableFrom clojure.lang.IRecord
+                                          (clojure.lang.RT/classForNameNonLoading (str tag)))
+                       (catch Throwable _ false))))))
+
 #?(:clj
    (defn- record-literal
      "Build the value a dotted tag names. Returns it, or nil when there is
@@ -743,7 +772,20 @@
       both spellings.
 
       ClojureScript has no runtime resolution, so a record literal stays a
-      `TaggedLiteral` there."
+      `TaggedLiteral` there.
+
+      Not strict, three more things are left unbuilt, each found by building
+      it (the adversarial review of Phase 6):
+      - data whose shape the platform decides — a deferred map, or a vector
+        holding a reader conditional. The deferred map is a record of the
+        reader's own; it satisfies `map?` and was poured into `create`;
+      - a vector that is not one argument a field. A record class has
+        constructors of further arities, for metadata and the extension
+        map, that take anything: `#R[1 1 1]` built a value that threw
+        when printed;
+      - on Babashka, a tag `ns.X` for which `ns` holds no record type `X`.
+        The factory is found by name, and any function named `->X` was
+        called."
      [tag data strict? loc]
      #?(:bb
         (let [s (name tag)
@@ -751,12 +793,20 @@
               ns-part (when (and idx (pos? idx)) (subs s 0 idx))
               rec-name (when ns-part (subs s (inc idx)))
               factory (cond (map? data) "map->" (vector? data) "->")]
-          (when (and ns-part (seq ns-part) (seq rec-name) factory)
+          (when (and ns-part (seq ns-part) (seq rec-name) factory
+                     (or strict? (whole-record-data? data)))
             (some (fn [ns-name]
-                    (when-let [v (try (resolve (symbol ns-name (str factory rec-name)))
-                                      (catch Exception _ nil))]
-                      (try (if (map? data) (v data) (apply v data))
-                           (catch Exception _ nil))))
+                    (when-let [the-ns (find-ns (symbol ns-name))]
+                      ;; The type `defrecord` interned there. It is named as a
+                      ;; class would be: the namespace munged.
+                      (when (= (str (munge ns-name) "." rec-name)
+                               (str (try (ns-resolve the-ns (symbol rec-name))
+                                         (catch Exception _ nil))))
+                        (when-let [v (try (ns-resolve the-ns (symbol (str factory rec-name)))
+                                          (catch Exception _ nil))]
+                          (let [r (try (if (map? data) (v data) (apply v data))
+                                       (catch Exception _ nil))]
+                            (when (record? r) r))))))
                   (distinct [ns-part (str/replace ns-part "_" "-")]))))
 
         :clj
@@ -777,7 +827,7 @@
                         (map? data)
                         (if-let [k (first (remove keyword? (keys data)))]
                           (throw (ex-info (str "Unreadable defrecord form: key must be of type "
-                                               "clojure.lang.Keyword, got " k)
+                                               "clojure.lang.Keyword, got " (pr-str k))
                                           {}))
                           (clojure.lang.Reflector/invokeStaticMethod
                             c "create" ^objects (object-array [data])))
@@ -791,9 +841,13 @@
                              (catch Exception e (fail "no such class" e)))]
                   (try (build c)
                        (catch Exception e (fail (or (ex-message e) (str e)) e)))))
-            (when *read-eval*
+            (when (and *read-eval* (whole-record-data? data))
               (try (let [c (clojure.lang.RT/classForNameNonLoading (str tag))]
-                     (when (.isAssignableFrom clojure.lang.IRecord c)
+                     (when (and (.isAssignableFrom clojure.lang.IRecord c)
+                                (or (map? data)
+                                    (= (count data)
+                                       (count (clojure.lang.Reflector/invokeStaticMethod
+                                                c "getBasis" ^objects (object-array 0))))))
                        (build c)))
                    (catch Exception _ nil))))))))
 

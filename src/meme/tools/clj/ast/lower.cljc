@@ -553,8 +553,14 @@
         ;; literal, so an unquote written in one is consumed by nothing. A
         ;; record literal is the exception this expander has always made: it
         ;; expands the fields and keeps the type (see `expander/expand-sq`).
+        ;; A RECORD — not every dotted tag. Since Phase 6 such a tag builds
+        ;; any class, and the expander cannot walk a deftype or an
+        ;; `ArrayList`: an unquote inside one stayed there as a `CljUnquote`,
+        ;; the reader's own record in the user's data (P6-R4).
         form (ast->form (:form n) (cond-> opts
-                                    (and (eval-mode? opts) (not (resolve/record-tag? tag)))
+                                    (and (eval-mode? opts)
+                                         (not #?(:clj (resolve/record-class? tag)
+                                                 :cljs (resolve/record-tag? tag))))
                                     (assoc ::sq-depth 0)))]
     (if (::suppress opts)
       ;; In a branch that is not selected: `*suppress-read*` (H11).

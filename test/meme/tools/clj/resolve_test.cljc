@@ -499,6 +499,74 @@
                       (mask (first (clj-parser/clj->forms "``x#" {:mode :eval}))))))))
          (finally (remove-ns 'meme.scar.sq-resolve))))))
 
+;; From the adversarial review of Phase 6 (P6-R1). The resolver asked
+;; `ns-resolve`, and `Compiler.resolveSymbol` asks the namespace's MAPPINGS.
+;; `ns-resolve` is the compiler's lookup: it loads and initialises a class
+;; named in full, knows `ns` and `in-ns` in a namespace that refers nothing,
+;; and takes `java.util.Map/x` for a member of the class when `java.util.Map`
+;; is an alias here. And a var was named from its metadata, where Clojure
+;; reads the var's own namespace and symbol — so a var whose metadata was
+;; copied from another (how potemkin's `import-vars` leaves them) was named
+;; as the other var, one that may not exist.
+#?(:bb nil
+   :clj
+   (deftest syntax-quote-names-what-the-namespace-maps
+     (let [rd (fn [src] (second (first (clj-parser/clj->forms src {:mode :eval}))))
+           same (fn [src] (is (= (second (read-string src)) (rd src)) src))]
+       (testing "a var is named by its namespace and symbol, not its metadata"
+         (let [n (create-ns 'meme.scar.sq-map)
+               impl (create-ns 'meme.scar.sq-impl)]
+           (try
+             (binding [*ns* n]
+               (clojure.core/refer-clojure)
+               (require '[clojure.pprint :as java.util.Map])
+               (let [orig (intern impl 'orig 1)]
+                 (alter-meta! (intern n 'renamed 1) merge (dissoc (meta orig) :name))
+                 (alter-meta! (intern n 'copied 1) merge (meta orig))
+                 (reset-meta! (intern n 'wiped 1) {}))
+               (doseq [src ["`renamed" "`copied" "`wiped"
+                            ;; an alias, though it is spelled like a class
+                            "`java.util.Map/entry" "`java.util.Map/Entry." "`java.util.Map"]]
+                 (same src)))
+             (finally (remove-ns 'meme.scar.sq-map) (remove-ns 'meme.scar.sq-impl)))))
+       (testing "a namespace that refers nothing maps nothing"
+         (let [n (create-ns 'meme.scar.sq-bare)]
+           (try
+             (binding [*ns* n]
+               (doseq [src ["`ns" "`in-ns" "`map" "`String" "`def" "`clojure.core/map"]]
+                 (same src)))
+             (finally (remove-ns 'meme.scar.sq-bare)))))
+       (testing "reading a class's name does not initialise the class"
+         ;; A class whose static initialiser sets a system property, defined
+         ;; in memory and not yet initialised.
+         (let [prop "meme.scar.sq-init"
+               cw (clojure.asm.ClassWriter. clojure.asm.ClassWriter/COMPUTE_MAXS)]
+           (.visit cw clojure.asm.Opcodes/V1_8 clojure.asm.Opcodes/ACC_PUBLIC
+                   "meme/scar/SqInit" nil "java/lang/Object" nil)
+           (doto (.visitMethod cw clojure.asm.Opcodes/ACC_STATIC "<clinit>" "()V" nil nil)
+             (.visitCode)
+             (.visitLdcInsn prop)
+             (.visitLdcInsn "ran")
+             (.visitMethodInsn clojure.asm.Opcodes/INVOKESTATIC "java/lang/System" "setProperty"
+                               "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;" false)
+             (.visitInsn clojure.asm.Opcodes/POP)
+             (.visitInsn clojure.asm.Opcodes/RETURN)
+             (.visitMaxs 0 0)
+             (.visitEnd))
+           (.visitEnd cw)
+           (let [loader (clojure.lang.DynamicClassLoader.)]
+             (.defineClass loader "meme.scar.SqInit" (.toByteArray cw) nil)
+             (System/clearProperty prop)
+             ;; The loader the compiler would look the class up with.
+             (with-bindings {clojure.lang.Compiler/LOADER loader}
+               (doseq [src ["`meme.scar.SqInit" "`meme.scar.SqInit." "`meme.scar.SqInit/x"]]
+                 (same src))
+               (is (nil? (System/getProperty prop)))
+               (testing "and the probe can tell: resolving the name does"
+                 (ns-resolve *ns* 'meme.scar.SqInit)
+                 (is (= "ran" (System/getProperty prop)))))
+             (System/clearProperty prop)))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Phase 6, H10: a record literal names a CLASS.
 ;;
@@ -550,6 +618,8 @@
                     "#meme.tools.clj.resolve_test.P6Type[1]"
                     ;; refused
                     (str R "[1]") (str R "[]") (str R "{\"a\" 1}") (str R " 5")
+                    ;; a record's other constructors: fields + metadata + extmap
+                    (str R "[1 2 nil nil]") (str R "[1 2 {:m 1} {:x 9}]") (str R "[1 2 3 4]")
                     "#meme.tools.clj.resolve_test.P6Type{:a 1}"
                     "#meme.tools.clj.resolve_test.Nope{:a 1}"
                     ;; the namespace's own spelling is not a class name
@@ -657,3 +727,57 @@
        (is (= (cljs-reader/read-uuid "ABCDEF00-0000-0000-0000-000000000000")
               (rd "#uuid \"ABCDEF00-0000-0000-0000-000000000000\"")))
        (is (thrown? js/Error (rd "#uuid 1"))))))
+
+;; ---------------------------------------------------------------------------
+;; From the adversarial review of Phase 6 (P6-R2, P6-R3, P6-R4, P6-R5): what
+;; tooling builds, and what it must leave alone.
+;; ---------------------------------------------------------------------------
+
+#?(:clj (defn ->P6Fire [x] (throw (ex-info "a function that is no record's factory was called" {:x x}))))
+#?(:clj (defrecord P6Prim [^long a ^double b]))
+
+#?(:clj
+   (deftest tooling-builds-a-record-only-from-whole-data
+     (let [R "#meme.tools.clj.resolve_test.P6Rec"
+           rd (fn [src] (first (clj-parser/clj->forms src)))]
+       (testing "a splice or a conditional leaves the field count to the platform"
+         ;; A deferred map is a record of the reader's own: it satisfies
+         ;; `map?`, has keyword keys, and was poured into `create` — the
+         ;; result was `P6Rec{:a nil, :items […], :qual-ns nil}` (P6-R2).
+         (doseq [src [(str R "{#?@(:clj [:a 1])}") (str R "[#?@(:clj [1 2])]") (str R "[#?(:clj 1) 2]")]]
+           (is (tagged-literal? (rd src)) src)))
+       (testing "only the positional constructor: one argument a field"
+         ;; A record class has constructors of more arities (metadata and
+         ;; extension map), and they take anything. `P6Rec[1 2 3 4]` built a
+         ;; record that threw ClassCastException when printed, or when read
+         ;; under `^:m` (P6-R3).
+         (doseq [src [(str R "[1 2 3 4]") (str R "[1 2 nil nil]") (str R "[1]")]]
+           (is (tagged-literal? (rd src)) src)
+           (is (string? (pr-str (rd src))) src)
+           (is (map? (first (clj-parser/clj->forms (str "{" src " 1}")))) src)))
+       (testing "what is whole is still built"
+         (is (= (->P6Rec 1 2) (rd (str R "[1 2]"))))
+         (is (= (->P6Rec 1 nil) (rd (str R "{:a 1}"))))
+         (is (record? (rd (str R "{:a #?(:clj 1)}")))))
+       (testing "a function named like a factory is not one"
+         ;; Babashka's records are not classes, and the var `ns/->X` was
+         ;; called for any tag `ns.X` (P6-R5).
+         (is (tagged-literal? (rd "#meme.tools.clj.resolve_test.P6Fire[1]")))))))
+
+#?(:bb nil
+   :clj
+   (deftest a-constructor-literal-inside-a-syntax-quote
+     (let [ev (fn [src] (eval (first (clj-parser/clj->forms src {:mode :eval}))))]
+       (testing "a record with primitive fields"
+         ;; The expansion pours the fields onto a copy of the record with
+         ;; every field nil — and a `long` field has no nil (P6-R4).
+         (let [src "`#meme.tools.clj.resolve_test.P6Prim{:a 1 :b 2.0}"]
+           (is (= (eval (read-string src)) (ev src)))))
+       (testing "a class that is no record gets no sentinel of the reader's"
+         ;; Only a record's fields are expanded (the documented divergence).
+         ;; Any other class reads its data as a tag's is read: outside the
+         ;; syntax-quote, where `~` is refused.
+         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?i)unquote"
+                               (ev "(let [x 1] `#meme.tools.clj.resolve_test.P6Type[~x])")))
+         (let [v (ev "`#java.util.ArrayList[[a b]]")]
+           (is (= '[a b] (vec v))))))))

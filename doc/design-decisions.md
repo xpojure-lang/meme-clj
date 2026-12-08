@@ -886,9 +886,12 @@ map, the constructor of that arity for a vector. Read with `:mode :eval`
 that is Clojure exactly: any class with such a constructor
 (`#java.util.Date[0]`), `*read-eval*` required, and the host's own error
 with a position added. Read as tooling forms it is narrower on purpose:
-only a record's class is built, nothing throws, and with `*read-eval*`
-false nothing is built at all. `#java.io.FileOutputStream["x"]` is a
-constructor call, and a formatter reads source it was only asked to lay
+only a record's class is built, only from data whose shape is known there
+(a map, or a vector of one argument a field — not a deferred map, not a
+vector holding a reader conditional), nothing throws, and with
+`*read-eval*` false nothing is built at all. What is not built stays a
+`TaggedLiteral` and prints as written. `#java.io.FileOutputStream["x"]` is
+a constructor call, and a formatter reads source it was only asked to lay
 out. Until Phase 6 of the 2026-09-26 remediation the resolver looked up a
 factory var, `my_app.core/map->Rec`, under the class's munged name — a
 namespace that does not exist — so a record from a hyphenated namespace did
@@ -896,9 +899,22 @@ not read back, while the namespace's own spelling, which Clojure refuses,
 did. It also ignored `*read-eval*`, on the argument that a factory var is
 not `eval`; a constructor is, near enough.
 
-Babashka's records are not classes. There the factory var is looked up,
-under the namespace as written and as demunged, which is what Babashka's
-own reader accepts.
+Babashka's records are not classes. There the namespace is found — as
+the tag writes it, or demunged — and must hold the record type the tag
+names; then its factory var is called. Babashka's own reader takes both
+spellings of the map form, and so does this. It differs from Babashka's
+reader in two ways, both measured: the vector form (`#my.ns.Rec[1 2]`) is
+built here and is an error there, and `#my.ns.Rec[]` / `#my.ns.Rec nil`
+are errors here where Babashka builds an empty record.
+
+Inside a syntax-quote a record's fields are expanded and the type kept:
+`` `#my.ns.Rec{:a ~x} `` is a `Rec` holding the value of `x`, where
+Clojure, to which the literal is opaque, builds one holding the list
+`(clojure.core/unquote x)`. Deliberate, and older than this section: it
+is what every other collection in a syntax-quote does. Any other class's
+data is read as a tag's is, outside the syntax-quote, so
+`` `#my.ns.T[~x] `` is "Unquote has no matching syntax-quote" — the
+expander cannot walk a `T`.
 
 
 ### Leading-dot floats (`.5`, `.5M`, `.5e1`)
@@ -931,7 +947,7 @@ The `@` deref prefix applies to the next complete form. `@f(x)` parses as `(dere
 
 ### Regex flags not preserved in printer output
 
-On the JVM the printer writes `.pattern`, and an inline flag group (`(?i)…`) is part of that text, so it is preserved; flags passed to `Pattern/compile` as an integer are not representable in `#"..."` literal syntax and are lost. On ClojureScript a `RegExp` keeps its flags apart from `.-source`. A regex literal is read there with `re-pattern`, which lifts a leading `(?flags)` into the RegExp's flags, and the printer writes the flags `re-pattern` takes (`i d m s u x`) back as that group, so `#"(?i)a"` roundtrips. `g` and `y` have no Clojure spelling and are not written.
+On the JVM the printer writes `.pattern`, and an inline flag group (`(?i)…`) is part of that text, so it is preserved; flags passed to `Pattern/compile` as an integer are not representable in `#"..."` literal syntax and are lost. On ClojureScript a `RegExp` keeps its flags apart from `.-source`. A regex literal is read there with `re-pattern`, which lifts a leading `(?flags)` into the RegExp's flags, and the printer writes the flags `re-pattern` takes (`i d m s u x`) back as that group, so `#"(?i)a"` roundtrips. `g`, `y` and `v` have no Clojure spelling and are not written — and a `v`-flag RegExp's source may not read back without its flag.
 
 ### Symbols with whitespace cannot roundtrip
 

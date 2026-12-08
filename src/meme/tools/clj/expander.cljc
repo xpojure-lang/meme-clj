@@ -340,7 +340,12 @@
           (when (record? form)
             ;; All values nil'd: a record with the same basis, carrying no
             ;; unexpanded sentinels of ours. `into` overwrites every key.
-            (reduce-kv (fn [acc k _] (assoc acc k nil)) form form))
+            ;; A primitive field has no nil and keeps its value — a `long`
+            ;; cannot hold a sentinel (P6-R4: `(assoc r :a nil)` threw).
+            (reduce-kv (fn [acc k _]
+                         (try (assoc acc k nil)
+                              (catch #?(:clj Exception :cljs :default) _ acc)))
+                       form form))
           items (into [] (mapcat (fn [[k v]]
                                    (cond
                                      ;; Both key and value are ~@ spliced
