@@ -2187,3 +2187,49 @@
                #?@(:clj ["^:k 0xFF" "[^{:a 1} 0x10]"])]]
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Metadata cannot be applied to"
                           (read src)) src)))
+
+;; ---------------------------------------------------------------------------
+;; Phase 6 of the 2026-09-26 remediation: a duplicate key is a duplicate at
+;; any depth of its notation.
+;;
+;; Tooling forms keep how a value was written — `\u0041` is a wrapper around
+;; `\A` — and the duplicate check looked through that wrapper only when the
+;; key WAS one. A key that merely contained one compared by its wrapper, so
+;; `{[\A] 1 [\u0041] 2}` read as a map of two keys. Clojure refuses it:
+;; "Duplicate key: [\A]". Nothing downstream could keep the second entry —
+;; `forms->clj` printed `{[\A] 2}`, and the first value was gone without a
+;; word. Eval mode never had the problem: it has no wrappers.
+;; ---------------------------------------------------------------------------
+
+(deftest a-duplicate-key-is-found-through-notation-at-any-depth
+  (doseq [src ["{[\\A] 1 [\\u0041] 2}"
+               "#{[\"\\u0041\"] [\"A\"]}"
+               "#{{:k \\u0041} {:k \\A}}"
+               "#{(\\u0041) (\\A)}"
+               "#{#{\\u0041} #{\\A}}"
+               "{{\\u0041 2} 1 {\\A 2} 2}"
+               "#{[[1e3]] [[1000.0]]}"
+               "#{^:m [\\u0041] [\\A]}"
+               "{'\\u0041 1 '\\A 2}"
+               "#:a{[\\u0041] 1 [\\A] 2}"
+               #?@(:clj ["#{{:a 0xFF} {:a 255}}" "#{[0x10] [16]}" "#{[010] [8]}"])]]
+    (testing src
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                            (lang/clj->forms src)))
+      (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                            (lang/clj->forms src {:mode :eval})))))
+  (testing "the message shows the value, not the wrapper"
+    ;; ClojureScript has no character type: `\A` is the string "A" there.
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
+                          #?(:clj #"Duplicate key: \[\\A\]" :cljs #"Duplicate key: \[\"A\"\]")
+                          (lang/clj->forms "{[\\A] 1 [\\u0041] 2}"))))
+  (testing "in m1clj too"
+    (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Duplicate key"
+                          (lang/m1clj->forms "#{f(\\u0041) f(\\A)}"))))
+  (testing "what is different stays different"
+    (is (= 2 (count (first (lang/clj->forms "#{[\\A] [\\B]}")))))
+    ;; One number on ClojureScript, where every number is a double.
+    #?(:clj (is (= 2 (count (first (lang/clj->forms "#{[1] [1.0]}"))))))
+    (testing "and the notation of a key that is no duplicate is kept"
+      (is (= "{[\\u0041] 1 [\\u0042] 2}"
+             (lang/forms->m1clj (lang/m1clj->forms "{[\\u0041] 1 [\\u0042] 2}")))))))

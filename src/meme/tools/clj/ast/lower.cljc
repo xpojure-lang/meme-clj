@@ -157,13 +157,19 @@
      :cljs (satisfies? IWithMeta v)))
 
 (defn canonical-key
-  "Unwrap CljRaw (hex numbers, unicode-escaped chars, etc.) to its :value so
-   duplicate-key detection compares resolved Clojure values, not notation.
-   Plain values pass through unchanged. Public so duplicate-key error
-   messages (here and in the reader-conditional stage) show the resolved
-   value rather than the CljRaw wrapper record."
+  "The value a key stands for: every CljRaw in it (hex numbers,
+   unicode-escaped chars, etc.) unwrapped to its :value, so duplicate-key
+   detection compares resolved Clojure values, not notation. Plain values
+   pass through unchanged. Public so duplicate-key error messages (here and
+   in the reader-conditional stage) show the resolved value rather than the
+   CljRaw wrapper record.
+
+   At every depth, not only when the key itself is a wrapper: `[\\A]` and
+   `[\\u0041]` are one key in Clojure, and compared by their wrappers they
+   were two — `{[\\A] 1 [\\u0041] 2}` read as a two-entry map whose first
+   value every later stage then dropped, silently."
   [k]
-  (let [v (if (forms/raw? k) (:value k) k)]
+  (let [v (forms/unwrap-raw k)]
     ;; A token this host has no value for is its own key, and prints as it
     ;; was written. No symbol a user can write is spelled like a number.
     (if (forms/unsupported? v) (symbol (:raw v)) v)))
