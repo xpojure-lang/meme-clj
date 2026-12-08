@@ -27,7 +27,8 @@
 | 3 | Landed: evaluation is a mode of lowering (I1b: C3, M16, M17 by decision D-3, AST-12, G6-2…G6-6, G6-8, the JVM half of H11), H6, M22, H3's forms half, the form stage shares the reader's rule (D-4), G6-7 by design, the ClojureScript half of H11; G3-1 closed ahead of Phase 5; G3 reads both modes; the vendor gate reads the corpus as `eval` is handed it; its adversarial review's findings closed (Phase 3 item 14 below) | `25cd6bf` G6-5/G6-8, `9926409` G6-2/G6-3, `f6d472a` eval mode, `f83e3c0` H6, `c45eca7` + `18a39f0` M22, `6caec20` H3, `75f4ec0` D-4, `041c2a8` G6-7, `a61a4cf` H11 (cljs), `d543511` docs, `f3c38a2` vendor gate, `aa6cfad` review |
 | 4 | Landed: evaluation is `load` (I5: C6, M24, H3's compiler side, H7, M19, M25, L11, L12), G6-1 by decision, D-6 measured; two of the three suspected items reproduced and fixed (P4-1, P4-2); G4's `known-bad` is empty; its adversarial review's regressions closed, three findings open (P4-R5 as D-9, P4-R10 as D-10, P4-R8 — Phase 4 item 10 below) | `d46ed35` load context, `7e83c3c` CLI run, `143827e` REPL, `8a27c96` G6-1, `09f13bc` loader, `bf387b4` docs, `e2dd552` review |
 | 6 | Landed, ahead of Phase 5: the host's semantic is the host's (I7: H10, H13, M5's last part, M18, M23, SQ-7, DIFF-6); its adversarial review's five defects closed, the rest recorded (Phase 6 item 7 below, D-11) | `f68f880` DIFF-6, `5510ce9` M18/SQ-7, `558a9c8` H10, `e2fc9a7` M5, `94db92f` M23, `2437dee` H13, `49ec2a4` review |
-| 5, 7, 8 | Not started | — |
+| D-8…D-11 | Decided by the owner 2026-12-08 and executed, with an adversarial review (eight findings, all fixed; H12 closed with them): ClojureScript reads every number its reader reads (D-8, closes G3-2); a failed load throws what `Compiler.load` throws (D-9, closes P4-R5); a reader conditional is read where Clojure reads one (D-10, closes P4-R10); syntax-quote on Babashka stays Clojure's (D-11, no change). "Decisions taken 2026-12-08" below | `4265b42` D-8, `71c909c` H13 follow-up, `d750650` D-9, `0c966dc` D-10, and the `P7-R#` commits after them |
+| 5, 7, 8 | Not started (H12 and G3-1, both Phase 5's, are closed) | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
 plans. Each changes what a later phase has to do.
@@ -78,7 +79,7 @@ plans. Each changes what a later phase has to do.
    | G1-1 | m1clj/m2clj → clj drops the comment before a guest `#()` body's closing paren | 2 (with M6: `#(` ownership) |
    | G1-2 | `(#_x)` has no m1clj spelling while `#_` is a parsed node, so `to-m1clj` drops the discard | 2 (closes by construction when `#_` is trivia) |
    | G3-1 | ClojureScript rejects octal escapes both hosts accept: `\o101`, `"\101"` | 5 |
-   | G3-2 | ClojureScript refuses hex, octal, radix, `N`, `M` and ratio literals that `cljs.tools.reader` reads | 6, after decision D-8 |
+   | G3-2 | ClojureScript refuses hex, octal, radix, `N`, `M` and ratio literals that `cljs.tools.reader` reads | Closed by D-8 (`4265b42`): all are read |
 
 8. **Phase 0's adversarial review** reproduced seven findings. Fixed in the
    review commit, each with a regression test measured failing on the
@@ -543,6 +544,7 @@ Corrections measured while executing Phase 4.
       wrap), is a day's work — and changes the exception type every
       embedder of `run-string` catches, which is why it is a decision and
       not a fix. *Recommendation: do it, in 6.0.0, which already breaks.*
+      **Closed by D-9 (`d750650`).**
     - **P4-R10 (D-10) — `#?` in a `.m1clj`.** The host of `.m1clj` is
       `.clj`, where Clojure refuses a reader conditional; the guest reads
       it everywhere. So a `.m1clj` with `#?` runs under `meme run` and
@@ -550,7 +552,8 @@ Corrections measured while executing Phase 4.
       Either the eval reader refuses `#?` when the host extension is
       `.clj` (parity, and breaks such files), or transpile refuses or
       renames. *Recommendation: transpile and build refuse, naming
-      `.m1cljc`; the reader stays permissive until 7.*
+      `.m1cljc`; the reader stays permissive until 7.* **Closed by D-10
+      (`0c966dc`), by the other answer: the reader refuses.**
     - **P4-R8 — `(compile 'guest.ns)` with the loader installed** reports
       success, writes no `__init.class`, and AOT-compiles whatever toolkit
       namespaces the load pulled in lazily into the caller's
@@ -653,7 +656,8 @@ Corrections measured while executing Phase 6.
      that is also an import (the alias wins there), `` `a/b# `` (gensymmed
      there). Most are the shape of the expansion, not what it evaluates
      to. Phase 4 took the position that the reader follows the host it
-     runs on (P4-R4); this is the same question for names.
+     runs on (P4-R4); this is the same question for names. **Decided
+     (D-11): not followed. Left as it is.**
    - **P6-R8 — a large literal map is quadratic.** `(apply array-map …)`
      in `lower-map`: 20,000 entries 1.3 s, 80,000 17.6 s, where Clojure
      takes 51 ms. `find-duplicate` is linear. Older than the remediation;
@@ -674,8 +678,126 @@ Corrections measured while executing Phase 6.
    - Small, and Phase 5's: whitespace after `#` (`# inst "2020"`), and
      `(#'#_a)` reported as unclosed where Clojure says unmatched.
      Cosmetic: `` `#(f %) `` names its parameter `p1__N__auto__`
-     (Clojure: `p1__N__M__auto__`); a duplicate-key message shows a
-     nested `CljUnsupported` as a record on ClojureScript.
+     (Clojure: `p1__N__M__auto__`). (A duplicate-key message showing a
+     nested `CljUnsupported` went with the record, in D-8.)
+
+Decisions taken 2026-12-08, and what executing them measured. D-8 to
+D-11 had each a recommendation; the owner took three of the four another
+way than recommended, or further.
+
+1. **D-8, accept all — and the source had to be kept somewhere new.**
+   Every notation is read on ClojureScript with `cljs.tools.reader`'s
+   value (47 tokens, three reading paths). Integers past 2^53 are included
+   though the decision's summary did not name them: they were refused by
+   the same rule and the host reads them the same way. `CljUnsupported`,
+   which Phase 3 added so a `1N` in a `:clj` branch would not break a
+   file, is deleted with everything that carried it. What the plan did
+   not foresee: `forms->clj` unwraps `CljRaw` by design, so on
+   ClojureScript it wrote `1N` back as `1` and `0xFF` as `255` — 44 rows
+   of the new test. The expander now keeps a number's wrapper when it is
+   only printing (`:print-only`), on ClojureScript alone; the JVM's values
+   print as Clojure reads them. What Clojure calls invalid stays invalid
+   (`1/0`, `2r2`) though the host's reader reads it.
+2. **H13 called private vars.** `cljs.reader/read-date` and `read-uuid`
+   are private; the build warned and the tests passed. They are reached
+   through `cljs.reader/*tag-table*` now (`71c909c`).
+3. **D-9: the position is not the one the plan assumed.** P4-R5 said
+   "phase, source and line"; the line `Compiler.load` reports for a
+   form's own error is where the form *before* it ended, whitespace and
+   commas skipped, a comment or a `#_` not — `LINE_BEFORE`. A `def`'s
+   init is wrapped by the compiler's own `eval`, at the init's position
+   and under the source's *name*; that half already matched, through the
+   forms' metadata. The loop wraps the rest, and a lang says where a unit
+   begins (`:unit-position`). 19 failing sources against `load-string`,
+   five probes in G4 (12 of 20 rows failed before). `meme run` words the
+   failure through `clojure.main/ex-triage`, identical to the host's text
+   for the twin. 18 assertions in the repo's own tests expected the bare
+   error. Babashka is unchanged: its loads do not wrap, and
+   `bb meme run` still prints `Error: boom`.
+4. **D-10: the name decides, and two paths did not know the name.**
+   Measured: `Compiler.load` reads a conditional when the source *name*
+   ends in `.cljc`, the REPL always, nothing else — and a discarded or
+   quoted `#?` is refused like any other. The eval reader asks with
+   Clojure's option, which un-retires `:read-cond` in exactly one use
+   (`{:mode :eval :read-cond :allow}`); every other use is still
+   refused. `run-file` computed its reader options before it knew the
+   file, and a `--lang path.edn` lang is in no registry the runner could
+   ask: both were found by the scars, not by reading. The transpile check
+   reads the *output* (the CLI knows a lang only by its commands), so a
+   `#?` in a string or a comment is text. One rule on both hosts, though
+   Babashka reads `#?` in its own `.clj` files — which follows from D-11
+   rather than from Phase 4's "each host is followed".
+5. **D-11 leaves a question behind it.** Phase 4's P4-R4 made a top-level
+   `#?@` read under Babashka as Babashka reads it (the branch, as one
+   form), on the principle D-11 now declines for names. After D-10 it
+   applies only to `.m1cljc`/`.cljc` sources. Whether to take it back is
+   the owner's to say; it is not changed here.
+6. **The adversarial review (`P7-R#`): eight findings, none severe; D-10
+   and D-9's position rule held.** One independent reviewer on a snapshot,
+   told what was already tested. It compared positions with `load-string`
+   over 60 sources and three surfaces, the refusal of `#?` in 38 positions
+   and by name over every extension, nested loads through the loader, the
+   REPL against `clojure.main/repl`, and about 110 number tokens against
+   `cljs.tools.reader`, and found those right. What it found wrong:
+
+   **Fixed, each with a scar measured failing first.**
+
+   - **P7-R1 — a missing namespace was reported at the loader's frame**:
+     `at meme.loader/lang-load$fn$flush! (loader.clj:288)`. The exception
+     was right; `ex-triage` names the first frame that is not Clojure's,
+     and a replacement for `load` puts its own there. The loader takes its
+     frames out of what a load throws. *The D-9 scar compared the CLI's
+     text with the host's for a runtime error and a compile error, and not
+     for the most common failure of all.*
+   - **P7-R2 — a `ReaderException` raised by a form was `:execution`.**
+     `Compiler.load`'s first catch clause is by type, not by what was
+     being done: a program that `read`s malformed text is a read failure,
+     at the inner reader's position, with the reader error's cause.
+   - **P7-R3 — ClojureScript read `-0` and `-0N` as negative zero.** The
+     47-token test compared with `=`, which does not tell them apart, and
+     its comment said they were the same. `Object.is` now.
+   - **P7-R4 — ClojureScript's form printers wrote `1.0` as `1`**, so
+     `(/ 1.0 2)` came back a ratio. Older than D-8, and the same loss D-8
+     closed for `1N` by the same argument; a float with no fraction keeps
+     its token there. The D-8 entry's "the source is not rewritten" was
+     false until this.
+   - **P7-R5 and H12 — an upper-case radix.** The token gate took
+     `[rR]` and the branches that read a radix took `r`: `2R101` was
+     `Invalid number` on the JVM and 2 on ClojureScript, and D-8 had made
+     `8R17N` — invalid — read as 8. Closed on every host, ahead of
+     Phase 5; the `:H12` rule is deleted from G3.
+   - **P7-R6 — a `.m1clj` prelude read its `#?` when the script was
+     `.cljc`-hosted**: the string handler handed the prelude the script's
+     options, and D-10 had made one of them a fact about a file.
+   - **P7-R7 — `#inst` with no parser in `cljs.reader`'s tag table** was
+     `Cannot read properties of null`, in tooling forms too (the H13
+     follow-up called the lookup unconditionally). It is an unknown tag;
+     and an unknown tag read for evaluation asks `cljs.reader`'s default
+     parser, as the JVM asks `*default-data-reader-fn*`.
+   - **P7-R8 — the program's own reader function's error was taken for
+     the reader's**: a `:line` in its ex-data became the position, and the
+     object a copy naming a `:file`. `*default-data-reader-fn*` is marked
+     while a unit is read, and what it throws is the cause, untouched. A
+     function in `*data-readers*` is still wrapped in the toolkit's
+     `Tagged literal #t reader threw`, one level above where `load` has
+     it; that is older and stays.
+   - The example test runner lost the caret for a guest read error on the
+     JVM, behind D-9's wrapper. It opens it.
+
+   **Open, and older than these commits.**
+
+   - **P7-R9 — `clojure -T:meme run` prints a second report after any
+     failure**: `Execution error (ExceptionInfo) at meme.cli/cli-exit!`,
+     which is how a `-T` tool's non-zero exit looks. It now sits directly
+     under D-9's line. `bb meme run` does not have it.
+   - Suspected by the reviewer and not run: a guest read error in a
+     `require`d file is shown as `In ns/x.m1clj:` without the source line
+     (the CLI slurps a classpath-relative path); a `--lang x.edn` whose
+     symbol lives in a failing guest namespace reports `Error loading lang`
+     around a `Syntax error macroexpanding`.
+
+   After the fixes: JVM 1578/6354, e2e 92/498, CLJS 1201/4921,
+   `bb test-portable` 200/918, `bb test-meme` 41 files.
 
 ## Contents
 
@@ -1353,7 +1475,9 @@ Lows:
 ## Open decisions
 
 Each has a recommendation. D-1 is resolved: the diff was checkpointed at
-`c7519ff` with its three corrections.
+`c7519ff` with its three corrections. D-8 to D-11 were decided by the owner
+on 2026-12-08; their rows say how, and "Decisions taken 2026-12-08" in the
+status section says what executing them turned up.
 
 | # | Decision | Recommendation | Why |
 |---|---|---|---|
@@ -1364,10 +1488,10 @@ Each has a recommendation. D-1 is resolved: the diff was checkpointed at
 | D-5 | Where the toolkit is stricter or looser than Clojure (`#'` on a non-symbol, `#^`, mid-file `#!`, `a::b`): match Clojure? | **Match** | clj-lang's parity claim, and G3's oracle, require it |
 | D-6 | Babashka's `clojure.main/repl` prints its own banner | **Accept, or pass an `:init` that prints the guest banner instead**, whichever bb supports | Measure during Phase 4 |
 | D-7 | The `:parser` option (PRD PL6): remove it, or make it an alias for `:grammar`? | **Remove** | It has never been read (`stages.cljc:97`); an alias adds a second name for one fact (I6) |
-| D-8 | ClojureScript numeric literals the host reads and the toolkit refuses (G3-2): accept all as `cljs.tools.reader` does, or only the exact ones? | **Accept hex, octal and radix, which JS numbers represent exactly; decide `N`, `M` and ratios with the owner** | Hex/octal/radix refusal is a gratuitous divergence (I7). `1N` → 1, `1M` → 1 and `1/2` → 0.5 are what ClojureScript does, but they drop precision or type silently, which the toolkit has so far refused on purpose |
-| D-9 | A failed load: wrap what a form throws in a `CompilerException` with phase, source and line, as `Compiler.load` does (P4-R5)? | **Wrap, on the JVM, in `run-string`'s loop, in 6.0.0** | It is the one place a guest load still differs from its twin on every path, and `meme run` prints no location for a runtime error. It changes the exception type every embedder of `run-string` catches, so it is not a fix to slip in |
-| D-10 | `#?` in a `.m1clj`, whose host extension is `.clj`, where Clojure refuses a reader conditional (P4-R10) | **`meme transpile` and `meme build` refuse it, naming `.m1cljc`; the eval reader stays permissive until 7** | Today such a file runs and its transpiled `.clj` does not load. Refusing at read time is the parity answer and breaks working guest files |
-| D-11 | On Babashka, should syntax-quote resolve names as SCI's reader does, rather than as Clojure's (P6-R10)? | **Follow SCI where the difference changes what the expansion evaluates to; leave the shape of the expansion alone** | A guest macro should mean under `bb meme run` what its `.clj` twin means under `bb`. 24 of 86 templates differ today, most only in shape. Needs its own differential, against Babashka's `read-string` |
+| D-8 | ClojureScript numeric literals the host reads and the toolkit refuses (G3-2): accept all as `cljs.tools.reader` does, or only the exact ones? | **Decided 2026-12-08: accept all.** Done, `4265b42` | The host's reading is the reading (I7). The source is not lost: the token rides beside the value and every printer writes it back |
+| D-9 | A failed load: wrap what a form throws in a `CompilerException` with phase, source and line, as `Compiler.load` does (P4-R5)? | **Decided 2026-12-08: wrap the same way.** Done, `d750650`, on the JVM | It was the one place a guest load differed from its twin on every path |
+| D-10 | `#?` in a `.m1clj`, whose host extension is `.clj`, where Clojure refuses a reader conditional (P4-R10) | **Decided 2026-12-08: maximal parity — the reader refuses it**, not only transpile. Done, `0c966dc` | A guest file is read as the host file it stands for. Breaks `.m1clj` files that hold one; they become `.m1cljc` |
+| D-11 | On Babashka, should syntax-quote resolve names as SCI's reader does, rather than as Clojure's (P6-R10)? | **Decided 2026-12-08: no.** Clojure files are not read by Babashka's rules. A separate Babashka language with its own processing rules, maybe later | One language, one rule. Nothing changes; P6-R10 stays as measured |
 
 ---
 
