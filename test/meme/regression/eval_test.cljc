@@ -432,3 +432,36 @@
                     (or (error-message #(stages/expand-syntax-quotes (clj-parser/clj->forms "[1 0xFF]") {})) ""))))
      (testing "a duplicate is reported as written"
        (is (re-find #"Duplicate key: 1N$|Duplicate key: 1N " (or (error-message #(clj-parser/clj->forms "#{1N 1N}")) ""))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (Phase 4 — G6-1): a `#?@` at the top level.
+;;
+;; `load` reads a file form by form, and a splice has nothing to splice into
+;; there: Clojure refuses it, "Reader conditional splicing not allowed at the
+;; top level", when a branch is selected — even an empty one — and reads
+;; nothing when none is. The eval reader spliced the branch's elements in as
+;; top-level forms, so a guest file ran where its Clojure twin does not
+;; load. Decided with Phase 4: evaluation is `load`.
+;; ---------------------------------------------------------------------------
+
+(deftest a-top-level-splice-is-refused-as-load-refuses-it
+  (testing "a selected branch is an error, located at the conditional"
+    (doseq [src ["#?@(:clj [1 2])" "#?@(:clj [])" "1 #?@(:clj [2]) 3" "#?@(:default [1])"]]
+      (is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
+                            #"Reader conditional splicing not allowed at the top level"
+                            (rd src))
+          src))
+    (is (= {:line 2 :col 1}
+           (try (rd "1\n#?@(:clj [2])") (catch #?(:clj Exception :cljs :default) e
+                                          (select-keys (ex-data e) [:line :col]))))))
+  (testing "no branch for the platform: nothing is read, and nothing is wrong"
+    (is (= [] (rd "#?@(:cljs [1 2])")))
+    (is (= [1 3] (rd "1 #?@(:cljs [2]) 3"))))
+  (testing "inside a collection it splices, as before"
+    (is (= [[1 2]] (rd "[#?@(:clj [1 2])]")))
+    (is (= '[(do 1 2)] (rd "(do #?@(:clj [1 2]))")))
+    (is (= '[(do 1 2)] (rd-m1 "do(#?@(:clj [1 2]))"))))
+  (testing "a conditional that is not a splice is a form like any other"
+    (is (= [[1 2]] (rd "#?(:clj [1 2])"))))
+  (testing "tooling keeps the conditional, top level or not"
+    (is (= 1 (count (lang/m1clj->forms "#?@(:clj [1 2])"))))))

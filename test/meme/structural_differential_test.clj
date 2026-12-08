@@ -181,8 +181,6 @@
                             (has #"\^(\{[^}]*\} |[^\s{]+ )?#\?(@|\(:cljs)" (:src %))))]]
    [:DIFF-6  ; #' on a non-symbol is a read error; Clojure reads (var x)
     [542 6 #(has #"var-quote\) requires a symbol" (toolkit-error %))]]
-   [:G6-1  ; a top-level #?@ splices; Clojure refuses it
-    [584 4 #(has #"splicing not allowed at the top level" (host-error %))]]
 
    [:SQ-7  ; a gensym from an inner syntax-quote is not qualified by the outer
     [8 6 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"[^\"]*__auto__\"\]"

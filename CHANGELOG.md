@@ -275,6 +275,15 @@ under `load`, `load-file` and `load-string`.*
     reader error against the input with a caret, as before. A `:prelude`
     that throws is reported and the session goes on.
 
+- **A `#?@` at the top level is refused, as `load` refuses it** (G6-1).
+  A file is read form by form, and a splice has nothing to splice into
+  there: Clojure's error is "Reader conditional splicing not allowed at the
+  top level". The eval reader spliced the branch in as top-level forms, so
+  a guest file ran where its Clojure twin does not load. **Changed:** it is
+  that error now, in `run-string`, `run-file`, the loader, the REPL and
+  `{:mode :eval}`, when a branch is selected; with no branch for the
+  platform nothing is read, as before. Tooling forms keep the conditional.
+
 *Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode. The
 runner, the REPL and the loader read with `:mode :eval`: the reader selects
 reader-conditional branches and expands syntax-quotes as it lowers each node,

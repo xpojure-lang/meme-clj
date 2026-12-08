@@ -128,8 +128,9 @@
    and `*data-readers*` reflect every unit already evaluated — which is what
    `clojure.core/load` does.
 
-   A unit may yield zero forms (a discard after the last form, a `#?` with no
-   matching branch) or several (a top-level `#?@` splice).
+   A unit yields one form, or none: a discard after the last form, a `#?`
+   or `#?@` with no matching branch. A `#?@` that selects a branch is
+   refused here, as `load` refuses it at the top level (G6-1).
 
    Public, with `split-units` above, because the REPL drives the same two
    operations over a growing input buffer. A second implementation there is

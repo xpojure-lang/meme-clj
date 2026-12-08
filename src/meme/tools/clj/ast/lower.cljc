@@ -205,9 +205,16 @@
    several shifts the pairing as it does in Clojure. A form whose value is
    thrown away is lowered all the same, for its errors, with `::suppress`
    set: Clojure reads it under `*suppress-read*`, where everything is still
-   checked but a tagged literal is not resolved (H11)."
+   checked but a tagged literal is not resolved (H11).
+
+   At the top level a `#?@` that selects a branch — even an empty one — is
+   refused, as `load` refuses it: a file is read form by form, and there is
+   nothing there to splice into (G6-1). `::top-level` is set by `ast->forms`
+   on that one node and is not passed down."
   [n opts]
-  (let [pending (volatile! [])
+  (let [top-level? (::top-level opts)
+        opts (dissoc opts ::top-level)
+        pending (volatile! [])
         remaining (volatile! (seq (nodes/children n)))
         next-form (fn [suppress?]
                     (loop []
@@ -225,6 +232,9 @@
     (cond
       (nil? hit) []
       (not (:splicing? n)) [v]
+      top-level? (errors/meme-error
+                   "Reader conditional splicing not allowed at the top level."
+                   (:pos n))
       (sequential? v) (vec v)
       :else (errors/meme-error
               "Splicing reader conditional (#?@) matched a non-sequential value"
@@ -764,7 +774,11 @@
   ([root opts]
    (let [opts (prepare opts)
          children (:children root)
-         forms (lower-children children opts)]
+         forms (into []
+                     (mapcat #(lower-seq % (cond-> opts
+                                             (and (selecting? % opts) (:splicing? %))
+                                             (assoc ::top-level true))))
+                     children)]
      (lower-discards! (:trailing-trivia root) opts)
      (if-let [trailing (seq (remove #(= :discard (:type %)) (:trailing-trivia root)))]
        (let [ws (apply str (map :raw trailing))]
