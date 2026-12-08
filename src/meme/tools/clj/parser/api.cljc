@@ -62,7 +62,9 @@
    conditionals (`#?`, `#?@`) are returned as `CljReaderConditional`
    records. Pass `:mode :eval` for the forms `eval` takes instead: the
    branch for `:features` (a set; default the host's) selected,
-   syntax-quotes expanded, and no notation record left.
+   syntax-quotes expanded, and no notation record left. As with
+   `clojure.core/read`, a reader conditional is then an error unless
+   `:read-cond :allow` is passed as well.
 
    The form path is lossy: notation (sugar form, source order, raw
    spelling) is dropped. Consumers needing fidelity should use

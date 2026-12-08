@@ -528,7 +528,7 @@
 (deftest eval-mode-selects-for-the-hosts-features
   (let [rd (fn [src] (-> (pratt/parse src clj-grammar/grammar)
                          (ast-build/cst->ast nil)
-                         (ast-lower/ast->forms {:mode :eval})))
+                         (ast-lower/ast->forms {:mode :eval :read-cond :allow})))
         host #?(:clj (if (System/getProperty "babashka.version") :bb :clj)
                 :cljs :cljs)]
     (is (= [host] (rd "#?(:bb :bb :cljs :cljs :clj :clj)")))
@@ -537,7 +537,7 @@
     (testing ":features names another set"
       (is (= [:x] (-> (pratt/parse "#?(:bb 1 :clj 2 :mine :x)" clj-grammar/grammar)
                       (ast-build/cst->ast nil)
-                      (ast-lower/ast->forms {:mode :eval :features #{:mine}})))))))
+                      (ast-lower/ast->forms {:mode :eval :read-cond :allow :features #{:mine}})))))))
 
 ;; ---------------------------------------------------------------------------
 ;; P4-R4. A `#?@` at the top level is the host's to judge, and the hosts
@@ -551,8 +551,8 @@
 
 (deftest a-top-level-splice-is-the-hosts
   (let [rd (fn [src] (-> (pratt/parse src clj-grammar/grammar)
-                         (ast-build/cst->ast {:mode :eval :features #{:clj}})
-                         (ast-lower/ast->forms {:mode :eval :features #{:clj}})))]
+                         (ast-build/cst->ast {:mode :eval :read-cond :allow :features #{:clj}})
+                         (ast-lower/ast->forms {:mode :eval :read-cond :allow :features #{:clj}})))]
     #?(:bb (do (is (= [[1 2]] (rd "#?@(:clj [1 2])")))
                (is (= '[(+ 1 2)] (rd "#?@(:clj (+ 1 2))")))
                (is (= [[]] (rd "#?@(:clj [])")))

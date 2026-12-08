@@ -197,6 +197,23 @@
     (when (seq dup-ks)
       (some #(when (contains? dup-ks (canonical-key %)) [%]) coll))))
 
+(defn- conditional-read!
+  "Refuse the reader conditional `n` unless the caller asked for conditional
+   reading, as Clojure's reader does (D-10). `read` takes a `#?` only under
+   `:read-cond :allow`, and `load` passes that only for a source whose name
+   ends in `.cljc` — in a `.clj`, in `load-string`, in a plain `read-string`
+   it is `Conditional read not allowed`, inside a discard and under a quote
+   as anywhere else. Eval mode is that reader. It took every `#?`, so a
+   `.m1clj` ran that its `.clj` twin could not load."
+  [n opts]
+  (when-not (= :allow (:read-cond opts))
+    (errors/meme-error
+      "Conditional read not allowed"
+      (assoc (:pos n)
+             :hint (str "Clojure reads #? and #?@ only in a .cljc source and at the "
+                        "REPL. Name the file for a .cljc host (.m1cljc, .m2cljc, .cljc), "
+                        "or read with {:mode :eval :read-cond :allow}.")))))
+
 (defn- select-branch
   "The forms an eval-mode reader conditional yields: none when no feature
    matches, the branch's form, or for `#?@` the branch's elements.
@@ -217,6 +234,7 @@
    guest source run by Babashka follows it (P4-R4): there a top-level `#?@`
    reads as `#?` does — the branch, as one form."
   [n opts]
+  (conditional-read! n opts)
   (let [top-level? (::top-level opts)
         opts (dissoc opts ::top-level)
         pending (volatile! [])
@@ -557,6 +575,7 @@
       (resolve/resolve-tagged-literal tag form (:pos n) {:strict? (eval-mode? opts)}))))
 
 (defn- lower-reader-cond [n opts]
+  (when (eval-mode? opts) (conditional-read! n opts))
   (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
     (forms/make-reader-conditional (apply list items) (:splicing? n))))
 

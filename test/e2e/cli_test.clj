@@ -644,7 +644,8 @@
       (.mkdirs dir)
       (spit edn (pr-str {:extension [".foo" ".fooc"]
                          :host-extensions {".fooc" ".cljc"}
-                         :to-clj 'm1clj-lang.api/to-clj}))
+                         :to-clj 'm1clj-lang.api/to-clj
+                         :run 'm1clj-lang.run/run-string}))
       (spit (io/file dir "x.foo") "ns(foo.bar)\ndef(x 1)\n")
       (spit (io/file dir "y.fooc") "ns(foo.baz)\ndef(y #?(:clj 1 :cljs 2))\n")
       (let [{:keys [exit out err]} (bb-meme "transpile" (str (io/file dir "x.foo")) (str (io/file dir "y.fooc"))
@@ -657,6 +658,19 @@
         (is (.exists (io/file dir "y.cljc")))
         (is (= "ns(foo.baz)\ndef(y #?(:clj 1 :cljs 2))\n" (slurp (io/file dir "y.fooc")))
             "the source is not overwritten"))
+      ;; D-10. Whether a source may hold a reader conditional is a question
+      ;; about its host extension, which for this lang no registry knows:
+      ;; `run` passes what the lang it resolved says.
+      ;; `.fooc` is a `.cljc`, and `.foo` is a `.clj`.
+      (do
+        (spit (io/file dir "r.fooc") "println(#?(:clj :read :cljs :read))\n")
+        (spit (io/file dir "r.foo") "println(#?(:clj :read :cljs :read))\n")
+        (let [{:keys [exit out err]} (bb-meme "run" "--lang" (str edn) (str (io/file dir "r.fooc")))]
+          (is (zero? exit) (str out err))
+          (is (= ":read\n" out)))
+        (let [{:keys [exit err]} (bb-meme "run" "--lang" (str edn) (str (io/file dir "r.foo")))]
+          (is (= 1 exit))
+          (is (re-find #"Conditional read not allowed" err))))
       (finally (delete-tree dir out-dir)))))
 
 (deftest build-compiles-a-cljc-guest-source

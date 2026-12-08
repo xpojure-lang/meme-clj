@@ -28,7 +28,7 @@
    pre-opts grammar injection)."
   ([s opts]
    (input-state s opts (fn [s opts]
-                         (-> {:source s :opts (assoc opts :mode :eval)}
+                         (-> {:source s :opts (assoc opts :mode :eval :read-cond :allow)}
                              stages/step-parse
                              stages/step-read))))
   ([s opts run-fn]
@@ -74,7 +74,10 @@
         prepare-unit (fn [unit ropts] (clj-run/read-unit unit (with-grammar ropts)))
         expand-fn stages/expand-syntax-quotes
         reader-opts (let [rk (or (:resolve-keyword opts) clj-run/default-resolve-keyword)
-                          base (cond-> {:resolve-keyword rk}
+                          ;; `:read-cond :allow`: the REPL reads reader
+                          ;; conditionals, as `clojure.main/repl-read` does —
+                          ;; the one place besides a `.cljc` (D-10).
+                          base (cond-> {:resolve-keyword rk :read-cond :allow}
                                  (:parser opts) (assoc :parser (:parser opts)))]
                       ;; `or`, not `when-not`: the documented `:resolve-symbol`
                       ;; override used to DISABLE the default without ever

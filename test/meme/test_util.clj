@@ -333,6 +333,8 @@
          (let [toolkit (try {:forms (clj-parser/clj->forms
                                       (slurp path)
                                       (merge {:mode :eval
+                                              ;; as the oracle reads it
+                                              :read-cond :allow
                                               :resolve-keyword cross-check-resolve-keyword
                                               :resolve-symbol clj-run/default-resolve-symbol}
                                              opts))}

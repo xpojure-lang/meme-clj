@@ -293,7 +293,13 @@ m1clj rules inside. No opaque regions.
   `#?`/`#?@` as reader-conditional records (native `clojure.lang.ReaderConditional`
   on JVM/Babashka, a `CljReaderConditional` polyfill on ClojureScript), so
   `m1clj->forms`, `m1clj->clj`, and `format-m1clj` preserve all branches faithfully.
-  `run-string`/`run-file`/REPL read with `:mode :eval`: the reader selects
+  A reader conditional is read for evaluation where Clojure reads one and
+  nowhere else (D-10): in a source that stands for a `.cljc` (`.m1cljc`,
+  `.m2cljc`, `.cljc`) and at the REPL. In a `.m1clj` — a `.clj` — and in a
+  string given to `run-string` it is `Conditional read not allowed`, and
+  `meme transpile` refuses to write the `.clj`. The eval reader asks for
+  it with Clojure's own option, `:read-cond :allow`.
+  `run-file`/REPL/`require` read with `:mode :eval`: the reader selects
   the branch as it lowers — before a syntax-quote around it is expanded,
   which is Clojure's order — by Clojure's rule: features are checked in the
   order written, `:default` is one of them, and a branch that is not

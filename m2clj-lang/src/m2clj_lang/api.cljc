@@ -28,14 +28,17 @@
 (defn- guard-deprecated-opts!
   "Reject opts that were valid in pre-AST stages but no longer apply."
   [opts]
-  (when (contains? opts :read-cond)
+  (when (and (contains? opts :read-cond)
+             ;; Clojure's reader option, with Clojure's meaning, in the one
+             ;; mode that selects a branch (D-10).
+             (not (and (= :eval (:mode opts)) (= :allow (:read-cond opts)))))
     (throw (ex-info
-             (str "The :read-cond option is no longer supported. The m2clj "
-                  "reader preserves reader conditionals as "
-                  "CljReaderConditional records unless asked for the forms "
-                  "eval takes: pass {:mode :eval} (and :features, a set, for "
-                  "another platform), or use m2clj-lang.run/run-string / "
-                  "run-file.")
+             (str "The :read-cond option is supported only as "
+                  "{:mode :eval :read-cond :allow}. The m2clj reader preserves "
+                  "reader conditionals as CljReaderConditional records "
+                  "unless asked for the forms eval takes: pass {:mode :eval "
+                  ":read-cond :allow} (and :features, a set, for another "
+                  "platform), or use m2clj-lang.run/run-string / run-file.")
              {:type    :m2clj/deprecated-opt
               :opt     :read-cond
               :value   (:read-cond opts)}))))
@@ -73,9 +76,12 @@
    written in a notation keeps it. Pass `:mode :eval` for the forms `eval`
    takes — the branch for the host's features selected, syntax-quotes
    expanded, no records — which is what `run-string` / `run-file` read.
+   A reader conditional is then refused, as `read` refuses one, unless
+   `:read-cond :allow` is passed too.
 
    opts keys:
      :mode             — :tooling (default) or :eval
+     :read-cond        — with :mode :eval, :allow reads `#?` / `#?@`
      :features         — with :mode :eval, the set of features to select
                          for. Default: the host's (`#{:bb :clj}` on Babashka)
      :resolve-keyword  — fn to resolve auto-resolve keywords (::kw)

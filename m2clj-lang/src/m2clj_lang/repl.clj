@@ -22,7 +22,7 @@
               ;; Read as the live loop reads, in eval mode, so input-state
               ;; agrees with it: a malformed reader conditional is :invalid,
               ;; not :complete.
-              (fn [s o] (-> {:source s :opts (assoc (grammar/with-grammar o) :mode :eval)}
+              (fn [s o] (-> {:source s :opts (assoc (grammar/with-grammar o) :mode :eval :read-cond :allow)}
                             stages/step-parse
                             stages/step-read))))
   ([s opts run-fn]

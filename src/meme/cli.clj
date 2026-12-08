@@ -6,6 +6,7 @@
    itself imports no langs; adding a new built-in means a one-line
    require here plus the lang's own register-builtin! call."
   (:require [meme.tools.clj.errors :as errors]
+            [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.stages :as stages]
             [meme.registry :as registry]
             [meme.tools.run :as tools-run]
@@ -412,7 +413,14 @@
                         (println (str "Cannot read file: " file
                                       (when-let [m (ex-message e)] (str " — " m)))))
                       (cli-exit! 1)))
-        identity (tools-run/source-identity file)]
+        ;; Whether the source may hold a reader conditional is a question
+        ;; about the host file it stands for (D-10). The runner asks the
+        ;; registry, and a `--lang path.edn` lang is in none: the lang
+        ;; resolved here answers.
+        identity (cond-> (tools-run/source-identity file)
+                   (some-> (registry/host-path l (.getName (io/file file)))
+                           (str/ends-with? ".cljc"))
+                   (assoc :read-cond :allow))]
     (registry/check-support l lang-name :run)
     (try (binding [*ns* (user-ns)
                    ;; nil, not [], when there are none — as both hosts have it.
@@ -552,6 +560,34 @@
   [ns-sym sep]
   (-> (str ns-sym) (str/replace "-" "_") (str/replace "." sep)))
 
+(defn- reader-conditional-in?
+  "Does the Clojure source `text` hold a reader conditional — as a form, in
+   a discard, under a quote: anywhere a reader would meet one? Read, not
+   searched for: `\"#?(…)\"` in a string or a comment is text."
+  [text]
+  (boolean (some #(instance? meme.tools.clj.ast.nodes.CljReaderCond %)
+                 (tree-seq coll? seq (clj-parser/clj->ast text)))))
+
+(defn- unloadable-output
+  "nil, or the error for a guest file whose transpiled `text` Clojure would
+   refuse to load: a reader conditional in anything but a `.cljc` (D-10).
+   Such a source does not run as a guest file either — the reader refuses it
+   where Clojure would — so writing its `.clj` would only move the failure
+   to whoever loads the output."
+  [l path text]
+  (let [host (registry/host-path l (.getName (io/file path)))]
+    (when (and host
+               (not (str/ends-with? host ".cljc"))
+               (reader-conditional-in? text))
+      (let [as-cljc (registry/guest-path l (str (subs host 0 (str/last-index-of host ".")) ".cljc"))]
+        (ex-info (str "This file holds a reader conditional (#? or #?@). Clojure reads "
+                      "one only in a .cljc file, so the "
+                      (subs host (str/last-index-of host "."))
+                      " file this transpiles to would not load."
+                      (when (and as-cljc (not= as-cljc (.getName (io/file path))))
+                        (str " Rename it " as-cljc ".")))
+                 {:type :m1clj/conditional-read})))))
+
 (defn transpile-m1clj
   "Transpile guest files to Clojure in a separate output directory. Each
    file gets the host extension its lang map names (`.m1clj` → `.clj`,
@@ -588,7 +624,10 @@
                                   (let [src (try (slurp path) (catch Exception _ nil))]
                                     [path (if (nil? src)
                                             {:error (ex-info (str "Cannot read file: " path) {})}
-                                            (try {:src src :text (to-clj-fn src)}
+                                            (try (let [text (to-clj-fn src)]
+                                                   (if-let [refusal (unloadable-output l path text)]
+                                                     {:src src :error refusal}
+                                                     {:src src :text text}))
                                                  ;; Throwable so a StackOverflowError / AssertionError
                                                  ;; while transpiling a pathological file is formatted,
                                                  ;; not dumped.

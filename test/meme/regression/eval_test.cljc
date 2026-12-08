@@ -23,8 +23,10 @@
   ;; syntax-quoted symbol against `*ns*` unless told otherwise, and these
   ;; expectations are the same on every host.
   (:forms (-> {:source src
-               :opts (merge {:grammar grammar :mode :eval :features #{:clj}
-                             :resolve-symbol identity}
+               ;; `:read-cond :allow`: these read `#?` for evaluation, which
+               ;; the reader does only when asked, as `read` does (D-10).
+               :opts (merge {:grammar grammar :mode :eval :read-cond :allow
+                             :features #{:clj} :resolve-symbol identity}
                             opts)}
               stages/step-parse
               stages/step-read)))
@@ -481,3 +483,35 @@
     (is (= '[(var (a b))] (rd "#'(a b)") (rd-m1 "#'a(b)")))
     (is (= '[(var [a])] (rd "#'[a]")))
     (is (= '[[(var x) 2]] (rd "[#_#'(a b) #'x 2]")) "and in a discard")))
+
+;; ---------------------------------------------------------------------------
+;; D-10 (decided 2026-12-08). Eval mode is Clojure's reader, and Clojure's
+;; reader takes a `#?` only when asked: `(read-string "#?(:clj 1)")` is
+;; `Conditional read not allowed`, `(read-string {:read-cond :allow} …)` is 1.
+;; Eval mode took every one. It asks for the same option now, under the same
+;; name; the tooling reader, which keeps a conditional as a record, does not.
+;; ---------------------------------------------------------------------------
+
+(deftest eval-mode-reads-a-conditional-only-when-asked
+  (let [ev (fn [src opts] (clj-parser/clj->forms src (merge {:mode :eval :resolve-symbol identity} opts)))]
+    (testing "refused, wherever it is written"
+      (doseq [src ["#?(:clj 1)" "#?@(:clj [1])" "[1 #?(:clj 2)]" "(f #?@(:clj [1 2]))"
+                   "{:a #?(:clj 1 :cljs 2)}" "#{#?(:clj 1)}" "^#?(:clj :k) x" "'#?(:clj x)"
+                   "`#?(:clj x)" "#_#?(:clj 1) 2" "[1 #_#?(:clj 1)]" "#?(:nosuch 1)"
+                   "#(inc #?(:clj %))" "#:a{:b #?(:clj 1)}" "#?(:clj #?(:clj 1))"]]
+        (is (re-find #"^Conditional read not allowed"
+                     (or (error-message #(ev src nil)) "read"))
+            src)))
+    (testing "the error says where, and what to do"
+      (let [d (try (ev "[1\n  #?(:clj 2)]" nil) nil
+                   (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e (ex-data e)))]
+        (is (= {:line 2 :col 3} (select-keys d [:line :col])))
+        (is (re-find #"\.cljc" (:hint d)))))
+    (testing "read, with Clojure's option"
+      (is (= [[1 2]] (ev "[1 #?(:clj 2 :cljs 2 :default 2)]" {:read-cond :allow})))
+      (is (= [2] (ev "#_#?(:clj 1 :cljs 1 :default 1) 2" {:read-cond :allow}))))
+    (testing "the tooling reader keeps the record, as before, and is not asked"
+      (is (forms/clj-reader-conditional? (first (clj-parser/clj->forms "#?(:clj 1)")))))
+    (testing "a source with no conditional reads the same either way"
+      (is (= (ev "[1 `(a ~b) #_c {:k 2}]" nil)
+             (ev "[1 `(a ~b) #_c {:k 2}]" {:read-cond :allow}))))))

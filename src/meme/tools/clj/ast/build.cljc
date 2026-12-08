@@ -478,14 +478,21 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- guard-deprecated-opts!
-  "Every read passes through here, so the reader's one retired option is
-   refused here: reader conditionals are always preserved as records, and a
+  "Every read passes through here, so the reader's `:read-cond` is checked
+   here. It has one value in one mode: `{:mode :eval :read-cond :allow}`,
+   Clojure's reader option with Clojure's meaning — read `#?` and select a
+   branch; without it eval mode refuses a `#?`, as `read` does (D-10).
+   Anything else is the option's retired meaning and is refused: the tooling
+   reader always preserves reader conditionals as records, and a
    `:read-cond` that silently did nothing would look honoured."
   [opts]
-  (when (contains? opts :read-cond)
+  (when (and (contains? opts :read-cond)
+             (not (and (= :eval (:mode opts)) (= :allow (:read-cond opts)))))
     (throw (ex-info
-             (str "The :read-cond option is no longer supported. The toolkit "
-                  "reader always preserves reader conditionals as "
+             (str "The :read-cond option is supported only as "
+                  "{:mode :eval :read-cond :allow}, which reads reader "
+                  "conditionals for evaluation as Clojure's reader does. The "
+                  "tooling reader always preserves them as "
                   "CljReaderConditional records. To read for evaluation pass "
                   ":mode :eval (and :features) to meme.tools.clj.stages/step-read, "
                   "or use a guest's run-string / run-file.")
@@ -496,8 +503,8 @@
 (defn cst->ast
   "Top-level: walk a vector of CST nodes (the parser's output) and produce
   a CljRoot AST. Trailing trivia from the CST root metadata becomes
-  `:trailing-trivia` on the root. Throws `:m1clj/deprecated-opt` on the
-  retired `:read-cond` option."
+  `:trailing-trivia` on the root. Throws `:m1clj/deprecated-opt` on a
+  `:read-cond` other than `:allow` in eval mode."
   ([cst] (cst->ast cst nil))
   ([cst opts]
    (guard-deprecated-opts! opts)

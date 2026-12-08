@@ -229,7 +229,10 @@
    (deftest eval-sees-host-values-in-metadata
      (doseq [[label m1 clj bad] eval-rows]
        (let [expected (oracle clj)
-             actual (try (run/run-string m1) (catch Throwable e [::threw (ex-message e)]))]
+             ;; `:read-cond :allow`, as the oracle reads: a string is no
+             ;; `.cljc`, and `load-string` would refuse the `#?` rows (D-10).
+             actual (try (run/run-string m1 {:read-cond :allow})
+                         (catch Throwable e [::threw (ex-message (or (ex-cause e) e))]))]
          (if bad
            (is (not= expected actual)
                (str label " — known-bad " bad " now matches Clojure; delete the tag"))

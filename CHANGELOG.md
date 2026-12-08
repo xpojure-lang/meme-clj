@@ -255,6 +255,27 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   wrap and neither does a guest load there; `bb meme run` still prints
   `Error: boom`.
 
+- **A reader conditional is read where Clojure reads one** (D-10,
+  maximal parity). The guest reader took `#?` and `#?@` wherever they were
+  written, so a `.m1clj` that held one ran under `meme run` and `require`,
+  and `meme transpile` wrote from it a `.clj` the JVM refuses to load.
+  **Changed, breaking:** a guest source is read as the host file it stands
+  for. In a `.m1clj` / `.m2clj` / `.clj` — and in a string given to
+  `run-string`, as under `load-string` — a reader conditional is the error
+  `Conditional read not allowed`, in a discard and under a quote as
+  anywhere else; in a `.m1cljc` / `.m2cljc` / `.cljc` and at the REPL it
+  is read as before. **To migrate:** rename a guest file that holds one to
+  its `…cljc` extension. The rule is the same under Babashka, which does
+  read `#?` in its own `.clj` files. `meme transpile` and `meme build`
+  refuse such a file, naming the extension to use. The eval reader asks
+  with Clojure's option: `{:mode :eval :read-cond :allow}` reads
+  conditionals and `{:mode :eval}` alone refuses them; `run-string` takes
+  `:read-cond :allow` too. `:read-cond` remains refused everywhere else.
+  `format`, `to-clj` and `to-m1clj` are unaffected. Compared with
+  `load-file`, `load-string` and `require` in the load-parity gate (two
+  probes, eight rows). `meme.loader/host-extension` is new.
+  `test/examples/tests/15_reader_conditionals` is now a `.m1cljc`.
+
 *Phase 6 of the 2026-09-26 remediation — where the host has the semantic,
 it is the host's.*
 

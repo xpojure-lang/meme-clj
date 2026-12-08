@@ -71,16 +71,16 @@
 
 (deftest run-string-evaluates-reader-conditional
   (testing "#? picks the matching platform branch"
-    (is (= 1 (run/run-string "#?(:clj 1 :cljs 2)")))))
+    (is (= 1 (run/run-string "#?(:clj 1 :cljs 2)" {:read-cond :allow})))))
 
 (deftest run-string-reader-conditional-splicing
   (testing "#?@ splices into call arguments"
-    (is (= [1 2] (run/run-string "vector(#?@(:clj [1 2] :cljs [3]))")))))
+    (is (= [1 2] (run/run-string "vector(#?@(:clj [1 2] :cljs [3]))" {:read-cond :allow})))))
 
 (deftest run-string-reader-conditional-in-syntax-quote
   (testing "` around #? evaluates and returns a symbol (matches Clojure)"
     ;; `x on JVM evals to 'user-ns/x — a symbol whose name is "x".
-    (let [result (run/run-string "`#?(:clj x :cljs y)")]
+    (let [result (run/run-string "`#?(:clj x :cljs y)" {:read-cond :allow})]
       (is (symbol? result))
       (is (= "x" (name result))))))
 
@@ -229,12 +229,12 @@
 (deftest anon-fn-reader-conditional-arity-on-eval-path
   (testing "F4: a % in an unselected #? branch still widens the arity"
     ;; Was (fn [] …) — arity 0, so this call threw ArityException.
-    (is (= 42 (run/run-string "#(inc(#?(:clj % :cljs %2)))(41 0)"))))
+    (is (= 42 (run/run-string "#(inc(#?(:clj % :cljs %2)))(41 0)" {:read-cond :allow}))))
   (testing "F4: a #?@ splice in a map inside #() still materializes"
     ;; The CljDeferredMap was flattened to a plain map before
     ;; step-evaluate-reader-conditionals could splice it, leaking
     ;; {:items […] :qual-ns nil} into the result.
-    (is (= {:x 9 :a 1} (run/run-string "#({:x % #?@(:clj [:a 1])})(9)")))))
+    (is (= {:x 9 :a 1} (run/run-string "#({:x % #?@(:clj [:a 1])})(9)" {:read-cond :allow})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: F21 — the % → %1 rename built a fresh symbol with
@@ -352,6 +352,7 @@
       (is (re-find #"even number of forms"
                    (ex-message (load-error #(run/run-string "a() #?(:clj)"
                                                             {:eval (fn [f] (swap! seen conj f) f)
+                                                             :read-cond :allow
                                                              :install-loader? false})))))
       (is (= '[(a)] @seen))))
   (testing "and neither does an unclosed delimiter — also a read error here"
@@ -648,7 +649,8 @@
   (testing "a reader conditional inside the literal still materialises"
     (is (= (->RunTestRec 1 3)
            (run/run-string
-            "#m1clj_lang.run_test.RunTestRec{:a #?(:clj 1 :cljs 2) :b 3}"))))
+            "#m1clj_lang.run_test.RunTestRec{:a #?(:clj 1 :cljs 2) :b 3}"
+            {:read-cond :allow}))))
 
   (testing "a plain map is untouched"
     (is (= {:a 1 :b 2} (run/run-string "identity({:a 1 :b 2})")))))
@@ -975,3 +977,56 @@
   (testing "the prelude is the caller's code and is not wrapped"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"in prelude"
                           (run/run-string "1" {:prelude ['(throw (ex-info "in prelude" {}))]})))))
+
+;; ---------------------------------------------------------------------------
+;; Scar (D-10, decided 2026-12-08: maximal parity). The guest reader took a
+;; `#?` wherever it was written, so a `.m1clj` ran under `meme run` and
+;; `require` whose `.clj` twin — what `meme transpile` writes — the JVM
+;; refuses to load. Clojure reads a reader conditional in a `.cljc` and at the
+;; REPL, and nowhere else. So does a guest load now: by the host extension
+;; the guest file stands for.
+;; ---------------------------------------------------------------------------
+
+(deftest a-reader-conditional-is-read-where-clojure-reads-one
+  (let [dir (doto (java.io.File/createTempFile "d10" "") (.delete) (.mkdirs))
+        file (fn [n text] (let [f (java.io.File. dir n)] (spit f text) (.getPath f)))
+        outcome (fn [f] (try [:ok (f)]
+                             (catch clojure.lang.Compiler$CompilerException e
+                               [(:clojure.error/phase (ex-data e))
+                                (re-find #"^Conditional read not allowed" (ex-message (ex-cause e)))])))
+        refused [:read-source "Conditional read not allowed"]
+        clj "(def a 1)\n #?(:clj (+ a 1) :default :other)\n"
+        m1 "def(a 1)\n #?(:clj +(a 1) :default :other)\n"]
+    (try
+      (binding [*ns* (create-ns 'm1clj-lang.run-test.d10)]
+        (refer-clojure)
+        (testing "the host: a `.cljc` and nothing else"
+          (is (= refused (outcome #(load-file (file "h.clj" clj)))))
+          (is (= [:ok 2] (outcome #(load-file (file "h.cljc" clj)))))
+          (is (= refused (outcome #(load-string clj)))))
+        (testing "a guest file, by the host extension it stands for"
+          (is (= refused (outcome #(run/run-file (file "g.m1clj" m1)))))
+          (is (= [:ok 2] (outcome #(run/run-file (file "g.m1cljc" m1)))))
+          (is (= refused (outcome #(load-file (file "g2.m1clj" m1)))) "through the loader")
+          (is (= [:ok 2] (outcome #(load-file (file "g2.m1cljc" m1))))))
+        (testing "a string is no `.cljc`, as under `load-string`"
+          (is (= refused (outcome #(run/run-string m1))))
+          (is (= [:ok 2] (outcome #(run/run-string m1 {:file "/tmp/x.m1cljc"})))
+              "unless it is said to come from one")
+          (is (= refused (outcome #(run/run-string m1 {:file "/tmp/x.m1clj"}))))
+          (is (= [:ok 2] (outcome #(run/run-string m1 {:read-cond :allow})))
+              "or the caller asks, with the reader's own option"))
+        (testing "nowhere in the source: a discard, a quote, a branch of nothing"
+          (doseq [[m1 clj] [["1 #_#?(:clj 2)"        "1 #_#?(:clj 2)"]
+                            ["'#?(:clj 2)"           "'#?(:clj 2)"]
+                            ["[1 #?@(:cljs [2])]"    "[1 #?@(:cljs [2])]"]
+                            ["^#?(:clj :k) []"       "^#?(:clj :k) []"]
+                            ["#?(:cljs 1)"           "#?(:cljs 1)"]]]
+            (is (= refused (outcome #(load-string clj))) clj)
+            (is (= refused (outcome #(run/run-string m1))) m1)))
+        (testing "text that only looks like one is text"
+          (is (= [:ok "#?(:clj 1)"] (outcome #(run/run-string "\"#?(:clj 1)\""))))
+          (is (= [:ok 2] (outcome #(run/run-string "; #?(:clj 1)\n 2"))))))
+      (finally
+        (remove-ns 'm1clj-lang.run-test.d10)
+        (doseq [f (reverse (file-seq dir))] (.delete ^java.io.File f))))))

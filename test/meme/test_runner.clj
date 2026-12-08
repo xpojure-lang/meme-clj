@@ -4,6 +4,7 @@
   (:require [meme.tools.clj.forms :as forms]
             [meme.tools.clj.errors :as errors]
             [meme.registry :as registry]
+            [meme.tools.run :as tools-run]
             ;; Explicit requires trigger self-registration of each built-in
             ;; lang (post-refactor: registry imports no langs).
             [m1clj-lang.api]
@@ -77,12 +78,17 @@
   "Run test files in dir matching the lang's extension via eval."
   [dir _lang-name lang-map]
   (let [run-fn (:run lang-map)
-        ext    (lang-extension lang-map)]
+        ext    (lang-extension lang-map)
+        ;; The lang's primary extension, and the ones that stand for a
+        ;; `.cljc`: a test that holds a reader conditional has to be one, as
+        ;; its Clojure twin would (D-10).
+        exts   (into #{ext} (filter #(= ".cljc" (registry/host-extension lang-map %))
+                                    (:extensions lang-map)))]
     (if-not run-fn
       (do (println (str "  SKIP (no :run command)")) 0)
     (let [file-obj (io/file dir)
           files (sort (or (.listFiles file-obj) []))
-          meme-files (filter #(.endsWith (.getName %) ext) files)]
+          meme-files (filter (fn [f] (some #(.endsWith (.getName f) %) exts)) files)]
       (if (empty? meme-files)
         (do (println (str "  SKIP (no " ext " files in " dir ")"))
             0)
@@ -91,7 +97,9 @@
                          (do (print (str "  " (.getName f) " ... "))
                              (flush)
                              (try
-                               (run-fn (slurp (str f)) {})
+                               ;; As a file, the way the CLI runs one: its
+                               ;; name is what says how it is read.
+                               (run-fn (slurp (str f)) (tools-run/source-identity (str f)))
                                (println "OK")
                                :ok
                                (catch Throwable e

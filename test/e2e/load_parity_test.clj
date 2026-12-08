@@ -81,7 +81,15 @@
    ;; words, is each reader's own; that it is a CompilerException naming the
    ;; source is not.
    :read-error         ["(ns NS)\n(def a [1 2\n"
-                        "ns(NS)\ndef(a [1 2\n"]})
+                        "ns(NS)\ndef(a [1 2\n"]
+   ;; A reader conditional in a source that is not a `.cljc` (D-10): `load`
+   ;; refuses it, `Conditional read not allowed`, even where the form would
+   ;; be thrown away. Each fixture here is a `.clj` and a `.m1clj`.
+   :conditional-read   ["(ns NS)\n(def a #?(:clj 1 :default 2))\n"
+                        "ns(NS)\ndef(a #?(:clj 1 :default 2))\n"]
+   :conditional-read-discarded
+   ["(ns NS)\n(def a 1)\n#_#?(:clj 1)\n"
+    "ns(NS)\ndef(a 1)\n#_#?(:clj 1)\n"]})
 
 (def ^:private oracles
   "guest path → the Clojure path it must agree with."
@@ -170,6 +178,13 @@
            (try (load-by probe path) :no-error (catch Throwable e (thrown-facts e)))
            :read-error (try (load-by probe path) :no-error
                             (catch Throwable e (select-keys (thrown-facts e) [:class :phase :source])))
+           (:conditional-read :conditional-read-discarded)
+           (try (load-by probe path) :no-error
+                (catch Throwable e
+                  (-> (thrown-facts e)
+                      (select-keys [:class :phase :source :line :cause-message])
+                      ;; The toolkit's message goes on to say where.
+                      (update :cause-message #(str/starts-with? (str %) \"Conditional read not allowed\")))))
            :file-binding (do (load-by probe path) @(v 'file))
            :stack-frame (do (load-by probe path)
                             (try ((v 'f)) :no-throw
@@ -186,7 +201,8 @@
               (for [probe [:var-meta :dynamic-vars :ns-after :result :compile-error :file-binding
                            :stack-frame :read-eval :raw-thread
                            :runtime-error :runtime-error-after-comment :runtime-error-in-def
-                           :macro-error :read-error]
+                           :macro-error :read-error
+                           :conditional-read :conditional-read-discarded]
                     path [:load-file :guest-load-file :guest-run-file
                           :load-string :guest-run-string
                           :require :guest-require]]

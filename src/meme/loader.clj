@@ -71,6 +71,15 @@
                         "Recognition will be removed in the next major release. "
                         "(first seen: " path ")")))))))
 
+(defn host-extension
+  "The host extension the source at `path` stands for — \".clj\", \".cljc\"
+   or \".cljs\" — by the registered lang that claims the path, or nil when
+   none does. `app/port.m1cljc` is a `.cljc`; `app/core.m1clj` is a `.clj`."
+  [path]
+  (when (string? path)
+    (when-let [[_ lang-map] (registry/resolve-by-extension path)]
+      (some->> (registry/host-path lang-map path) (re-find #"\.[^./\\]+$")))))
+
 ;; Number of lang-load / lang-load-file invocations currently executing on
 ;; any thread. Incremented on entry, decremented in finally. uninstall!
 ;; observes this under the install-lock monitor to decide whether the loader

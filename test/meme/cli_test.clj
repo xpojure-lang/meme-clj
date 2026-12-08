@@ -764,7 +764,8 @@
       (is (= {} (parse []))))))
 
 (deftest run-starts-in-user-with-the-file-and-its-arguments
-  (let [f (java.io.File/createTempFile "run-scar" ".m1clj")
+  (let [;; `.m1cljc`: the script holds a reader conditional (D-10).
+        f (java.io.File/createTempFile "run-scar" ".m1cljc")
         run! (fn [opts] (read-string (with-out-str (cli/run (assoc opts :file (str f))))))]
     (try
       (spit f "prn([str(*ns*) ::k *command-line-args* *file* #?(:clj :clj :cljs :cljs)])")
@@ -885,3 +886,52 @@
         (try (cli/run {:file (str f)}) (catch clojure.lang.ExceptionInfo _ nil)))
       (is (= "partial" (str sw)))
       (finally (.delete f)))))
+
+;; ---------------------------------------------------------------------------
+;; Scar (D-10, decided 2026-12-08). `meme transpile` wrote a `.clj` holding a
+;; `#?` for a `.m1clj` that held one. Clojure does not read a reader
+;; conditional in a `.clj`: the output did not load. The source no longer
+;; runs either (the reader refuses it, as Clojure does), and transpile says
+;; so before it writes a file that cannot be loaded.
+;; ---------------------------------------------------------------------------
+
+(deftest transpile-refuses-a-reader-conditional-outside-a-cljc
+  (let [src-dir (doto (File/createTempFile "meme-d10-src" "") (.delete) (.mkdirs))
+        out-dir (doto (File/createTempFile "meme-d10-out" "") (.delete) (.mkdirs))
+        exits (atom [])
+        out-buf (java.io.StringWriter.)
+        err-buf (java.io.StringWriter.)]
+    (try
+      (spit (File. src-dir "a.m1clj") "def(a #?(:clj 1 :cljs 2))\n")
+      (spit (File. src-dir "b.m1cljc") "def(b #?(:clj 1 :cljs 2))\n")
+      (spit (File. src-dir "c.m1clj") "def(c \"#?(:clj 1) is only text here\") ; #?(:clj 2)\n")
+      (spit (File. src-dir "d.m1clj") "def(d 1) #_#?(:clj 2)\n")
+      (with-redefs [cli/cli-exit! (fn [code] (swap! exits conj code))]
+        (binding [*out* out-buf *err* err-buf]
+          (cli/transpile-m1clj {:files [(.getAbsolutePath src-dir)]
+                                :out (.getAbsolutePath out-dir)})))
+      (testing "the `.m1clj` that holds one is refused, by name, with the way out"
+        (is (not (.exists (File. out-dir "a.clj"))) "no `.clj` that cannot be loaded")
+        (is (re-find #"a\.m1clj" (str err-buf)))
+        (is (re-find #"reader conditional" (str err-buf)))
+        (is (re-find #"a\.m1cljc" (str err-buf)) "the name to give it"))
+      (testing "and so is one that holds it in a discard, which Clojure refuses too"
+        (is (not (.exists (File. out-dir "d.clj"))))
+        (is (re-find #"d\.m1clj" (str err-buf))))
+      (testing "a `.m1cljc` is a `.cljc`, where Clojure reads them"
+        (is (= "(def b #?(:clj 1 :cljs 2))\n" (slurp (File. out-dir "b.cljc")))))
+      (testing "text that only looks like one is not one"
+        (is (.exists (File. out-dir "c.clj")))
+        (is (not (re-find #"c\.m1clj" (str err-buf)))))
+      (testing "the run fails"
+        (is (= [1] @exits))
+        (is (re-find #"4 file\(s\) transpiled.*2 failed" (str out-buf))))
+      (testing "and what was written loads"
+        (binding [*ns* (create-ns 'meme.cli-test.d10)]
+          (refer-clojure)
+          (load-file (.getPath (File. out-dir "b.cljc")))
+          (load-file (.getPath (File. out-dir "c.clj")))
+          (is (= 1 @(resolve 'b)))))
+      (finally
+        (remove-ns 'meme.cli-test.d10)
+        (doseq [d [src-dir out-dir] f (reverse (file-seq d))] (.delete ^File f))))))

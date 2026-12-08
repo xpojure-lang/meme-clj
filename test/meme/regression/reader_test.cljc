@@ -1251,10 +1251,10 @@
          (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
            (is (= :m1clj/deprecated-opt (:type (ex-data e))))
            (is (= :read-cond (:opt (ex-data e))))
-           (is (re-find #"no longer supported" (ex-message e))))))
+           (is (re-find #"supported only as" (ex-message e))))))
   (testing "step-read directly also guards"
     (is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo)
-                          #"no longer supported"
+                          #"supported only as"
                           (stages/step-read {:cst [] :opts {:read-cond :preserve}}))))
   ;; Phase 1 of the 2026-09-26 remediation: the native parser's entry points
   ;; silently ignored the option. The guard now sits in `ast.build/cst->ast`,
@@ -1264,7 +1264,20 @@
       (is (= :m1clj/deprecated-opt
              (try (read "x" {:read-cond :allow}) nil
                   (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
-                    (:type (ex-data e)))))))))
+                    (:type (ex-data e))))))))
+  ;; D-10. The option has one value in one mode, Clojure's own: asked for
+  ;; with `:mode :eval`, `:read-cond :allow` is what makes a `#?` readable.
+  ;; Everywhere else it would do nothing, and is still refused.
+  (testing "except as Clojure's reader option, in the mode that selects"
+    (is (= [1] (lang/m1clj->forms "#?(:clj 1 :cljs 1 :default 1)" {:mode :eval :read-cond :allow})))
+    (is (= [1] (lang/clj->forms "#?(:clj 1 :cljs 1 :default 1)" {:mode :eval :read-cond :allow})))
+    (doseq [opts [{:mode :eval :read-cond :preserve} {:mode :tooling :read-cond :allow}
+                  {:mode :eval :read-cond true}]]
+      (is (= :m1clj/deprecated-opt
+             (try (lang/m1clj->forms "x" opts) nil
+                  (catch #?(:clj clojure.lang.ExceptionInfo :cljs ExceptionInfo) e
+                    (:type (ex-data e)))))
+          (pr-str opts)))))
 
 (deftest reader-conditional-odd-count
   ;; Clojure's rule is not "an even count": once a feature has matched, the

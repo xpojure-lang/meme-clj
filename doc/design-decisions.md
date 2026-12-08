@@ -203,6 +203,18 @@ host, and compared with it (`e2e.load-parity-test`).
   does. A guest reader's error is the one thing `run` words itself: the
   toolkit's message with the source line and a caret says more than the
   host's `Syntax error reading source at (…)`.
+- **A reader conditional is read where Clojure reads one** (D-10): in a
+  `.cljc` and at the REPL. A guest file stands for a host file — `.m1clj`
+  for `.clj`, `.m1cljc` for `.cljc` — and is read as that file would be, so
+  a `#?` in a `.m1clj` is `Conditional read not allowed`. The guest reader
+  used to take one anywhere, which made a file that ran under `meme run`
+  and transpiled to a `.clj` the JVM would not load. The rule is Clojure's
+  on every host: Babashka does read a `#?` in a `.clj`, and a guest file is
+  not given that latitude, because the same file would then run under one
+  host and not the other, and its transpiled output under neither JVM path.
+  The eval reader asks with Clojure's option, `:read-cond :allow`; the
+  tooling reader keeps every conditional as a record and is not asked, so
+  `format`, `to-clj` and `to-m1clj` work on any file.
 - **Where the hosts differ, each is followed.** Babashka binds less around
   its own loads, prompts after every form, and reads a top-level `#?@` as
   `#?` where `load` refuses it; the guest does on Babashka what Babashka

@@ -69,6 +69,17 @@
               :opt   :stages
               :value (:stages opts)}))))
 
+(defn- conditional-read?
+  "Does `load` read reader conditionals in this source? Only when its name
+   ends in `.cljc` (`Compiler.readerOpts`) — for a guest source, when the
+   host extension it stands for is `.cljc`: `.m1cljc`, not `.m1clj`. A
+   string has no name, and `load-string` refuses a `#?` (D-10)."
+  [opts]
+  (let [source (or (:source-name opts) (:file opts))]
+    (and (string? source)
+         (= ".cljc" (or (loader/host-extension source)
+                        (re-find #"\.[^./\\]+$" source))))))
+
 (defn- default-reader-opts
   "Build reader opts with Clojure-surface defaults (resolve-symbol,
    resolve-keyword).
@@ -82,6 +93,11 @@
   [opts]
   (let [base (dissoc opts :eval :prelude :file :source-name)]
     (cond-> base
+      ;; An explicit `:read-cond` is the caller's; otherwise the source's
+      ;; name decides, as in `Compiler.load`.
+      (and (not (contains? base :read-cond)) (conditional-read? opts))
+      (assoc :read-cond :allow)
+
       (not (:resolve-symbol base))
       (assoc :resolve-symbol default-resolve-symbol)
 
@@ -238,7 +254,10 @@
   ([path eval-fn-or-opts]
    (loader/warn-deprecated-extension! (when path (str path)))
    (let [opts (if (map? eval-fn-or-opts) eval-fn-or-opts {:eval eval-fn-or-opts})
-         reader-opts (default-reader-opts opts)
+         ;; With the file's identity: its name says whether `load` reads
+         ;; reader conditionals in it (D-10).
+         reader-opts (default-reader-opts (cond-> opts
+                                            path (merge (run/source-identity path))))
          resolve-lang (:resolve-lang-for-path opts)]
      (reject-stages-opt! opts)
      (maybe-install-loader! opts)

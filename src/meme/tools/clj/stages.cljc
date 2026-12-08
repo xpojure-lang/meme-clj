@@ -115,8 +115,9 @@
      with `:resolve-symbol`, and values plain. The runner, the REPL and the
      loader read this way.
 
-   The historical :read-cond opt is no longer accepted and throws
-   :m1clj/deprecated-opt."
+   With `:mode :eval`, `:read-cond :allow` reads reader conditionals;
+   without it one is refused, as `clojure.core/read` refuses it. Any other
+   `:read-cond` throws :m1clj/deprecated-opt."
   [ctx]
   (check-contract! :step-read ctx)
   (let [opts (:opts ctx)]

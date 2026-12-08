@@ -144,7 +144,8 @@
               (-> {:source s :opts {:grammar grammar
                                     :resolve-symbol clj-run/default-resolve-symbol
                                     :resolve-keyword clj-run/default-resolve-keyword}}
-                  (assoc-in [:opts :mode] :eval)
+                  ;; The oracle reads with `:read-cond :allow`; so does this.
+                  (update :opts assoc :mode :eval :read-cond :allow)
                   stages/step-parse
                   stages/step-read
                   :forms vec))))

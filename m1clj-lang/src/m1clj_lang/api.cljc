@@ -24,14 +24,17 @@
   "Reject opts that were valid in pre-AST stages but no longer apply.
   Mirrors the guard previously living in `meme.tools.clj.stages/step-read`."
   [opts]
-  (when (contains? opts :read-cond)
+  (when (and (contains? opts :read-cond)
+             ;; Clojure's reader option, with Clojure's meaning, in the one
+             ;; mode that selects a branch (D-10).
+             (not (and (= :eval (:mode opts)) (= :allow (:read-cond opts)))))
     (throw (ex-info
-             (str "The :read-cond option is no longer supported. The m1clj "
-                  "reader preserves reader conditionals as "
-                  "CljReaderConditional records unless asked for the forms "
-                  "eval takes: pass {:mode :eval} (and :features, a set, for "
-                  "another platform), or use m1clj-lang.run/run-string / "
-                  "run-file.")
+             (str "The :read-cond option is supported only as "
+                  "{:mode :eval :read-cond :allow}. The m1clj reader preserves "
+                  "reader conditionals as CljReaderConditional records "
+                  "unless asked for the forms eval takes: pass {:mode :eval "
+                  ":read-cond :allow} (and :features, a set, for another "
+                  "platform), or use m1clj-lang.run/run-string / run-file.")
              {:type    :m1clj/deprecated-opt
               :opt     :read-cond
               :value   (:read-cond opts)}))))
@@ -71,11 +74,13 @@
    written in a notation keeps it. Pass `:mode :eval` for the forms `eval`
    takes — the branch for the host's features selected, syntax-quotes
    expanded, no records — which is what `run-string` / `run-file` read.
-   The `:read-cond` option is no longer accepted — passing it throws
+   A reader conditional is then refused, as `read` refuses one, unless
+   `:read-cond :allow` is passed too. Any other `:read-cond` throws
    `:m1clj/deprecated-opt`.
 
    opts keys:
      :mode             — :tooling (default) or :eval
+     :read-cond        — with :mode :eval, :allow reads `#?` / `#?@`
      :features         — with :mode :eval, the set of features to select
                          for. Default: the host's (`#{:bb :clj}` on Babashka)
      :resolve-keyword  — fn to resolve auto-resolve keywords (::kw)
