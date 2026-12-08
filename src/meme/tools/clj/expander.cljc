@@ -35,7 +35,9 @@
       (let [base (subs n 0 (dec (count n)))]
         (if-let [existing (get @*gensym-env* sym)]
           existing
-          (let [gs (symbol (str base "__" (gensym) "__auto__"))]
+          ;; `(gensym (str base "__"))`, not `base "__" (gensym)`: the latter
+          ;; is `x__G__12__auto__` where Clojure names it `x__12__auto__`.
+          (let [gs (symbol (str (gensym (str base "__")) "__auto__"))]
             (vswap! *gensym-env* assoc sym gs)
             gs)))
       sym)))
@@ -219,18 +221,19 @@
     ;; Symbol — gensym first, then resolve, then quote (matches Clojure order).
     ;; Gensym: foo# → foo__NNN__auto__ (only unqualified).
     ;; Resolve: sym → ns-qualified sym (via :resolve-symbol opt).
-    ;; Auto-gensymed symbols skip resolution (Clojure's SyntaxQuoteReader
-    ;; explicitly excludes them from namespace qualification).
+    ;; A symbol gensymmed HERE skips resolution: in SyntaxQuoteReader the
+    ;; `foo#` arm and the resolving arm are alternatives. That is a fact
+    ;; about this step, not about the name — a symbol that merely ends in
+    ;; `__auto__`, written by hand or made by an inner syntax-quote, is
+    ;; resolved like any other (SQ-7).
     (symbol? form)
     ;; An anon-fn parameter in scope resolves to its gensym instead of being
     ;; namespace-qualified — a parameter symbol may not be qualified, and
-    ;; `user/%1` is why a syntax-quoted `#()` would not compile (F6). The
-    ;; gensym already ends in `__auto__`, so the existing guard below skips
-    ;; resolution for it.
+    ;; `user/%1` is why a syntax-quoted `#()` would not compile (F6).
     (let [gs (or (get *percent-env* form) (sq-gensym form))
-          resolved (if (str/ends-with? (name gs) "__auto__")
-                     gs
-                     (sq-resolve-symbol gs opts))
+          resolved (if (= gs form)
+                     (sq-resolve-symbol gs opts)
+                     gs)
           quoted (list 'quote resolved)]
       (maybe-with-meta quoted form opts loc))
 

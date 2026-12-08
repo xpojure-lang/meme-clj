@@ -181,9 +181,7 @@
                             (has #"\^(\{[^}]*\} |[^\s{]+ )?#\?(@|\(:cljs)" (:src %))))]]
 
 
-   [:SQ-7  ; a gensym from an inner syntax-quote is not qualified by the outer
-    [8 6 #(has #"\[:symbol \"meme.structural-differential-test.reading\" \"[^\"]*__auto__\"\]"
-               (pr-str (:host %)))]]
+
    [:G6-7
     ;; By design (design-decisions: anon-fn parameters). `#()` lowers to
     ;; `(fn* [%1] …)` with plain parameters, where Clojure gensyms them, so

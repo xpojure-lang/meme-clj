@@ -561,42 +561,56 @@
 
 #?(:clj
    (defn host-resolve-symbol
-     "Resolve a symbol for syntax-quote, matching Clojure's SyntaxQuoteReader.
+     "Resolve a symbol for syntax-quote, matching Clojure's SyntaxQuoteReader
+      and `Compiler.resolveSymbol`. `resolve-test` reads a table of symbols
+      with this and with `clojure.core/read-string`, and compares.
 
-     Cases (in order):
-       `.method`        →  passthrough (interop call)
+      Cases (in order):
+       special form    →  passthrough    (compiler primitives)
        `Foo.`           →  `pkg.Foo.`     (constructor — resolve class, keep dot)
-       `Class/member`   →  `pkg.Class/member` (static call — resolve namespace
-                                               as class)
+       `.method`        →  passthrough    (interop call)
+       `Class/member`   →  `pkg.Class/member` (the namespace part names a class)
+       `ns/dotted.name` →  passthrough    (an interior dot: already qualified)
        `alias/var`      →  `full.ns/var`  (namespace alias → aliased ns name)
        `ns/var`         →  passthrough    (already fully-qualified, not an alias)
-       special form    →  passthrough    (compiler primitives)
        `name`           →  resolve via `*ns*`'s mappings (var → defining ns,
-                          class → fully-qualified, otherwise current ns)"
+                          class → fully-qualified, otherwise current ns)
+
+      A constructor or a method is one only with NO namespace: Clojure tests
+      `sym.ns == null` on both. `s/String.` is a symbol in `s`, not `String.`
+      (it lost its namespace here), and `Date/.getTime` — Clojure 1.12's
+      qualified method — is a member of `Date`, to be resolved like any
+      other, not passed through (M18)."
      [sym]
      (let [n (name sym)
            ns-str (namespace sym)
-           ctor? (and (> (count n) 1)
+           ctor? (and (nil? ns-str)
+                      (> (count n) 1)
                       (str/ends-with? n ".")
                       (not= n "."))]
        (cond
-         (str/starts-with? n ".") sym
+         (contains? sq-special-forms sym) sym
 
          ctor?
          (let [base (subs n 0 (dec (count n)))
-               base-sym (symbol base)
-               resolved (ns-resolve *ns* base-sym)]
+               base-sym (symbol nil base)
+               resolved (try (ns-resolve *ns* base-sym)
+                             (catch Exception _ nil))]
            (if (class? resolved)
              (symbol (str (.getName ^Class resolved) "."))
              sym))
+
+         (and (nil? ns-str) (str/starts-with? n ".")) sym
 
          ;; Namespace-prefixed. Resolution order matches SyntaxQuoteReader:
          ;;   1. ns component resolves to a class → Class/member static call,
          ;;      rewrite ns to the fully-qualified class name (class wins, so a
          ;;      name that is both a class and an alias resolves to the class);
-         ;;   2. ns component is a namespace alias → rewrite to the aliased ns's
+         ;;   2. the name has an interior dot → passthrough: `resolveSymbol`
+         ;;      returns any such symbol untouched, before it looks at aliases;
+         ;;   3. ns component is a namespace alias → rewrite to the aliased ns's
          ;;      full name (applies whether or not `n` names a var there);
-         ;;   3. otherwise passthrough (already fully-qualified).
+         ;;   4. otherwise passthrough (already fully-qualified).
          ns-str
          (let [ns-sym   (symbol ns-str)
                resolved (try (ns-resolve *ns* ns-sym)
@@ -605,12 +619,13 @@
              (class? resolved)
              (symbol (.getName ^Class resolved) n)
 
+             (pos? (or (str/index-of n ".") -1))
+             sym
+
              :else
              (if-let [alias-ns (get (ns-aliases *ns*) ns-sym)]
                (symbol (name (ns-name alias-ns)) n)
                sym)))
-
-         (contains? sq-special-forms sym) sym
 
          :else
          (if-let [resolved (ns-resolve *ns* sym)]

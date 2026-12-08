@@ -429,3 +429,61 @@
        (doseq [t ["37r1" "1r0" "2r2" "2r1N" "1/0"]]
          (is (thrown-with-msg? js/Error #"Invalid number" (clj-parser/clj->forms t))
              t)))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 6 of the 2026-09-26 remediation: syntax-quote resolves a symbol as
+;; `SyntaxQuoteReader` and `Compiler.resolveSymbol` do (M18, SQ-7).
+;;
+;; A differential, not a list of expectations: each symbol is read behind a
+;; backtick by `clojure.core/read-string` and by the eval reader, in one
+;; namespace with an alias, a renamed refer and an import. The rules are
+;; Clojure's and are easy to get subtly wrong from memory — three of them
+;; were: a constructor (`Foo.`) or a method (`.foo`) is one only when it has
+;; NO namespace; a name with an interior dot is left alone, alias or not; and
+;; only a symbol the reader itself gensymmed is exempt from qualification,
+;; not any symbol that happens to end in `__auto__`.
+;;
+;; JVM only: under Babashka `read-string` is not Clojure's reader.
+;; ---------------------------------------------------------------------------
+
+#?(:bb nil
+   :clj
+   (deftest syntax-quote-resolves-a-symbol-as-clojure-does
+     (let [n (create-ns 'meme.scar.sq-resolve)]
+       (try
+         (binding [*ns* n]
+           (clojure.core/refer-clojure)
+           (require '[clojure.string :as s :refer [join] :rename {join combine}])
+           (import '[java.util Date])
+           (intern n 'local-var 1)
+           ;; Strings, not quoted symbols: ClojureScript's reader checks the
+           ;; tokens of a branch it does not select, and `String/1` is not a
+           ;; symbol there.
+           (doseq [sym (clojure.string/split
+                        (str ;; M18: a namespace changes what a leading or trailing dot means
+                             "Date/.getTime Date/.-field s/.foo s/String. Date/String. s/a.b Date/a.b "
+                             ;; SQ-7: the reader's own gensym is exempt, a look-alike is not
+                             "a__auto__ x__1__auto__ s/a__auto__ "
+                             ;; the rest of the table, so a fix to one row cannot move another
+                             "String. Foo. foo.bar. java.util.Date. Date. .method .-field .. . "
+                             "s/join s/nosuch clojure.string/join nosuch/x Date/parse java.util.Date/parse "
+                             "combine x local-var foo.bar foo.bar/baz.qux String Date String/1 long/1 "
+                             "java.lang.String/1 def & catch finally clojure.core/import* ns in-ns s/x# "
+                             "meme.scar.sq-resolve/local-var meme.scar.sq-resolve/zzz clojure.core/map map "
+                             "Foo$Bar. java.util.Map$Entry Thread$State Thread$State/NEW user/x")
+                        #" ")]
+             (let [src (str "`" sym)]
+               (is (= (second (read-string src))
+                      (second (first (clj-parser/clj->forms src {:mode :eval}))))
+                   src)))
+           (testing "the reader's own gensym is still left unqualified"
+             (let [[_quote sym] (first (clj-parser/clj->forms "`x#" {:mode :eval}))]
+               (is (nil? (namespace sym)))
+               (is (re-matches #"x__\d+__auto__" (name sym)))))
+           (testing "an inner syntax-quote's gensym is qualified by the outer, as in Clojure"
+             ;; ``x# reads (quote <ns>/x__N__auto__) nested in the outer's
+             ;; expansion; compare shapes with the gensym number masked.
+             (let [mask #(clojure.string/replace (pr-str %) #"__\d+__auto__" "__N__auto__")]
+               (is (= (mask (read-string "``x#"))
+                      (mask (first (clj-parser/clj->forms "``x#" {:mode :eval}))))))))
+         (finally (remove-ns 'meme.scar.sq-resolve))))))
