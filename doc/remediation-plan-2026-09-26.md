@@ -26,7 +26,8 @@
 | 2 | Landed: a discard is trivia (I2: H4, H5, M1, M2, M4, R6, C4, D4 and H1's residual, G1-1, G1-2), M6, M13, the I3 census in build; C5 closed ahead of Phase 7; its adversarial review's findings closed (Phase 2 item 9 below) | `bc4e90b` I2, `501bc9c` M13, `937cb96` I3, `ed8f066` review |
 | 3 | Landed: evaluation is a mode of lowering (I1b: C3, M16, M17 by decision D-3, AST-12, G6-2…G6-6, G6-8, the JVM half of H11), H6, M22, H3's forms half, the form stage shares the reader's rule (D-4), G6-7 by design, the ClojureScript half of H11; G3-1 closed ahead of Phase 5; G3 reads both modes; the vendor gate reads the corpus as `eval` is handed it; its adversarial review's findings closed (Phase 3 item 14 below) | `25cd6bf` G6-5/G6-8, `9926409` G6-2/G6-3, `f6d472a` eval mode, `f83e3c0` H6, `c45eca7` + `18a39f0` M22, `6caec20` H3, `75f4ec0` D-4, `041c2a8` G6-7, `a61a4cf` H11 (cljs), `d543511` docs, `f3c38a2` vendor gate, `aa6cfad` review |
 | 4 | Landed: evaluation is `load` (I5: C6, M24, H3's compiler side, H7, M19, M25, L11, L12), G6-1 by decision, D-6 measured; two of the three suspected items reproduced and fixed (P4-1, P4-2); G4's `known-bad` is empty; its adversarial review's regressions closed, three findings open (P4-R5 as D-9, P4-R10 as D-10, P4-R8 — Phase 4 item 10 below) | `d46ed35` load context, `7e83c3c` CLI run, `143827e` REPL, `8a27c96` G6-1, `09f13bc` loader, `bf387b4` docs, `e2dd552` review |
-| 5–8 | Not started | — |
+| 6 | Landed, ahead of Phase 5: the host's semantic is the host's (I7: H10, H13, M5's last part, M18, M23, SQ-7, DIFF-6); its adversarial review's five defects closed, the rest recorded (Phase 6 item 7 below, D-11) | `f68f880` DIFF-6, `5510ce9` M18/SQ-7, `558a9c8` H10, `e2fc9a7` M5, `94db92f` M23, `2437dee` H13, `49ec2a4` review |
+| 5, 7, 8 | Not started | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
 plans. Each changes what a later phase has to do.
@@ -562,6 +563,119 @@ Corrections measured while executing Phase 4.
     that reads to no form (`#_x`), where Clojure waits silently; its
     `  .. ` continuation prompt is its own. `[1 2)` reads as unfinished and
     swallows the lines after it — the mismatched-closer class, Phase 5.
+
+Corrections measured while executing Phase 6.
+
+1. **DIFF-6 was pinned as correct by two tests.** `prop-errors-have-location`
+   generated `#'a(x)` as an invalid source, and
+   `read-var-quote-non-symbol-error` asserted the refusal. Both asserted the
+   divergence the phase removes. G6's `:DIFF-6` rule (542 rows) is deleted.
+   In m1clj `#'x(y)` is `(var (x y))`: the prefix takes the whole call, as
+   `@f(x)` does.
+2. **M18 was three rules remembered slightly wrong, and a fourth the review
+   found.** A constructor or a method is one only with no namespace; a name
+   with an interior dot is returned before aliases are looked at; only the
+   symbol gensymmed in this step is exempt from qualification (SQ-7; G6's
+   8 rows). The gensym is `x__N__auto__`, where it was `x__G__N__auto__`.
+   The scar is a differential against `read-string` over a table, because
+   expectations written from memory are how the rules went wrong. The
+   table is a string split at spaces: ClojureScript's reader validates the
+   tokens of a branch it does not select, and `String/1` is not a symbol
+   there.
+3. **H10: the repository's own tests used the spelling Clojure refuses.**
+   `#m1clj-lang.run-test.RunTestRec{…}` is ClassNotFoundException in
+   Clojure, and was the one spelling the resolver read; the class name,
+   `m1clj_lang.run_test.RunTestRec`, was a `TaggedLiteral`. The tests are
+   respelled. Two design decisions are reversed, and the document says so:
+   record literals now respect `*read-eval*`, and in eval mode a dotted tag
+   builds any class, as `CtorReader` does. Tooling is narrower on purpose —
+   a formatter must not run `#java.io.FileOutputStream["x"]`. Measured and
+   left: the form of a vector literal (`#R[1 2]`) is a record, and a
+   record prints in map form, so `forms->m1clj` of it changes notation;
+   the AST path (`format`, `to-clj`) keeps the text.
+4. **M5: the fix is one call, and ClojureScript states other facts.**
+   `canonical-key` unwraps at every depth. On ClojureScript `\A` is the
+   string `"A"` and `[1]` equals `[1.0]`, so the scar asserts per host.
+   Measured beside it, and by design: `forms->clj` writes `[\u0041]` as
+   `[\A]` (it expands, and expansion unwraps), where `forms->m1clj` keeps
+   the notation.
+5. **M23 and H13 are the host's own readers.** `re-pattern` for a regex
+   literal and `cljs.reader/read-date` / `read-uuid` for the two tags;
+   `meme.tools.clj.resolve` requires `cljs.reader` on ClojureScript, the
+   first namespace of the toolkit to. G3's ClojureScript rules `:M23` (1
+   row) and `:H13` (4 rows) are deleted. `#uuid` was not in the finding
+   and went with `#inst`: it took a non-string.
+6. **Each commit's tiers ran on what the commit contains.** The five tiers
+   run on a copy of the index (`git checkout-index`), so the working tree
+   can hold the next item. It caught two things a working-tree run would
+   have blamed on the wrong commit: the M18 test broke the ClojureScript
+   build, and the M5 scar failed on ClojureScript for the reasons in 4.
+7. **The adversarial review of Phase 6.** An independent reviewer, given
+   the six commits and the claim, reproduced ten findings. What held: 45
+   var-quote inputs against `read-string`, and print → read → format over
+   25 sources in three guests; about 150 symbols × 130 templates in a
+   namespace with aliases, imports, renames and shadowed classes; 165
+   record literals in eval mode (94 equal values, 71 refused by both with
+   the host's message); 6000 generated and 65 handwritten maps and sets
+   in eval mode; 40 regexes against `re-pattern` and `cljs.tools.reader`;
+   75 `#inst`/`#uuid` values against `cljs.reader`; and in JVM tooling, no
+   non-record constructor and no static initialiser ran.
+
+   Five were defects of this phase or beside it, and are closed (`49ec2a4`):
+
+   - **P6-R1 — the resolver asked `ns-resolve`; Clojure asks the
+     namespace's mappings.** `ns-resolve` is the compiler's lookup: it
+     initialises a class named in full, knows `ns` and `in-ns` where
+     nothing is referred, and takes an alias spelled like a class for the
+     class. And a var was named from its metadata, which is the user's to
+     change — a var given another's metadata (potemkin's `import-vars`)
+     was named as the other. Older than the phase, but the phase claimed
+     equality with `resolveSymbol` and M18's table had no such row.
+   - **P6-R2 — tooling built a record from a deferred map**, the reader's
+     own record, which satisfies `map?`: `Rec{:a nil, :items […],
+     :qual-ns nil}`. H10's `create` takes any map.
+   - **P6-R3 — tooling threw**, through a record's metadata-and-extmap
+     constructors, which take anything; the factory var the old code
+     called had refused the arity.
+   - **P6-R4 — a constructor literal in a syntax-quote.** A record with
+     primitive fields threw NullPointerException (older); an unquote
+     inside a non-record class stayed in the value as a `CljUnquote`
+     (H10 widened dotted tags to every class). Now refused, as an unquote
+     inside any tag's data is.
+   - **P6-R5 — Babashka tooling called any var named `->X`.** Older; the
+     JVM side became safe in H10 and Babashka had not.
+
+   **Open, recorded and not closed here.**
+
+   - **P6-R10 (D-11) — on Babashka, syntax-quote follows the JVM's rule,
+     not SCI's.** 24 of 86 templates read differently from Babashka's own
+     `read-string`: `` `String/valueOf `` (Babashka leaves it), an alias
+     that is also an import (the alias wins there), `` `a/b# `` (gensymmed
+     there). Most are the shape of the expansion, not what it evaluates
+     to. Phase 4 took the position that the reader follows the host it
+     runs on (P4-R4); this is the same question for names.
+   - **P6-R8 — a large literal map is quadratic.** `(apply array-map …)`
+     in `lower-map`: 20,000 entries 1.3 s, 80,000 17.6 s, where Clojure
+     takes 51 ms. `find-duplicate` is linear. Older than the remediation;
+     the array map is how source order reaches the printer. Phase 7 or 8.
+   - **P6-R9 — ClojureScript.** A regex only the JVM compiles
+     (`#"(?x)a"`, `#"a(?i)b"`) is a read error there even in a branch not
+     selected and on the lossless path — H11's class, for a token type
+     H11 did not cover. `cljs.reader` reads a year below 100 as 19xx.
+   - **P6-R7 — tooling forms cannot hold two equal keys of unknown
+     value.** `#{#my.T[1] #my.T[1]}` (two objects in Clojure, two equal
+     `TaggedLiteral`s here), `{#?(:cljs 2) 1 #?(:cljs 2) 2}`,
+     `#{{:a 1} #::{:a 1}}` with no resolver: refused as duplicates. A
+     host set cannot hold them; refusing is the honest outcome, and the
+     AST path is unaffected. The deftype case is new with H10's narrower
+     tooling.
+   - **P6-R6 — identical `#()` in a set** is G6-7, by design; M5 adds
+     nothing to it in eval mode, which has no wrappers.
+   - Small, and Phase 5's: whitespace after `#` (`# inst "2020"`), and
+     `(#'#_a)` reported as unclosed where Clojure says unmatched.
+     Cosmetic: `` `#(f %) `` names its parameter `p1__N__auto__`
+     (Clojure: `p1__N__M__auto__`); a duplicate-key message shows a
+     nested `CljUnsupported` as a record on ClojureScript.
 
 ## Contents
 
@@ -1252,7 +1366,7 @@ Each has a recommendation. D-1 is resolved: the diff was checkpointed at
 | D-7 | The `:parser` option (PRD PL6): remove it, or make it an alias for `:grammar`? | **Remove** | It has never been read (`stages.cljc:97`); an alias adds a second name for one fact (I6) |
 | D-8 | ClojureScript numeric literals the host reads and the toolkit refuses (G3-2): accept all as `cljs.tools.reader` does, or only the exact ones? | **Accept hex, octal and radix, which JS numbers represent exactly; decide `N`, `M` and ratios with the owner** | Hex/octal/radix refusal is a gratuitous divergence (I7). `1N` → 1, `1M` → 1 and `1/2` → 0.5 are what ClojureScript does, but they drop precision or type silently, which the toolkit has so far refused on purpose |
 | D-9 | A failed load: wrap what a form throws in a `CompilerException` with phase, source and line, as `Compiler.load` does (P4-R5)? | **Wrap, on the JVM, in `run-string`'s loop, in 6.0.0** | It is the one place a guest load still differs from its twin on every path, and `meme run` prints no location for a runtime error. It changes the exception type every embedder of `run-string` catches, so it is not a fix to slip in |
-| D-10 | `#?` in a `.m1clj`, whose host extension is `.clj`, where Clojure refuses a reader conditional (P4-R10) | **`meme transpile` and `meme build` refuse it, naming `.m1cljc`; the eval reader stays permissive until 7** | Today such a file runs and its transpiled `.clj` does not load. Refusing at read time is the parity answer and breaks working guest files |
+| D-10 | `#?` in a `.m1clj`, whose host extension is `.clj`, where Clojure refuses a reader conditional (P4-R10) | **`meme transpile` and `meme build` refuse it, naming `.m1cljc`; the eval reader stays permissive until 7** | Today such a file runs and its transpiled `.clj` does not load. Refusing at read time is the parity answer and breaks working guest files || D-11 | On Babashka, should syntax-quote resolve names as SCI's reader does, rather than as Clojure's (P6-R10)? | **Follow SCI where the difference changes what the expansion evaluates to; leave the shape of the expansion alone** | A guest macro should mean under `bb meme run` what its `.clj` twin means under `bb`. 24 of 86 templates differ today, most only in shape. Needs its own differential, against Babashka's `read-string` |
 
 ---
 
