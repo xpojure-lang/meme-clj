@@ -364,8 +364,12 @@
                         (fn [path]
                           (when (= path "/test_meme_ns/greeter")
                             ;; Return a stub resource + run-fn so we don't
-                            ;; actually slurp from the classpath.
-                            [(java.io.StringReader. "") stub-run-fn]))
+                            ;; actually slurp from the classpath — and the
+                            ;; classpath-relative name, the third element of
+                            ;; the contract, which the load context is built
+                            ;; from.
+                            [(java.io.StringReader. "") stub-run-fn
+                             "test_meme_ns/greeter.meme"]))
                         ;; slurp accepts a Reader, so the stub Reader works.
                         ]
             (lang-load "/a" "/b" "/test_meme_ns/greeter" "/c"))

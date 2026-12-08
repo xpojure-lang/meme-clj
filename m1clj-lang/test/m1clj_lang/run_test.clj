@@ -832,3 +832,40 @@
   (testing "a local named `fn`"
     (is (= (load-string "(let [fn identity] (#(inc %) 1))")
            (run/run-string "let([fn identity] #(inc(%))(1))")))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (Phase 4 — C6, M24, G4-2): a guest source is loaded as Clojure
+;; loads its twin.
+;;
+;; `(run-string "set!(*unchecked-math* true)")` left the CALLER's
+;; `*unchecked-math*` true, where `load-string` of the Clojure text leaves it
+;; alone: a caller's arithmetic silently wrapped after it ran a guest source.
+;; `run-file` left the caller's `*file*`, so a `defn` in app.m1clj reported
+;; whoever called `run-file` as its file.
+;; ---------------------------------------------------------------------------
+
+(deftest a-guest-source-does-not-change-the-callers-compiler-vars
+  (binding [*unchecked-math* false *warn-on-reflection* false]
+    (run/run-string "set!(*unchecked-math* true) set!(*warn-on-reflection* true)")
+    (is (false? *unchecked-math*))
+    (is (false? *warn-on-reflection*)))
+  (testing "inside the source the set! holds for the forms below it"
+    (is (true? (run/run-string "set!(*unchecked-math* true) *unchecked-math*")))))
+
+(deftest a-string-has-no-file-and-a-file-has-its-own
+  (testing "run-string: *file* is nil and a var reports NO_SOURCE_FILE, as under load-string"
+    (binding [*file* "caller.clj"]
+      (is (nil? (run/run-string "*file*")))
+      (is (= {:file "NO_SOURCE_FILE" :line 2}
+             (select-keys (meta (run/run-string "ns(m1clj-lang.run-test.string-scar)\ndefn(f [] 1)"))
+                          [:file :line])))))
+  (testing "run-file: *file* is the absolute path, and a var's :file with it"
+    (let [f (java.io.File/createTempFile "run-file-scar" ".m1clj")]
+      (try
+        (spit f "ns(m1clj-lang.run-test.file-scar)\n\ndefn(f [] 1)\n[*file* meta(var(f))]")
+        (let [[file m] (run/run-file (str f))]
+          (is (= (.getAbsolutePath f) file))
+          (is (= {:file (.getAbsolutePath f) :line 3} (select-keys m [:file :line]))))
+        (finally (.delete f)
+                 (remove-ns 'm1clj-lang.run-test.file-scar)
+                 (remove-ns 'm1clj-lang.run-test.string-scar))))))

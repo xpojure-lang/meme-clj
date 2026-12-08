@@ -15,7 +15,8 @@
    is mid-load. See `uninstall!` for the throw contract."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [meme.registry :as registry]))
+            [meme.registry :as registry]
+            [meme.tools.run :as run]))
 
 (defonce ^:private original-load (atom nil))
 (defonce ^:private original-load-file (atom nil))
@@ -170,20 +171,28 @@
   (try (body-fn)
        (finally (swap! load-counter dec))))
 
+(defn- run-source!
+  "Hand `source` to the lang's `:run`, inside the load context of the file it
+   came from (`meme.tools.run/with-load-context`).
+
+   The identity is stated twice on purpose. The frame here is what this
+   namespace owes as the replacement of `load`, whatever `run-fn` does with
+   it. The opts are for a `:run` that is `load-string` with another reader —
+   every bundled one — which would otherwise bind `*file*` to nil for its
+   string, inside this frame."
+  [identity run-fn source]
+  (run/with-load-context identity #(run-fn source identity)))
+
 (defn- load-guest-resource!
   "Load one guest resource with the same ceremony `clojure.core/load` performs
    around `RT/load`: refuse a cycle, push the path, establish the loaded
-   source's own identity.
-
-   `*ns*` is saved and restored, matching Compiler.load(). `*file*` is BOUND,
-   not merely saved: without it a required `.m1clj` file saw the DRIVER's
-   `*file*`, and a `defn` there got the driver's path in its var's `:file`
-   meta, which breaks file-relative lookup and source navigation."
+   source's own identity — the classpath-relative name and its last segment,
+   as `RT.load` passes them to `Compiler.load`."
   [resolved-path rel-path resource run-fn]
   (let [{:keys [pending-paths check-cyclic]} @load-internals
-        run (fn [] (binding [*ns* *ns*
-                             *file* rel-path]
-                     (run-fn (slurp resource) {})))]
+        identity {:file rel-path
+                  :source-name (.getName (io/file rel-path))}
+        run (fn [] (run-source! identity run-fn (slurp resource)))]
     (when check-cyclic (check-cyclic resolved-path))
     ;; load's own re-entrancy guard: the path at the top of the pending stack
     ;; is the one currently loading, and must not be started again.
@@ -231,11 +240,12 @@
   "Replacement for clojure.core/load-file that handles .m1clj files.
    Delegates to the lang's :run function for registered extensions,
    falls back to original load-file for everything else.
-   Wraps run-fn in a binding to save/restore *ns*, matching Compiler/loadFile.
 
-   `*file*` is bound to the path AS GIVEN, which is what native `load-file`
-   does — unlike the require path, which reports the classpath-relative name.
-   This half runs on Babashka too."
+   `*file*` is bound to the ABSOLUTE path, which is what `Compiler.loadFile`
+   binds (and Babashka's `load-file`) — unlike the require path, which
+   reports the classpath-relative name. It was the path as given, and a
+   var's `:file` then depended on the directory the caller happened to be in
+   (G4-1). This half runs on Babashka too."
   [path]
   (with-load-tracking
     (fn []
@@ -245,9 +255,7 @@
                            (ext-fn)))]
         (if run-fn
           (do (warn-deprecated-extension! path)
-              (binding [*ns* *ns*
-                        *file* path]
-                (run-fn (slurp path) {})))
+              (run-source! (run/source-identity path) run-fn (slurp path)))
           (@original-load-file path))))))
 
 ;; ---------------------------------------------------------------------------

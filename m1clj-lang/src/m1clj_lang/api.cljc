@@ -291,5 +291,11 @@
    (registry/register-string-handler! :run
      (fn [prelude-path]
        (fn [source opts]
-         (@run-string-var (slurp prelude-path) (dissoc opts :prelude :lang))
+         ;; The prelude is a file of its own: its vars name it, not the
+         ;; source it is run before.
+         (let [f (java.io.File. (str prelude-path))]
+           (@run-string-var (slurp prelude-path)
+                            (assoc (dissoc opts :prelude :lang)
+                                   :file (.getAbsolutePath f)
+                                   :source-name (.getName f))))
          (@run-string-var source opts)))))

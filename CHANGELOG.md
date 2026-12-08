@@ -219,6 +219,33 @@ guest language `m2clj`** seeded as a sovereign sibling to `m1clj`.
   to `clojure.core/fn`. The vendor parity oracle and G6 no longer equate `fn`
   with `fn*`: the head is compared.
 
+*Phase 4 of the 2026-09-26 remediation — evaluation is `clojure.core/load`
+with a different reader. A guest source now behaves as its Clojure twin does
+under `load`, `load-file` and `load-string`.*
+
+- **A guest source's `set!` of a compiler var no longer reaches its caller**
+  (C6). After `(run-string "set!(*unchecked-math* true)")`, or a `require`
+  of a guest namespace that opens with `set!(*warn-on-reflection* true)`,
+  the caller's value was changed: its arithmetic silently wrapped. On a
+  thread with no bindings the same load threw `Can't change/establish root
+  binding`. Every path — `run-string`, `run-file`, `require` and `load-file`
+  through the loader — now loads inside one
+  `meme.tools.run/with-load-context`, which binds what `Compiler.load`
+  binds: `*ns*`, `*warn-on-reflection*`, `*unchecked-math*`,
+  `*data-readers*`, `*read-eval*`, `*file*` and the source name. There were
+  four hand-written frames, each a different subset.
+- **A guest file is its own `*file*`** (M24, H3). `run-file` left the
+  caller's `*file*`, so a `defn` in `app.m1clj` reported whoever called
+  `run-file` as its `:file`, and a compile error named the caller. It is the
+  file's absolute path now, as under `load-file`, and a stack frame of the
+  file's code names it (`app.m1clj:12`) where it named the caller's file.
+  **Changed:** `load-file` of a guest file binds the absolute path too, where
+  it bound the path as given; and `run-string` binds `*file*` to nil, as
+  `load-string` does, where it left the caller's — a var defined from a
+  string reports `NO_SOURCE_FILE`. Pass `:file` and `:source-name` to
+  `run-string` when the text came from a file. A lang's `:run` receives both
+  from the loader, where it received `{}`.
+
 *Phase 3 of the 2026-09-26 remediation — evaluation is a lowering mode. The
 runner, the REPL and the loader read with `:mode :eval`: the reader selects
 reader-conditional branches and expands syntax-quotes as it lowers each node,

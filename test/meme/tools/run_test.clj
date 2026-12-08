@@ -355,3 +355,86 @@
     (testing "and the returned value is whatever the last form evaluated to"
       (reset! seen [])
       (is (= 'c (trun/run-string "pair\nc" opts))))))
+
+;; ---------------------------------------------------------------------------
+;; Scar tissue (Phase 4 — C6, M24, G4-1, G4-2, L12): the load context.
+;;
+;; `Compiler.load` pushes one set of thread bindings around every source it
+;; loads. The toolkit had four hand-written frames, each a different subset:
+;; `*ns*` alone in `run-string`, `*ns*` and `*file*` in each loader branch.
+;; So a guest source's `set!` of a compiler var changed the CALLER's value,
+;; and threw on a thread with no frame; `run-file` left the caller's
+;; `*file*`. `e2e.load-parity-test` measures the same against Clojure in a
+;; fresh JVM; these pin the one list where it is written.
+;; ---------------------------------------------------------------------------
+
+(deftest the-load-context-ends-with-the-source
+  (testing "a set! of a compiler var does not reach the caller"
+    (binding [*unchecked-math* false *warn-on-reflection* false]
+      (trun/with-load-context {}
+        (fn []
+          (set! *unchecked-math* true)
+          (set! *warn-on-reflection* true)
+          (set! *data-readers* (assoc *data-readers* 'scar/t identity))))
+      (is (false? *unchecked-math*))
+      (is (false? *warn-on-reflection*))
+      (is (not (contains? *data-readers* 'scar/t)))))
+  (testing "nor does its namespace"
+    (let [before *ns*]
+      (trun/with-load-context {} (fn [] (in-ns 'meme.tools.run-test.scratch)))
+      (is (= before *ns*))
+      (remove-ns 'meme.tools.run-test.scratch)))
+  (testing "on a thread with no bindings there is a frame for set! to change"
+    (let [p (promise)]
+      (doto (Thread. (fn [] (deliver p (try (trun/with-load-context {}
+                                              (fn [] (set! *unchecked-math* true) :ok))
+                                            (catch Throwable t t)))))
+        (.start))
+      (is (= :ok (deref p 10000 :timeout))))))
+
+(deftest the-load-context-names-the-source
+  (testing "a file: *file* is its path, *source-path* its name"
+    (is (= ["/x/y/app.m1clj" "app.m1clj"]
+           (trun/with-load-context {:file "/x/y/app.m1clj" :source-name "app.m1clj"}
+             (fn [] [*file* @#'clojure.core/*source-path*])))))
+  (testing "a string has neither, whatever the caller's are — as under load-string"
+    (binding [*file* "caller.clj"]
+      (is (= [nil "NO_SOURCE_FILE"]
+             (trun/with-load-context {} (fn [] [*file* @#'clojure.core/*source-path*]))))))
+  (testing "*read-eval* is true, whatever the caller has"
+    (binding [*read-eval* false]
+      (is (true? (trun/with-load-context {} (fn [] *read-eval*))))
+      (is (false? *read-eval*))))
+  (testing "source-identity is what Compiler.loadFile passes: absolute path, last segment"
+    (let [{:keys [file source-name]} (trun/source-identity "some/dir/app.m1clj")]
+      (is (= "app.m1clj" source-name))
+      (is (.isAbsolute (java.io.File. ^String file)))
+      (is (str/ends-with? file "some/dir/app.m1clj")))))
+
+(deftest run-string-and-run-file-load-inside-the-context
+  (let [seen (atom nil)
+        opts {:run-fn (fn [_ _] {:forms ['probe]})
+              :expand-forms (fn [forms _] forms)
+              :eval (fn [_] (reset! seen [*file* @#'clojure.core/*source-path*]) :ran)}]
+    (testing "run-string: a string"
+      (binding [*file* "caller.clj"]
+        (trun/run-string "x" opts)
+        (is (= [nil "NO_SOURCE_FILE"] @seen))))
+    (testing "run-string told its file"
+      (trun/run-string "x" (assoc opts :file "/a/b.m1clj" :source-name "b.m1clj"))
+      (is (= ["/a/b.m1clj" "b.m1clj"] @seen)))
+    (testing "run-file names the file it read, absolutely"
+      (let [f (java.io.File/createTempFile "load-context" ".m1clj")]
+        (try
+          (spit f "x")
+          (trun/run-file (str f) opts)
+          (is (= [(.getAbsolutePath f) (.getName f)] @seen))
+          (finally (.delete f)))))
+    (testing "and a lang-supplied runner is told which file it is"
+      (let [f (java.io.File/createTempFile "load-context" ".m1clj")
+            got (atom nil)]
+        (try
+          (spit f "x")
+          (trun/run-file (str f) opts (fn [_ _] (fn [_src o] (reset! got (select-keys o [:file :source-name])))))
+          (is (= {:file (.getAbsolutePath f) :source-name (.getName f)} @got))
+          (finally (.delete f)))))))

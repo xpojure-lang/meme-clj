@@ -8,19 +8,21 @@
    `*read-eval*`, and reads forms carrying `:line`/`:column`; each case below
    probes one of those clauses.
 
-   Each case is run three ways: `load-file` of a `.clj` fixture — the oracle —
-   and, for its m1clj twin laid out on the same lines, `load-file` through the
-   loader and `m1clj-lang.run/run-file`. The facts each path observes are
-   compared with the oracle's.
+   Each case is a `.clj` fixture and its m1clj twin, laid out on the same
+   lines. Clojure loads the first three ways — `load-file`, `load-string`,
+   `require` — and each is the oracle for the guest paths that claim to be
+   it: `load-file` through the loader and `m1clj-lang.run/run-file`,
+   `run-string`, and `require` through the loader. The facts each path
+   observes are compared with its oracle's.
 
    All of it runs in ONE fresh JVM, the paths isolated by a binding frame
    each: the thing under test is what a load does to the caller's dynamic
    state, and a test JVM that other tests have already loaded into cannot
    show that.
 
-   CHARACTERIZATION. The paths that disagree today are named by finding id in
-   `known-bad`; the phase that fixes a finding deletes its rows, and a row
-   that starts to agree fails."
+   A path that disagrees is named by finding id in `known-bad`; the phase
+   that fixes a finding deletes its rows, and a row that starts to agree
+   fails. Nothing is known bad today."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -32,81 +34,139 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private cases
-  {:var-meta           ["(ns g4.var-meta)\n\n(defn f [] 1)\n"
-                        "ns(g4.var-meta)\n\ndefn(f [] 1)\n"]
-   :dynamic-vars       ["(ns g4.dynamic-vars)\n(set! *unchecked-math* true)\n(set! *warn-on-reflection* true)\n"
-                        "ns(g4.dynamic-vars)\nset!(*unchecked-math* true)\nset!(*warn-on-reflection* true)\n"]
-   :ns-after           ["(ns g4.ns-after)\n"
-                        "ns(g4.ns-after)\n"]
-   :result             ["(ns g4.result)\n(+ 1 2)\n"
-                        "ns(g4.result)\n+(1 2)\n"]
-   :compile-error-line ["(ns g4.compile-error)\n\n\n(undefined-symbol-xyz)\n"
-                        "ns(g4.compile-error)\n\n\nundefined-symbol-xyz()\n"]
-   :file-binding       ["(ns g4.file-binding)\n(def file *file*)\n"
-                        "ns(g4.file-binding)\ndef(file *file*)\n"]
+  "case → [clj m1clj]. `NS` is replaced by the namespace the fixture is
+   loaded as, which differs by path: see `fixture-ns`."
+  {:var-meta           ["(ns NS)\n\n(defn f [] 1)\n"
+                        "ns(NS)\n\ndefn(f [] 1)\n"]
+   :dynamic-vars       ["(ns NS)\n(set! *unchecked-math* true)\n(set! *warn-on-reflection* true)\n(set! *data-readers* (assoc *data-readers* 'g4/t identity))\n"
+                        "ns(NS)\nset!(*unchecked-math* true)\nset!(*warn-on-reflection* true)\nset!(*data-readers* assoc(*data-readers* 'g4/t identity))\n"]
+   :ns-after           ["(ns NS)\n"
+                        "ns(NS)\n"]
+   :result             ["(ns NS)\n(+ 1 2)\n"
+                        "ns(NS)\n+(1 2)\n"]
+   :compile-error      ["(ns NS)\n\n\n(undefined-symbol-xyz)\n"
+                        "ns(NS)\n\n\nundefined-symbol-xyz()\n"]
+   :file-binding       ["(ns NS)\n(def file *file*)\n"
+                        "ns(NS)\ndef(file *file*)\n"]
+   ;; What a stack frame of the file's code names: the source name and line
+   ;; `Compiler.load` compiles into the class.
+   :stack-frame        ["(ns NS)\n\n(defn f []\n  (throw (ex-info \"boom\" {})))\n"
+                        "ns(NS)\n\ndefn(f []\n  throw(ex-info(\"boom\" {})))\n"]
+   ;; `Compiler.load` binds `*read-eval*` to true, whatever the caller has.
+   :read-eval          ["(ns NS)\n(def re *read-eval*)\n"
+                        "ns(NS)\ndef(re *read-eval*)\n"]
    ;; The dynamic-vars fixture again, loaded from a thread with no binding
    ;; frames: `load` establishes the frame `set!` needs.
-   :raw-thread         ["(ns g4.raw-thread)\n(set! *unchecked-math* true)\n"
-                        "ns(g4.raw-thread)\nset!(*unchecked-math* true)\n"]})
+   :raw-thread         ["(ns NS)\n(set! *unchecked-math* true)\n"
+                        "ns(NS)\nset!(*unchecked-math* true)\n"]})
+
+(def ^:private oracles
+  "guest path → the Clojure path it must agree with."
+  {:guest-load-file  :load-file      ; the loader's `load-file` branch
+   :guest-run-file   :load-file      ; `m1clj-lang.run/run-file`
+   :guest-run-string :load-string    ; `m1clj-lang.run/run-string`
+   :guest-require    :require})      ; the loader's `load` branch
 
 (def ^:private known-bad
-  "[case path] → finding(s). `:load` is the oracle and never appears here."
-  {;; run-file binds no *file*, so a def reports the driver's file (M24). Its
-   ;; :line is the file's: evaluated lists carry {:line :column} (H3, Phase 3).
-   [:var-meta :guest-run-file]            :M24
-   [:file-binding :guest-run-file]        :M24
-   ;; Only *ns* (and *file*) are bound per file: a set! of a compiler var
-   ;; leaks into the caller, and throws where no frame exists (C6).
-   [:dynamic-vars :guest-load-file]       :C6
-   [:dynamic-vars :guest-run-file]        :C6
-   [:raw-thread :guest-load-file]         :C6
-   [:raw-thread :guest-run-file]          :C6})
+  "[case path] → finding(s). The oracle paths never appear here.
+
+   Empty since Phase 4: every path loads inside the one
+   `meme.tools.run/with-load-context`. The 26 rows it held named C6 (a
+   `set!` of a compiler var leaked to the caller, and threw on a thread with
+   no frame), M24 and G4-2 (`run-file` and `run-string` left the caller's
+   `*file*`), G4-1 (the loader's `load-file` bound the path as given, where
+   `load-file` binds the absolute one) and H3 (no path bound the source
+   name, so a stack frame named the caller's file)."
+  {})
 
 ;; ---------------------------------------------------------------------------
 ;; The driver, evaluated in the fresh JVM
 ;; ---------------------------------------------------------------------------
+;;
+;; It runs IN the fixture directory, with every file named relatively: a
+;; path that binds `*file*` as given and one that binds it absolute differ
+;; only there. Facts are normalized so the twins can be compared — the
+;; fixture directory, the `.clj`/`.m1clj` extension and the `c`/`m` segment
+;; of a required namespace are replaced by placeholders.
 
 (def ^:private driver
   "(require '[meme.loader :as loader] '[m1clj-lang.run :as m1-run] '[clojure.java.io :as io] '[clojure.string :as str])
    (loader/install!)
-   (def dir (first *command-line-args*))
-   (defn base-name [f] (when f (str/replace (.getName (io/file (str f))) #\"\\..*$\" \"\")))
-   (defn error-line [^Throwable e]
-     (some #(let [d (ex-data %)] (or (:clojure.error/line d) (:line d)))
-           (take-while some? (iterate #(.getCause ^Throwable %) e))))
-   (defn load-by [path file]
-     (case path
-       :load            (load-file file)
-       :guest-load-file (load-file file)
-       :guest-run-file  (m1-run/run-file file)))
-   (defn observe [probe path file]
-     (binding [*ns* (the-ns 'user) *unchecked-math* false *warn-on-reflection* false]
-       (case probe
-         :var-meta (do (load-by path file)
-                       (-> (meta (resolve 'g4.var-meta/f)) (select-keys [:line :file]) (update :file base-name)))
-         :dynamic-vars (do (load-by path file) [*unchecked-math* *warn-on-reflection*])
-         :ns-after (do (load-by path file) (str *ns*))
-         :result (load-by path file)
-         :compile-error-line (try (load-by path file) :no-error (catch Throwable e (error-line e)))
-         :file-binding (do (load-by path file) (base-name @(resolve 'g4.file-binding/file)))
-         :raw-thread (let [p (promise)]
-                       (doto (Thread. (fn [] (deliver p (try (load-by path file) :ok
-                                                            (catch Throwable _ :threw)))))
-                         (.start))
-                       (deref p 60000 :timeout)))))
+   (def dir (.getCanonicalPath (io/file \".\")))
+   (defn norm [x]
+     (cond (string? x) (-> x
+                           (str/replace (str (.getAbsolutePath (io/file \".\"))) \"<abs>\")
+                           (str/replace dir \"<dir>\")
+                           (str/replace #\"\\.(clj|m1clj)\\b\" \".<ext>\")
+                           (str/replace #\"g4r([./])[cm]([./])\" \"g4r$1<t>$2\"))
+           (map? x) (into {} (map (fn [[k v]] [k (norm v)])) x)
+           (coll? x) (mapv norm x)
+           :else x))
+   (defn fixture-ns [probe path]
+     (let [n (str/replace (name probe) \"-\" \"_\")]
+       (case path
+         :require       (symbol (str \"g4r.c.\" n))
+         :guest-require (symbol (str \"g4r.m.\" n))
+         (symbol (str \"g4.\" n)))))
+   (defn fixture-file [probe path]
+     (str (str/replace (str (fixture-ns probe path)) \".\" \"/\")
+          (if (#{:load-file :load-string :require} path) \".clj\" \".m1clj\")))
+   (defn error-facts [^Throwable e]
+     (let [chain (take-while some? (iterate #(.getCause ^Throwable %) e))
+           d (some #(let [d (ex-data %)] (when (or (:clojure.error/line d) (:line d)) d)) chain)]
+       {:line (or (:clojure.error/line d) (:line d))
+        :source (:clojure.error/source d)}))
+   (defn load-by [probe path]
+     (let [file (fixture-file probe path)]
+       (case path
+         (:load-file :guest-load-file) (load-file file)
+         :guest-run-file               (m1-run/run-file file)
+         :load-string                  (load-string (slurp file))
+         :guest-run-string             (m1-run/run-string (slurp file))
+         (:require :guest-require)     (do (require (fixture-ns probe path) :reload) nil))))
+   (defn observe [probe path]
+     (let [v (fn [sym] (resolve (symbol (str (fixture-ns probe path)) (str sym))))]
+       (binding [*ns* (the-ns 'user) *unchecked-math* false *warn-on-reflection* false
+                 *data-readers* *data-readers* *read-eval* false]
+         (case probe
+           :var-meta (do (load-by probe path) (select-keys (meta (v 'f)) [:line :file]))
+           :dynamic-vars (do (load-by probe path)
+                             [*unchecked-math* *warn-on-reflection* (contains? *data-readers* 'g4/t)])
+           :ns-after (do (load-by probe path) (str *ns*))
+           :result (load-by probe path)
+           :compile-error (try (load-by probe path) :no-error (catch Throwable e (error-facts e)))
+           :file-binding (do (load-by probe path) @(v 'file))
+           :stack-frame (do (load-by probe path)
+                            (try ((v 'f)) :no-throw
+                                 (catch Exception e
+                                   (let [^StackTraceElement el (first (.getStackTrace e))]
+                                     [(.getFileName el) (.getLineNumber el)]))))
+           :read-eval (do (load-by probe path) [@(v 're) *read-eval*])
+           :raw-thread (let [p (promise)]
+                         (doto (Thread. (fn [] (deliver p (try (load-by probe path) :ok
+                                                              (catch Throwable _ :threw)))))
+                           (.start))
+                         (deref p 60000 :timeout))))))
    (prn (into (sorted-map)
-              (for [probe [:var-meta :dynamic-vars :ns-after :result :compile-error-line :file-binding :raw-thread]
-                    path [:load :guest-load-file :guest-run-file]]
-                [[probe path] (observe probe path (str dir \"/\" (name probe) (if (= path :load) \".clj\" \".m1clj\")))])))")
+              (for [probe [:var-meta :dynamic-vars :ns-after :result :compile-error :file-binding
+                           :stack-frame :read-eval :raw-thread]
+                    path [:load-file :guest-load-file :guest-run-file
+                          :load-string :guest-run-string
+                          :require :guest-require]]
+                [[probe path] (norm (observe probe path))])))")
 
-(defn- run-driver [dir]
+(defn- run-driver [^File dir]
   (let [driver-file (io/file dir "driver.clj")
         _ (spit driver-file driver)
-        paths-edn (str "{:paths [" (str/join " " (map pr-str ["src" "m1clj-lang/src" "m2clj-lang/src"
-                                                               "clj-lang/src" "resources"])) "]}")
+        root (.getCanonicalPath (io/file "."))
+        paths-edn (str "{:paths ["
+                       (str/join " " (map pr-str (cons "." (map #(str root "/" %)
+                                                                ["src" "m1clj-lang/src" "m2clj-lang/src"
+                                                                 "clj-lang/src" "resources"]))))
+                       "]}")
         pb (ProcessBuilder. ^java.util.List
-            ["clojure" "-Sdeps" paths-edn "-M" (str driver-file) (str dir)])
-        _  (.directory pb (io/file "."))
+            ["clojure" "-Sdeps" paths-edn "-M" "driver.clj"])
+        _  (.directory pb dir)
         p  (.start pb)
         out (slurp (.getInputStream p))
         err (slurp (.getErrorStream p))
@@ -116,29 +176,43 @@
 (defn- temp-dir []
   (doto (File/createTempFile "m1clj-load-parity-" "") (.delete) (.mkdirs)))
 
-(deftest a-guest-file-loads-like-its-clj-twin
+(defn- spit-fixture! [dir ns-name ext text]
+  (let [f (io/file dir (str (str/replace ns-name "." "/") ext))]
+    (io/make-parents f)
+    (spit f (str/replace text "NS" ns-name))))
+
+(defn load-parity-facts
+  "Write the fixtures, run the driver in a fresh JVM, return its facts."
+  []
   (let [dir (temp-dir)]
     (try
-      (doseq [[case [clj m1clj]] cases]
-        (spit (io/file dir (str (name case) ".clj")) clj)
-        (spit (io/file dir (str (name case) ".m1clj")) m1clj))
-      (let [{:keys [out err exit]} (run-driver dir)
-            facts (when (zero? exit) (edn/read-string (last (str/split-lines out))))]
-        (is (zero? exit) err)
-        (when facts
-          (doseq [case (keys cases)
-                  :let [oracle (facts [case :load])]
-                  path [:guest-load-file :guest-run-file]
-                  :let [actual (facts [case path])
-                        bad (known-bad [case path])]]
-            (testing (str case " via " path)
-              (if bad
-                (is (not= oracle actual)
-                    (str "known-bad " bad " now matches clojure.core/load — delete its row"))
-                (is (= oracle actual)
-                    (str "clojure.core/load observes " (pr-str oracle) ", " path " " (pr-str actual))))))))
+      (doseq [[case [clj m1clj]] cases
+              :let [n (str/replace (name case) "-" "_")]]
+        (spit-fixture! dir (str "g4." n) ".clj" clj)
+        (spit-fixture! dir (str "g4." n) ".m1clj" m1clj)
+        (spit-fixture! dir (str "g4r.c." n) ".clj" clj)
+        (spit-fixture! dir (str "g4r.m." n) ".m1clj" m1clj))
+      (let [{:keys [out err exit]} (run-driver dir)]
+        {:exit exit :err err
+         :facts (when (zero? exit) (edn/read-string (last (str/split-lines out))))})
       (finally
         (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
+
+(deftest a-guest-file-loads-like-its-clj-twin
+  (let [{:keys [exit err facts]} (load-parity-facts)]
+    (is (zero? exit) err)
+    (when facts
+      (doseq [case (keys cases)
+              [path oracle-path] oracles
+              :let [oracle (facts [case oracle-path])
+                    actual (facts [case path])
+                    bad (known-bad [case path])]]
+        (testing (str case " via " path)
+          (if bad
+            (is (not= oracle actual)
+                (str "known-bad " bad " now matches " oracle-path " — delete its row"))
+            (is (= oracle actual)
+                (str oracle-path " observes " (pr-str oracle) ", " path " " (pr-str actual)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Babashka: the starting namespace

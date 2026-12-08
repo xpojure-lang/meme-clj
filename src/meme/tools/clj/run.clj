@@ -80,7 +80,7 @@
    Babashka only, so supplying a resolver on the eval path cannot reach the
    CLJS tier."
   [opts]
-  (let [base (dissoc opts :eval :prelude)]
+  (let [base (dissoc opts :eval :prelude :file :source-name)]
     (cond-> base
       (not (:resolve-symbol base))
       (assoc :resolve-symbol default-resolve-symbol)
@@ -154,7 +154,12 @@
    :expand-forms stages/expand-syntax-quotes
    :reader-opts reader-opts
    :eval (:eval opts)
-   :prelude (:prelude opts)})
+   :prelude (:prelude opts)
+   ;; The source's identity, when it has one: `run-file` names it, and so do
+   ;; the loader and the CLI, which reach `run-string` through a lang's
+   ;; `:run` with the text already in hand.
+   :file (:file opts)
+   :source-name (:source-name opts)})
 
 (defn run-string
   "Read Clojure-surface source string, eval each top-level form in order, and
@@ -163,7 +168,11 @@
 
    Evaluation is incremental: each top-level form is read, materialized and
    expanded immediately before it is evaluated, so an `ns`, `in-ns`, `require`
-   or `alias` near the top of the source is in effect for everything below it."
+   or `alias` near the top of the source is in effect for everything below it.
+
+   It is `load-string` with a different reader: the source's `ns` and its
+   `set!` of a compiler var end with it, and `*file*` is nil. Pass `:file`
+   and `:source-name` when the text came from a file (`run-file` does)."
   ([s] (run-string s {}))
   ([s eval-fn-or-opts]
    {:pre [(string? s)]}
@@ -171,6 +180,7 @@
          reader-opts (default-reader-opts opts)]
      (reject-stages-opt! opts)
      (maybe-install-loader! opts)
+     (loader/warn-deprecated-extension! (:file opts))
      (run/run-string s (generic-opts opts reader-opts)))))
 
 (defn run-file
