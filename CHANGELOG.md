@@ -246,6 +246,12 @@ it is the host's.*
   false refuses the syntax; an error carries the host's message. Tooling
   forms build only records, and nothing when `*read-eval*` is false.
   Babashka reads both spellings, as its own reader does.
+- **ClojureScript: `#"(?i)a"` reads, and prints back** (M23). It was a read
+  error — JavaScript has no `(?i)` group — and a RegExp that carried flags
+  printed without them, so a case-insensitive regex came back
+  case-sensitive. A regex literal is now `re-pattern`'s, which lifts a
+  leading `(?flags)` into the RegExp's flags, and the printer writes them
+  back as that group.
 
 *Phase 4 of the 2026-09-26 remediation — evaluation is `clojure.core/load`
 with a different reader. A guest source now behaves as its Clojure twin does

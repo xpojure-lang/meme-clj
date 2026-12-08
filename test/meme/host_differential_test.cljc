@@ -163,8 +163,6 @@
         ;; `#inst` goes through `js/Date.`: local time, and no validation (H13).
         "#inst \"2020-01-01T00:00:00\"" :H13 "#inst \"2020-02-30\"" :H13
         "#inst \"1\"" :H13 "#inst 0" :H13
-        ;; An inline flag group is rejected (M23).
-        "#\"(?i)a\"" :M23
         ;; Not findings: ClojureScript's reader differs from Clojure's here,
         ;; and the toolkit follows Clojure — it accepts `:a/b/c`, `a/b/c` and
         ;; `a/1`, rejects the out-of-range octal escape `\400`, and ends a

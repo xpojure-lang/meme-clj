@@ -3,7 +3,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.parser.api :as clj-parser]
-            [meme.tools.clj.resolve :as resolve]))
+            [meme.tools.clj.resolve :as resolve]
+            [meme.tools.clj.values :as values]))
 
 ;; ---------------------------------------------------------------------------
 ;; Numbers
@@ -574,3 +575,43 @@
            (is (tagged-literal? (first (clj-parser/clj->forms src))) src))
          (binding [*read-eval* false]
            (is (tagged-literal? (first (clj-parser/clj->forms (str R "{:a 1}"))))))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase 6, M23: on ClojureScript a regex literal is `re-pattern`'s.
+;;
+;; `#"(?i)a"` is how Clojure writes a case-insensitive regex, and JavaScript
+;; has no such group: `(js/RegExp. "(?i)a")` throws. ClojureScript's own
+;; reader goes through `re-pattern`, which lifts a leading `(?flags)` into
+;; the RegExp's flags. The resolver called the constructor, so the literal
+;; was a read error; and the printer wrote `.-source` alone, so a RegExp
+;; that did carry flags printed as one that did not — case-insensitive in,
+;; case-sensitive out.
+;; ---------------------------------------------------------------------------
+
+#?(:cljs
+   (deftest a-regex-literal-is-re-patterns
+     (let [rd (fn [pattern] (first (clj-parser/clj->forms (str "#\"" pattern "\""))))
+           outcome (fn [f] (try (let [re (f)] [:ok (.-source re) (.-flags re)])
+                                (catch :default _ [:error])))]
+       (doseq [pattern ["a" "(?i)a" "(?m)^a$" "(?s)a.b" "(?im)a" "(?u)a" "(?i)" "\\d+" "a|b"
+                        "(?i" "a(?i)b" "(?q)a" "[" "(?x)a b"]]
+         (testing pattern
+           (is (= (outcome #(re-pattern pattern)) (outcome #(rd pattern))))))
+       (testing "and it matches as written"
+         (is (= "A" (re-find (rd "(?i)a") "A")))
+         (is (nil? (re-find (rd "a") "A"))))
+       (testing "in eval mode too"
+         (is (= "i" (.-flags (first (clj-parser/clj->forms "#\"(?i)a\"" {:mode :eval})))))))))
+
+#?(:cljs
+   (deftest a-regex-prints-with-its-flags
+     (doseq [pattern ["a" "(?i)a" "(?im)^a$" "(?s)a.b" "\\d+"]]
+       (testing pattern
+         (let [re (re-pattern pattern)
+               printed (values/emit-regex-str re)
+               back (first (clj-parser/clj->forms printed))]
+           (is (= [(.-source re) (.-flags re)] [(.-source back) (.-flags back)]) printed))))
+     (is (= "#\"(?i)a\"" (values/emit-regex-str (re-pattern "(?i)a"))))
+     (is (= "#\"a\"" (values/emit-regex-str (re-pattern "a"))))
+     (testing "a flag Clojure cannot write is not written"
+       (is (= "#\"(?i)a\"" (values/emit-regex-str (js/RegExp. "a" "gi")))))))

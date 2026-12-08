@@ -5,9 +5,17 @@
   (:require [clojure.string :as str]))
 
 (defn emit-regex-str
-  "Serialize a regex pattern to its source representation: #\"pattern\"."
+  "Serialize a regex pattern to its source representation: #\"pattern\".
+
+   A Java `Pattern` keeps an inline flag group in its pattern text. A
+   JavaScript `RegExp` keeps flags apart from `.-source`, so on ClojureScript
+   they are written back as the leading `(?flags)` that `re-pattern` reads —
+   without it `#\"(?i)a\"` printed as `#\"a\"`, another regex (M23). Only the
+   flags `re-pattern` takes are written; `g` and `y` have no Clojure spelling."
   [form]
-  (let [raw #?(:clj (.pattern ^java.util.regex.Pattern form) :cljs (.-source form))]
+  (let [raw #?(:clj (.pattern ^java.util.regex.Pattern form)
+               :cljs (let [flags (apply str (filter #{"i" "d" "m" "s" "u" "x"} (.-flags form)))]
+                       (str (when (seq flags) (str "(?" flags ")")) (.-source form))))]
     (str "#\"" (str/replace raw #"\\.|\"" (fn [m] (if (= m "\"") "\\\"" m))) "\"")))
 
 #?(:clj

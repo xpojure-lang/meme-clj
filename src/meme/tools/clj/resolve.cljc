@@ -462,14 +462,20 @@
 ;; ---------------------------------------------------------------------------
 
 (defn resolve-regex
-  "Resolve a regex literal token to a regex value."
+  "Resolve a regex literal token to a regex value.
+
+   The host's own constructor for a regex LITERAL: `Pattern/compile` on the
+   JVM, `re-pattern` on ClojureScript. Not `js/RegExp.` — JavaScript has no
+   `(?i)` group, and `re-pattern` is where ClojureScript lifts a leading
+   `(?flags)` into the RegExp's flags, so `#\"(?i)a\"` reads there as it
+   does in a ClojureScript source file (M23)."
   [raw loc]
   (when (or (< (count raw) 3)
             (not= (.charAt ^String raw (dec (count raw))) \"))
     (errors/meme-error "Unterminated regex literal" (assoc loc :incomplete true)))
   (let [pattern (subs raw 2 (dec (count raw)))] ; strip #" and "
     (try #?(:clj (java.util.regex.Pattern/compile pattern)
-            :cljs (js/RegExp. pattern))
+            :cljs (re-pattern pattern))
          (catch #?(:clj Exception :cljs :default) e
            (errors/meme-error (str "Invalid regex " raw " — " (#?(:clj ex-message :cljs .-message) e))
                               (assoc loc :cause e))))))

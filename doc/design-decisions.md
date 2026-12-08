@@ -931,7 +931,7 @@ The `@` deref prefix applies to the next complete form. `@f(x)` parses as `(dere
 
 ### Regex flags not preserved in printer output
 
-The printer accesses the regex pattern via `.pattern` (JVM) or `.-source` (CLJS), which returns only the pattern body without flags. If a regex was constructed programmatically with flags (e.g., `re-pattern` with inline flags), the flags appear in the pattern string itself (e.g., `(?i)...`) and are preserved. External flag objects are not representable in `#"..."` literal syntax.
+On the JVM the printer writes `.pattern`, and an inline flag group (`(?i)…`) is part of that text, so it is preserved; flags passed to `Pattern/compile` as an integer are not representable in `#"..."` literal syntax and are lost. On ClojureScript a `RegExp` keeps its flags apart from `.-source`. A regex literal is read there with `re-pattern`, which lifts a leading `(?flags)` into the RegExp's flags, and the printer writes the flags `re-pattern` takes (`i d m s u x`) back as that group, so `#"(?i)a"` roundtrips. `g` and `y` have no Clojure spelling and are not written.
 
 ### Symbols with whitespace cannot roundtrip
 
