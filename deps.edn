@@ -1,7 +1,10 @@
 {:paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources"]
  :deps {}
  :aliases
- {:test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "test/resources"]
+ {:test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "test/resources"
+                       ;; The fuzz targets, so `meme.fuzz-seed-replay-test` can
+                       ;; run every seed through them without Jazzer (W54).
+                       "fuzz"]
          ;; I3: every source the suite reads is checked for trivia lost in build.
          :jvm-opts ["-Dmeme.trivia-census=true"]
          :extra-deps {io.github.cognitect-labs/test-runner
@@ -9,7 +12,10 @@
                       clj-kondo/clj-kondo
                       {:mvn/version "2026.01.19"}
                       org.clojure/test.check
-                      {:mvn/version "1.1.1"}}
+                      {:mvn/version "1.1.1"}
+                      ;; The `FuzzedDataProvider` interface the targets take.
+                      com.code-intelligence/jazzer-api
+                      {:mvn/version "0.30.0"}}
          :main-opts ["-m" "cognitect.test-runner"]
          :exec-fn cognitect.test-runner.api/test
          :exec-args {:dirs ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"]

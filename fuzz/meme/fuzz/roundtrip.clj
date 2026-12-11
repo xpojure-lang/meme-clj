@@ -220,7 +220,13 @@
                 ;; text and produces matching forms.
                 expanded (vec (expander/expand-forms forms))
                 reparsed (vec (read-clj-all clj-text))]
-            (when-not (forms-equal? expanded reparsed)
+            ;; `forms->clj` and `expand-forms` each expand, so each mints its
+            ;; own auto-gensyms: `x__1__auto__` against `x__2__auto__` is the
+            ;; same program. The gensym rule of `tu/normalize-form` is the
+            ;; one the cross-check uses; without it every input with a `x#`
+            ;; inside a syntax-quote failed, a seed among them.
+            (when-not (forms-equal? (mapv tu/normalize-form expanded)
+                                    (mapv tu/normalize-form reparsed))
               (throw (AssertionError.
                        (str "forms->clj differential mismatch!\n"
                             "  input:    " (pr-str s) "\n"
@@ -292,12 +298,19 @@
   permissive bindings that match meme's surface (`:preserve` reader-cond,
   `tagged-literal` for unknown tags, `*read-eval*` false). Returns nil
   on read errors so the property is one-sided (we only assert when both
-  sides accept the input)."
+  sides accept the input).
+
+  Read in `user`, the namespace the native side resolves `::kw` against
+  (`tu/cross-check-resolve-keyword`) and expands in. Under Jazzer's launcher
+  `*ns*` is `clojure.core`, so `::local` was `:clojure.core/local` here and
+  `:user/local` there, and the target failed on a seed before it fuzzed
+  anything (W3)."
   [src]
   (try
     (let [rdr (java.io.PushbackReader. (java.io.StringReader. src))
           eof (Object.)]
-      (binding [*read-eval* false
+      (binding [*ns* (create-ns 'user)
+                *read-eval* false
                 *default-data-reader-fn* tagged-literal]
         (loop [acc []]
           (let [form (read {:read-cond :preserve :eof eof} rdr)]
@@ -312,7 +325,7 @@
         (let [native (clj-parser/clj->forms
                        s {:resolve-keyword tu/cross-check-resolve-keyword})]
           (when (seq native)
-            (let [expanded (binding [*ns* (the-ns 'user)]
+            (let [expanded (binding [*ns* (create-ns 'user)]
                              (vec (expander/expand-forms
                                     native
                                     {:resolve-symbol clj-run/default-resolve-symbol})))
