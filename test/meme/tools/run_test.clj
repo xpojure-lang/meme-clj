@@ -7,6 +7,7 @@
    and run-file dispatch via resolve-run-fn."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [meme.tools.host :as host]
             [meme.tools.run :as trun]))
 
 ;; ---------------------------------------------------------------------------
@@ -75,11 +76,15 @@
   (testing "an exception from :eval is surfaced, not swallowed"
     (let [boom (fn [_] (throw (ex-info "boom" {:from :eval-fn})))
           e (try (trun/run-string "a" (assoc base-opts :eval boom)) nil
-                 (catch clojure.lang.Compiler$CompilerException e e))]
-      ;; As `Compiler.load` surfaces it (D-9): wrapped, phase `:execution`.
-      (is (= :execution (:clojure.error/phase (ex-data e))))
-      (is (= "boom" (ex-message (ex-cause e))))
-      (is (= {:from :eval-fn} (ex-data (ex-cause e)))))))
+                 (catch Throwable e e))]
+      (if (host/fact :compiler-exception?)
+        ;; As `Compiler.load` surfaces it (D-9): wrapped, phase `:execution`.
+        (do (is (instance? clojure.lang.Compiler$CompilerException e))
+            (is (= :execution (:clojure.error/phase (ex-data e))))
+            (is (= "boom" (ex-message (ex-cause e))))
+            (is (= {:from :eval-fn} (ex-data (ex-cause e)))))
+        ;; A host whose loads wrap nothing the toolkit can build: as raised.
+        (is (= {:from :eval-fn} (ex-data e)))))))
 
 (deftest eval-fn-throw-mid-sequence-halts-remaining
   (testing "when :eval throws on form N, forms after N are not evaluated"
@@ -288,10 +293,13 @@
                                             :expand-forms identity-expand
                                             :eval (fn [f] (swap! evaled conj f) f)})
                    nil
-                   (catch clojure.lang.Compiler$CompilerException e e))]
-        ;; As `Compiler.load` throws a reader's error (D-9).
-        (is (= :read-source (:clojure.error/phase (ex-data e))))
-        (is (= "bad syntax" (ex-message (ex-cause e)))))
+                   (catch Throwable e e))]
+        (if (host/fact :compiler-exception?)
+          ;; As `Compiler.load` throws a reader's error (D-9).
+          (do (is (instance? clojure.lang.Compiler$CompilerException e))
+              (is (= :read-source (:clojure.error/phase (ex-data e))))
+              (is (= "bad syntax" (ex-message (ex-cause e)))))
+          (is (= "bad syntax" (ex-message e)))))
       (is (= [] @evaled)))))
 
 (deftest run-string-unit-yielding-no-forms-keeps-previous-result
@@ -407,9 +415,10 @@
     (binding [*file* "caller.clj"]
       (is (= [nil "NO_SOURCE_FILE"]
              (trun/with-load-context {} (fn [] [*file* @#'clojure.core/*source-path*]))))))
-  (testing "*read-eval* is true, whatever the caller has"
+  (testing "*read-eval* is true, whatever the caller has, where the host's load binds it"
     (binding [*read-eval* false]
-      (is (true? (trun/with-load-context {} (fn [] *read-eval*))))
+      (is (= (contains? (host/fact :load-binds) :read-eval)
+             (trun/with-load-context {} (fn [] *read-eval*))))
       (is (false? *read-eval*))))
   (testing "source-identity is what Compiler.loadFile passes: absolute path, last segment"
     (let [{:keys [file source-name]} (trun/source-identity "some/dir/app.m1clj")]

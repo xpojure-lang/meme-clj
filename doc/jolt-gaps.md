@@ -40,6 +40,9 @@ Nothing has been sent (the plan's rule 9).
 | JR-9 | `(read-string "#java.util.Date[0]")` | a `Date` | error: `java.util/->Date` is unbound | yes | constructor literal |
 | JR-10 | `(read-string "#user.R{\"a\" 1}")` | error: a record's key must be a keyword | `#user.R{:a nil, "a" 1}` | yes | constructor literal |
 | JR-11 | `#probe.rec-ns.Plain{:a 1}`, the namespace's own spelling | error: no such class | the record | yes | record tag |
+| JR-12 | `` (load-string "`(a `(b))") `` | `(user/a (clojure.core/seq (clojure.core/concat (clojure.core/list (quote user/b)))))` | `(user/a (clojure.core/__sqcat (clojure.core/__sq1 (quote user/b))))`: the load path expands with helpers of its own, where `read-string` expands as Clojure does | yes | m1clj run (left out) |
+| JR-13 | `(load-string "(meta (#(identity ^{:k %} []) 5))")`, `"(#(vector %1 #_%&) 1 2 3)"` | `{:k 5}`, `[1]`: `#()` counts a `%` in metadata and under `#_` | error: `%` unresolved; an `ArityException` | yes | m1clj run (left out) |
+| JR-14 | `(load-string "#?(:clj 1 :cljs 2)")` | error: `Conditional read not allowed` | `1` | yes | m1clj run (left out) |
 
 Where the toolkit leaves Clojure as well, the rows agree on Jolt. JR-5's
 `\a-b` is the toolkit's M14, JR-7 its PARSE-9, and JR-6's `#nil` its
@@ -61,3 +64,6 @@ READ-13, in tooling forms.
 | JH-4 | `(.getName (class (->Dashed-Name 1)))` | `"user.Dashed-Name"` | `"user.Dashed_Name"`, and `pr-str` writes it so | yes | the printers' record tests |
 | JH-5 | `(eval (list 'quote (java.util.ArrayList. [1 2])))` | `[1 2]` | error, `emit-quoted: unsupported quoted form` | yes | constructor in a syntax-quote |
 | JH-6 | `clojure.asm.ClassWriter` | a class | none: Jolt defines no JVM classes | no | class initialisation |
+| JH-7 | `(defn f [] (f)) (f)` | `StackOverflowError` | never returns: Chez makes the tail call a loop | no | m1clj run (left out) |
+| JH-8 | `(set! *warn-on-reflection* true) (fn [x] (.length x))` | `Reflection warning …` | nothing: no reflection | no | m1clj run (left out) |
+| JH-9 | `(binding [*file* "/x/y.clj"] (eval '(defn f [])) (:file (meta #'f)))` | `"/x/y.clj"` | the path of the file Jolt is loading | yes | m1clj run (left out) |

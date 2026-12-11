@@ -16,9 +16,21 @@
 (def ^:private test-roots ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"])
 
 (def runtime-namespaces
-  "The `.clj` test namespaces the tier runs: the runtime, which Jolt can
-   run."
-  '[])
+  "The `.clj` test namespaces the tier runs: the runtime, where it applies.
+   They ask `meme.tools.host` what a load wraps and binds.
+
+   Left out:
+   - `meme.loader-test`: Jolt's `require` does not come through
+     `clojure.core/load` (`:require-calls-load?`), so nothing there can
+     take it over. J6 is the way.
+   - `m1clj-lang.run-test`: its oracle is the host's own `load-string`,
+     and Jolt's answers there are its own (`doc/jolt-gaps.md`, JR-12 to
+     JR-14, JH-7 to JH-9). One row, unbounded recursion, never returns on
+     Jolt (JH-7).
+   - The JVM-only gates: the vendor corpus, G1, G2, G6, generative, dogfood
+     and the meta tests."
+  '[meme.registry-test meme.tools.run-test meme.cli-test
+    m2clj-lang.run-test m1clj-lang.repl-test])
 
 (defn- cljc-test-namespaces []
   (sort

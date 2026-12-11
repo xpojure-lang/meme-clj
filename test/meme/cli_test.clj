@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [meme.cli :as cli]
-            [meme.registry :as registry])
+            [meme.registry :as registry]
+            [meme.tools.host :as host])
   (:import [java.io File]))
 
 (deftest lang-file-pred-test
@@ -853,46 +854,53 @@
                                (catch Throwable e
                                  (str/trim (clojure.main/ex-str
                                             (clojure.main/ex-triage (Throwable->map e)))))))]
-    (try
-      (testing "a runtime error: the function, the file and the line it was raised at"
+    (if-not (host/fact :compiler-exception?)
+      ;; A host whose loads wrap nothing the toolkit can build (Jolt): no
+      ;; `clojure.main` wording to match. `run` prints the message.
+      (try
         (spit main "def(a 1)\n\ndefn(f-d9 [] throw(ex-info(\"boom\" {:k 1})))\n  do(f-d9())\n")
-        (spit twin "(def a 1)\n\n(defn f-d9 [] (throw (ex-info \"boom\" {:k 1})))\n  (do (f-d9))\n")
-        (let [err (run-err main)]
-          (is (= "Execution error (ExceptionInfo) at user/f-d9 (main_d9.m1clj:3).\nboom" err))
-          (is (= (str/replace (host-says twin) ".clj:" ".m1clj:") err)
-              "word for word what the host prints for the `.clj` twin")))
-      (testing "a compile error: the host's words, and its location"
-        (spit main "def(a 1)\n\n  undefined-fn-d9(1)\n")
-        (spit twin "(def a 1)\n\n  (undefined-fn-d9 1)\n")
-        (let [err (run-err main)]
-          (is (str/starts-with? err "Syntax error compiling at (") err)
-          (is (str/includes? err "main_d9.m1clj:3:3") err)
-          (is (= (-> (host-says twin) (str/replace "main_d9.clj" "main_d9.m1clj")) err))))
-      (testing "a runtime error in a file the script loads: that file's name and line"
-        (spit lib "def(b 1)\ndefn(g-d9 [] throw(ex-info(\"in lib\" {})))\n\ng-d9()\n")
-        (spit main (str "def(a 1)\nload-file(" (pr-str (.getAbsolutePath lib)) ")\n"))
-        (let [err (run-err main)]
-          (is (= "Execution error (ExceptionInfo) at user/g-d9 (lib_d9.m1clj:2).\nin lib" err))))
-      ;; P7-R1. The loader's own frames sat between `clojure.core/load` and
-      ;; the program's, and `ex-triage` names the first frame that is not
-      ;; Clojure's: `at meme.loader/lang-load$fn$flush! (loader.clj:288)`.
-      (testing "a namespace that is not there: the form that required it"
-        (doseq [[m1 clj] [["def(a 1)\nrequire('no.such.ns.d9)\n" "(def a 1)\n(require 'no.such.ns.d9)\n"]
-                          ["ns(d9.missing :require([no.such.ns.d9]))\n" "(ns d9.missing (:require [no.such.ns.d9]))\n"]]]
-          (spit main m1)
-          (spit twin clj)
-          (let [err (run-err main)
-                host (-> (host-says twin) (str/replace "main_d9.clj" "main_d9.m1clj"))
-                ;; `user/eval123` and `user/eval456`: the number is the host's counter.
-                unnumbered #(str/replace % #"eval\d+" "evalN")]
-            (is (not (str/includes? err "meme.loader")) err)
-            (is (= (unnumbered host) (unnumbered err))))))
-      (testing "a read error is still shown against the text, with the caret"
-        (spit main "println(\"one\")\ndef(b {:a})\n")
-        (let [err (run-err main)]
-          (is (str/includes? err "2 | def(b {:a})") err)
-          (is (str/includes? err "Map must contain an even number of forms") err)))
-      (finally (doseq [f [main twin lib dir]] (.delete ^java.io.File f))))))
+        (is (= "Error: boom" (run-err main)))
+        (finally (doseq [f [main dir]] (.delete ^java.io.File f))))
+      (try
+        (testing "a runtime error: the function, the file and the line it was raised at"
+          (spit main "def(a 1)\n\ndefn(f-d9 [] throw(ex-info(\"boom\" {:k 1})))\n  do(f-d9())\n")
+          (spit twin "(def a 1)\n\n(defn f-d9 [] (throw (ex-info \"boom\" {:k 1})))\n  (do (f-d9))\n")
+          (let [err (run-err main)]
+            (is (= "Execution error (ExceptionInfo) at user/f-d9 (main_d9.m1clj:3).\nboom" err))
+            (is (= (str/replace (host-says twin) ".clj:" ".m1clj:") err)
+                "word for word what the host prints for the `.clj` twin")))
+        (testing "a compile error: the host's words, and its location"
+          (spit main "def(a 1)\n\n  undefined-fn-d9(1)\n")
+          (spit twin "(def a 1)\n\n  (undefined-fn-d9 1)\n")
+          (let [err (run-err main)]
+            (is (str/starts-with? err "Syntax error compiling at (") err)
+            (is (str/includes? err "main_d9.m1clj:3:3") err)
+            (is (= (-> (host-says twin) (str/replace "main_d9.clj" "main_d9.m1clj")) err))))
+        (testing "a runtime error in a file the script loads: that file's name and line"
+          (spit lib "def(b 1)\ndefn(g-d9 [] throw(ex-info(\"in lib\" {})))\n\ng-d9()\n")
+          (spit main (str "def(a 1)\nload-file(" (pr-str (.getAbsolutePath lib)) ")\n"))
+          (let [err (run-err main)]
+            (is (= "Execution error (ExceptionInfo) at user/g-d9 (lib_d9.m1clj:2).\nin lib" err))))
+        ;; P7-R1. The loader's own frames sat between `clojure.core/load` and
+        ;; the program's, and `ex-triage` names the first frame that is not
+        ;; Clojure's: `at meme.loader/lang-load$fn$flush! (loader.clj:288)`.
+        (testing "a namespace that is not there: the form that required it"
+          (doseq [[m1 clj] [["def(a 1)\nrequire('no.such.ns.d9)\n" "(def a 1)\n(require 'no.such.ns.d9)\n"]
+                            ["ns(d9.missing :require([no.such.ns.d9]))\n" "(ns d9.missing (:require [no.such.ns.d9]))\n"]]]
+            (spit main m1)
+            (spit twin clj)
+            (let [err (run-err main)
+                  host (-> (host-says twin) (str/replace "main_d9.clj" "main_d9.m1clj"))
+                  ;; `user/eval123` and `user/eval456`: the number is the host's counter.
+                  unnumbered #(str/replace % #"eval\d+" "evalN")]
+              (is (not (str/includes? err "meme.loader")) err)
+              (is (= (unnumbered host) (unnumbered err))))))
+        (testing "a read error is still shown against the text, with the caret"
+          (spit main "println(\"one\")\ndef(b {:a})\n")
+          (let [err (run-err main)]
+            (is (str/includes? err "2 | def(b {:a})") err)
+            (is (str/includes? err "Map must contain an even number of forms") err)))
+        (finally (doseq [f [main twin lib dir]] (.delete ^java.io.File f)))))))
 
 (deftest run-flushes-what-the-script-printed-before-it-failed
   ;; P4-R9. `print("partial") throw(…)`: the host shows `partial`. The CLI
