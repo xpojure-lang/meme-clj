@@ -696,13 +696,16 @@
   "[trivia head]: what was written before a call, and its head without it. A
    call has no token before its head, so that trivia rides on the head — and
    when the head is itself a call, `f(x)(y)`, on that call's head, down the
-   spine. Hoisted from the innermost head, it is written once, in front of
-   the whole call, instead of breaking the layout from inside it."
+   spine. Hoisted from every head on the way, outermost first, it is
+   written once, in front of the whole call, instead of breaking the layout
+   from inside it. A list head's own trivia is among it: `(;; c\n(g x) y)`
+   lost the comment when only the innermost head's was taken."
   [head]
   (cond
     (and (instance? CljList head) (seq (:children head)))
     (let [[t inner] (spine-trivia (first (:children head)))]
-      [t (assoc-in head [:children 0] inner)])
+      [(into (vec (:trivia head)) t)
+       (-> head (assoc :trivia []) (assoc-in [:children 0] inner))])
 
     (ast-node? head) [(:trivia head) (assoc head :trivia [])]
     :else [nil head]))

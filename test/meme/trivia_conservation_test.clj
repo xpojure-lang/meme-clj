@@ -259,14 +259,11 @@
    and this tier still passed). A problem no finding claims fails the test,
    and so does a [finding writer] that claims nothing — the phase that fixes
    a finding deletes its row, one writer at a time if need be."
-  ;; Empty from Phase 2, which made a discard trivia (H4, G1-1, G1-2, C4, M6
-  ;; and D4 closed by construction, and C5 with the rule that a quote
-  ;; collapses only when nothing written around it is lost), until the seed
-  ;; with a list in head position.
-  {;; A comment or `#_` written before a list head is dropped by the
-   ;; converters; before a symbol head it is kept.
-   :W68 [#{:to-m1clj :to-m2clj :cli-to-m1clj :cli-to-m2clj}
-         (fn [{:keys [base at]}] (and (= base "((quote x) y)") (= at 1)))]})
+  ;; Empty since Phase 2, which made a discard trivia: H4, G1-1, G1-2, C4,
+  ;; M6 and D4 closed by construction, and C5 with the rule that a quote
+  ;; collapses only when nothing written around it is lost. Phase C's seed
+  ;; with a list in head position found W6 and W68; both are closed.
+  {})
 
 (defn- claimed-by
   "The finding that claims problem `p`, or nil."

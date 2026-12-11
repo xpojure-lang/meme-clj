@@ -1390,3 +1390,21 @@
     (is (str/includes? out ";; keep me") out)
     (is (= '[((quote x) y)] (m2/m2clj->forms out)))))
 
+;; ---------------------------------------------------------------------------
+;; W68: a comment or `#_` written before a list head was dropped converting
+;; Clojure to m1clj or m2clj: `(;; c\n(g x) y)` became `g(x)(y)`. Before a
+;; symbol head it was kept. The head spine's trivia was taken from the
+;; innermost head only.
+;; ---------------------------------------------------------------------------
+
+(deftest trivia-before-a-list-head-survives-conversion
+  (doseq [[guest convert read] [[:m1clj lang/clj->m1clj lang/m1clj->forms]
+                                [:m2clj m2/clj->m2clj m2/m2clj->forms]]
+          [src kept] [["(;; c\n(g x) y)" [";; c"]]
+                      ["(#_zz (quote x) y)" ["#_zz"]]
+                      ["(;; a\n(;; b\ng x) y)" [";; a" ";; b"]]]]
+    (testing [guest src]
+      (let [out (convert src)]
+        (is (= kept (re-seq #";; [ab c]|#_zz" out)) out)
+        (is (= (clj-parser/clj->forms src) (read out)))))))
+
