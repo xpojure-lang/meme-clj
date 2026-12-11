@@ -44,11 +44,24 @@
         exit (.waitFor p)]
     {:out out :err err :exit exit}))
 
+(defn- delete-tree [^File f]
+  (when (.isDirectory f) (run! delete-tree (.listFiles f)))
+  (.delete f))
+
+(defn- classpath-root
+  "An empty temp directory named `name`, the same path on every run. The
+   path is part of the `-Sdeps` that `fresh-jvm` passes, and so of the
+   project's `.cpcache` key: a random name added two cache files per run."
+  [name]
+  (let [root (io/file (System/getProperty "java.io.tmpdir") name)]
+    (delete-tree root)
+    (.mkdirs root)
+    root))
+
 (defn- classpath-dir-with-guest-ns
   "Build a temp classpath root holding `probe/target.<ext>`, and return it."
   [ext source]
-  (let [root (File/createTempFile "m1clj-embedder-" "")
-        _ (.delete root)
+  (let [root (classpath-root (str "m1clj-embedder" ext))
         dir (io/file root "probe")]
     (.mkdirs dir)
     (spit (io/file dir (str "target" ext)) source)
@@ -131,19 +144,14 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- classpath-dir-with-files
-  "Build a temp classpath root holding `files` ({relative-path source}), and
-   return it."
-  [files]
-  (let [root (File/createTempFile "m1clj-lockorder-" "")]
-    (.delete root)
+  "Build a temp classpath root named `name` holding `files`
+   ({relative-path source}), and return it."
+  [name files]
+  (let [root (classpath-root name)]
     (doseq [[rel source] files :let [f (io/file root rel)]]
       (.mkdirs (.getParentFile f))
       (spit f source))
     (.getPath root)))
-
-(defn- delete-tree [^File f]
-  (when (.isDirectory f) (run! delete-tree (.listFiles f)))
-  (.delete f))
 
 (deftest a-guest-load-does-not-deadlock-with-a-concurrent-require
   ;; The lang map's `:run` used to deref a `delay` over `requiring-resolve`.
@@ -156,6 +164,7 @@
   (doseq [[ext repl-ns] [[".m1clj" "m1clj-lang.repl"] [".m2clj" "m2clj-lang.repl"]]]
     (testing ext
       (let [cp (classpath-dir-with-files
+                 (str "m1clj-lockorder" ext)
                  {"slow/native.clj" "(ns slow.native)\n(Thread/sleep 500)\n(require 'g2)\n(defn f [] :f)\n"
                   (str "g1" ext) "ns(g1)\n"
                   (str "g2" ext) "ns(g2)\n"})
