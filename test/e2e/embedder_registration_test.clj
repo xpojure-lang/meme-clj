@@ -112,9 +112,10 @@
         (is (zero? exit) (str "exit " exit " — " err))
         (is (not (str/includes? err "Cyclic load dependency")) err)))))
 
-(deftest the-lang-map-entry-points-still-work-through-the-delay
-  ;; The delay holds the VAR, not its value, so the lang map stays redefinable
-  ;; — `meme.cli` dispatches through it and tests redefine it.
+(deftest the-lang-map-entry-points-are-still-redefinable
+  ;; The entry point is resolved to the VAR, not its value, so the lang map
+  ;; stays redefinable — `meme.cli` dispatches through it and tests redefine
+  ;; it.
   (let [code (str "(require '[m1clj-lang.api :as api] '[m1clj-lang.run :as run])"
                   "(let [run-fn (:run api/lang-map)]"
                   "  (prn [(run-fn \"+(1 2)\" {})"
@@ -124,3 +125,46 @@
     (is (zero? exit) (str "exit " exit " — " err))
     (is (= [3 :redefined] (read-string (str/trim out)))
         "the entry point resolves, and with-redefs still reaches it")))
+
+;; ---------------------------------------------------------------------------
+;; Lock order (W2)
+;; ---------------------------------------------------------------------------
+
+(defn- classpath-dir-with-files
+  "Build a temp classpath root holding `files` ({relative-path source}), and
+   return it."
+  [files]
+  (let [root (File/createTempFile "m1clj-lockorder-" "")]
+    (.delete root)
+    (doseq [[rel source] files :let [f (io/file root rel)]]
+      (.mkdirs (.getParentFile f))
+      (spit f source))
+    (.getPath root)))
+
+(deftest a-guest-load-does-not-deadlock-with-a-concurrent-require
+  ;; The lang map's `:run` used to deref a `delay` over `requiring-resolve`.
+  ;; Thread B, inside `requiring-resolve` (so holding `RT/REQUIRE_LOCK`),
+  ;; loads a namespace that requires a guest one; thread A, requiring a guest
+  ;; namespace meanwhile, holds the delay and waits for the lock; B waits for
+  ;; the delay. Reachable whenever `<lang>-lang.run` is not loaded yet — after
+  ;; requiring only `<lang>-lang.repl`, as here. The same arrangement with
+  ;; `.clj` files completes.
+  (doseq [[ext repl-ns] [[".m1clj" "m1clj-lang.repl"] [".m2clj" "m2clj-lang.repl"]]]
+    (testing ext
+      (let [cp (classpath-dir-with-files
+                 {"slow/native.clj" "(ns slow.native)\n(Thread/sleep 500)\n(require 'g2)\n(defn f [] :f)\n"
+                  (str "g1" ext) "ns(g1)\n"
+                  (str "g2" ext) "ns(g2)\n"})
+            ;; One `do`, so `-e` prints nothing but the `prn`.
+            code (str "(do (require '" repl-ns " 'meme.loader)"
+                      "    (meme.loader/install!)"
+                      "    (def b (future (requiring-resolve 'slow.native/f)))"
+                      "    (Thread/sleep 100)"
+                      "    (def a (future (require 'g1) :a-done))"
+                      "    (prn [(deref a 10000 :timeout)"
+                      "          (let [r (deref b 10000 :timeout)] (if (var? r) :b-done r))])"
+                      ;; A deadlocked future never ends; exit regardless.
+                      "    (System/exit 0))")
+            {:keys [out err exit]} (fresh-jvm [cp] code)]
+        (is (zero? exit) (str "exit " exit " — " err))
+        (is (= [:a-done :b-done] (read-string (str/trim out))) err)))))

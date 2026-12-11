@@ -247,20 +247,24 @@
 ;; then matches no extension, so `require` of a guest namespace fails while the
 ;; README promises it works.
 ;;
-;; Resolving through a delay is what breaks the cycle the inversion creates.
-;; The delay yields the VAR rather than its value, so `with-redefs` on
-;; `m1clj-lang.run/run-string` still takes effect through the lang map.
+;; Resolving at call time is what breaks the cycle the inversion creates, and
+;; it is done on every call. A `delay` here deadlocked (W2): realising it held
+;; the delay's lock while `requiring-resolve` waited for `RT/REQUIRE_LOCK`, and
+;; a thread already holding that lock — inside `requiring-resolve` of a native
+;; namespace that requires a guest one — then waited for the delay.
+;; `requiring-resolve` takes the lock only while the namespace is not loaded,
+;; so there is one lock, taken in the host's order. It yields the VAR rather
+;; than its value, so `with-redefs` on `m1clj-lang.run/run-string` still takes
+;; effect through the lang map.
 ;;
 ;; Sovereignty: this shape is duplicated in the other M-expression guest on
 ;; purpose. Do not lift it into `meme.registry` — see the Direction note in
 ;; the root CLAUDE.md.
 ;; ---------------------------------------------------------------------------
 
-#?(:clj (def ^:private run-string-var
-          (delay (requiring-resolve 'm1clj-lang.run/run-string))))
+#?(:clj (defn- run-string-var [] (requiring-resolve 'm1clj-lang.run/run-string)))
 
-#?(:clj (def ^:private repl-start-var
-          (delay (requiring-resolve 'm1clj-lang.repl/start))))
+#?(:clj (defn- repl-start-var [] (requiring-resolve 'm1clj-lang.repl/start)))
 
 (def lang-map
   "Command map for the m1clj lang.
@@ -281,8 +285,8 @@
    :to-clj     to-clj
    :form-shape form-shape/registry
    #?@(:clj [:to-m1clj to-m1clj
-              :run     (fn [source opts] (@run-string-var source opts))
-              :repl    (fn [opts] (@repl-start-var opts))])})
+              :run     (fn [source opts] ((run-string-var) source opts))
+              :repl    (fn [opts] ((repl-start-var) opts))])})
 
 ;; Self-register as a built-in when this ns is loaded on JVM/Babashka.
 ;; The registry imports no langs; langs register themselves — this keeps
@@ -300,8 +304,8 @@
          ;; source it is run before — and whether a reader conditional is
          ;; read in it is decided by ITS name, not the script's (P7-R6).
          (let [f (java.io.File. (str prelude-path))]
-           (@run-string-var (slurp prelude-path)
+           ((run-string-var) (slurp prelude-path)
                             (assoc (dissoc opts :prelude :lang :read-cond)
                                    :file (.getAbsolutePath f)
                                    :source-name (.getName f))))
-         (@run-string-var source opts)))))
+         ((run-string-var) source opts)))))
