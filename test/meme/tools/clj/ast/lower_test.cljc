@@ -460,7 +460,10 @@
     (is (nil? (ast-lower/find-duplicate [:a :b]))))
   (testing "keys compare with the host's equality, NaN included (M5, R4)"
     (is (nil? (ast-lower/find-duplicate [##NaN])))
-    #?(:clj (let [nan (Double/valueOf Double/NaN)]
+    ;; On Jolt one box is not one key (doc/jolt-gaps.md, JH-2).
+    #?(:jolt (let [nan (Double/valueOf Double/NaN)]
+               (is (nil? (ast-lower/find-duplicate [nan 1 nan])) "JH-2, now one key"))
+       :clj (let [nan (Double/valueOf Double/NaN)]
               (is (some? (ast-lower/find-duplicate [nan 1 nan])) "one box is one key")
               (is (nil? (ast-lower/find-duplicate [nan (Double/valueOf Double/NaN)]))
                   "two boxes are two keys, as in Clojure"))

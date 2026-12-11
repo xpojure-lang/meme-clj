@@ -391,7 +391,7 @@
      ;; clojure.core/read-string), so use a custom tag here.
      (let [form (first (forms-for "#unknown-tag \"foo\""))]
        (is (tagged-literal? form))
-       (is (= 'unknown-tag (.tag ^clojure.lang.TaggedLiteral form))))))
+       (is (= 'unknown-tag (:tag form))))))
 
 (deftest form-snapshot-reader-conditional
   (testing "m1clj->forms preserves the record; eval-rc yields platform value"

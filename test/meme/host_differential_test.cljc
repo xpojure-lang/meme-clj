@@ -23,7 +23,12 @@
    CHARACTERIZATION. The rows that disagree today are named by finding id in
    `known-bad`, as rules in the table's own terms. A row that disagrees and
    is not known-bad fails; so does a known-bad row that has started to agree.
-   The phase that fixes a finding deletes its rule."
+   The phase that fixes a finding deletes its rule.
+
+   Under Jolt (`bb test-jolt`) the host is Jolt's reader. Where it reads a
+   row otherwise than Clojure's, which the toolkit follows, the row is a gap
+   of Jolt's, named in `doc/jolt-gaps.md`. Where Jolt's reader and the
+   toolkit leave Clojure the same way, the row agrees there."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [meme.tools.clj.parser.api :as clj-parser]
@@ -180,8 +185,9 @@
    ;; so does eval mode (M22).
    "#foo 1" :tooling-keeps-an-unknown-tag "#foo/bar 1" :tooling-keeps-an-unknown-tag})
 
-(defn- known-bad
-  "The finding a row is known to disagree under in `mode`, or nil."
+(defn- clojure-known-bad
+  "The finding a row is known to disagree with Clojure under in `mode`, or
+   nil."
   [{:keys [token number term]} mode reads-bare? host-number? toolkit-number?]
   (cond
     (and (= :tooling mode) (known-bad-tooling token)) (known-bad-tooling token)
@@ -201,6 +207,47 @@
                         (#{"2r101a" "2R101a"} token)))
                :follows-clojure])
     :else (known-bad-singles token)))
+
+#?(:jolt
+   (defn- jolt-gap
+     "The gap of Jolt's reader a row shows, in `doc/jolt-gaps.md`, or nil."
+     [{:keys [token number term]} mode toolkit-number?]
+     (cond
+       ;; `#` after the digits is one more digit, R4RS's placeholder: `1#` is 10.0.
+       (and (= "#" term)
+            (#{"0" "1" "42" "-1" "+1" "007" "08" "0x1F" "0X1f" "-0x1F" "1.5" "1."} number))
+       :JR-1
+       ;; A number followed by `%` is refused.
+       (and (= "%" term) (toolkit-number? mode number)) :JR-2
+       ;; A hex integer followed by `.` is a double.
+       (and (= "." term) (#{"0x1F" "0X1f" "-0x1F"} number)) :JR-3
+       ;; `N` after a radix integer or a leading-zero decimal is a suffix:
+       ;; `08N` is 8, `36rZZN` is 1295. Where the number stands alone.
+       (and (#{"08N" "2r101N" "2R101N" "16rffN" "16RffN" "36rZZN" "36RZZN"} number)
+            (#{"" " x" "," ";" "@x" "\\a" "^:m x"} term))
+       :JR-4
+       ;; A character token ends early.
+       (= "\\12" token) :JR-5
+       ;; An unknown tag, and `nil` as a tag, are kept as a tagged literal.
+       (and (= :eval mode) (#{"#nil 1" "#foo 1" "#foo/bar 1"} token)) :JR-6
+       ;; `default-data-readers` takes what Jolt's reader refuses.
+       (#{"#inst \"2020-02-30\"" "#uuid \"x\""} token) :JH-3)))
+
+#?(:jolt
+   (defn- jolt-shares?
+     "A row on which the toolkit leaves Clojure as Jolt's reader does: a
+      finding of the toolkit's (above) and a gap of Jolt's."
+     [{:keys [token]} mode]
+     (or (#{":a/1" "\\a-b"} token)                                  ; JR-7, JR-5
+         (and (= :tooling mode) (#{"#nil 1" "#foo 1" "#foo/bar 1"} token)))))  ; JR-6
+
+(defn- known-bad
+  "The finding or gap a row is known to disagree under in `mode`, or nil."
+  [row mode reads-bare? host-number? toolkit-number?]
+  #?(:jolt (when-not (jolt-shares? row mode)
+             (or (jolt-gap row mode toolkit-number?)
+                 (clojure-known-bad row mode reads-bare? host-number? toolkit-number?)))
+     :default (clojure-known-bad row mode reads-bare? host-number? toolkit-number?)))
 
 ;; ---------------------------------------------------------------------------
 ;; The gate

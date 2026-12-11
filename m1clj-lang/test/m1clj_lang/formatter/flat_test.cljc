@@ -226,7 +226,8 @@
 
 #?(:clj
    (deftest print-number-bigint
-     (is (= "42N" (fmt-flat/format-form 42N)))))
+     ;; Jolt has one integer type: `42N` reads as 42 (doc/jolt-gaps.md, JH-1).
+     (is (= #?(:jolt "42" :clj "42N") (fmt-flat/format-form 42N)))))
 
 (deftest print-string
   (is (= "\"hello\"" (fmt-flat/format-form "hello"))))

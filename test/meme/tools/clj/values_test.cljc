@@ -65,7 +65,8 @@
 
 #?(:clj
    (deftest emit-number-str-bigint
-     (is (= "42N" (values/emit-number-str 42N)))))
+     ;; Jolt has one integer type: `42N` reads as 42 (doc/jolt-gaps.md, JH-1).
+     (is (= #?(:jolt "42" :clj "42N") (values/emit-number-str 42N)))))
 
 ;; ============================================================
 ;; emit-value-str

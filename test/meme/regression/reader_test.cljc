@@ -2004,7 +2004,10 @@
     (is (= 1 (count (first (read "#{##NaN}")))))
     (is (= 1 (count (first (read "{##NaN 1}")))))
     (is (= 2 (count (first (read "#{##NaN 1}")))))
-    #?(:clj (doseq [src ["#{##NaN ##NaN}" "{##NaN 1 ##NaN 2}"]]
+    ;; On Jolt two NaNs are two keys, a box included (doc/jolt-gaps.md, JH-2).
+    #?(:jolt (doseq [src ["#{##NaN ##NaN}" "{##NaN 1 ##NaN 2}"]]
+               (is (= 2 (count (first (read src)))) src))
+       :clj (doseq [src ["#{##NaN ##NaN}" "{##NaN 1 ##NaN 2}"]]
               (is (thrown-with-msg? Exception #"Duplicate key" (read src)) src)))))
 
 ;; AST-11 ran the other way: inside `#()` the eval path's reader dropped a
@@ -2043,10 +2046,15 @@
   (doseq [read [lang/m1clj->forms clj-parser/clj->forms #(eval-rc-forms %)]]
     (is (= 2 (count (first (read "#{##NaN :meme.tools.clj.ast.lower/nan}")))))
     (is (= 2 (count (first (read "{##NaN 1 :meme.tools.clj.ast.lower/nan 2}")))))
-    #?(:clj (doseq [src ["#{[##NaN] [##NaN]}" "{[##NaN] 1 [##NaN] 2}" "#{{:a ##NaN} {:a ##NaN}}"]]
+    ;; On Jolt, as in ClojureScript, two NaNs are two keys (JH-2).
+    #?(:jolt (doseq [src ["#{[##NaN] [##NaN]}" "{[##NaN] 1 [##NaN] 2}" "#{{:a ##NaN} {:a ##NaN}}"
+                          "#{##NaN ##NaN}"]]
+               (is (= 2 (count (first (read src)))) src))
+       :clj (doseq [src ["#{[##NaN] [##NaN]}" "{[##NaN] 1 [##NaN] 2}" "#{{:a ##NaN} {:a ##NaN}}"]]
               (is (thrown-with-msg? Exception #"Duplicate key" (read src)) src))
        :cljs (is (= 2 (count (first (read "#{##NaN ##NaN}")))))))
-  #?(:clj (is (thrown-with-msg? Exception #"Duplicate key"
+  #?(:jolt (is (= 2 (count (first (eval-rc-forms "#{#?@(:clj [[##NaN] [##NaN]])}")))))
+     :clj (is (thrown-with-msg? Exception #"Duplicate key"
                                 (eval-rc-forms "#{#?@(:clj [[##NaN] [##NaN]])}")))))
 
 ;; ---------------------------------------------------------------------------

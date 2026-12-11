@@ -1,0 +1,63 @@
+# Where Jolt differs from Clojure
+
+Measured with Jolt v0.8.34 against Clojure 1.12 on the JVM, 2026-12-11.
+This list is the output of the Jolt tier (`bb test-jolt`,
+`jolt-plan-2026-12-11.md`, J2) and of J5. Each test row that Jolt answers
+otherwise than the JVM names one of these ids. A row fails when Jolt
+starts to read as Clojure does, so the fix shows up and the row can be
+deleted.
+
+The toolkit follows Clojure on every host. It does not adopt any of these
+behaviours, even on Jolt. Jolt's own additions to the syntax (JX) are read
+only by the Jolt guest (J7).
+
+Each repro is the Input column, evaluated in `user` by `jolt` and by
+`clojure`. JR-8 needs `(require '[clojure.string :as s])` first. JR-10
+and JH-4 need `(defrecord R [a])` and `(defrecord Dashed-Name [a])`.
+JR-11 needs a record defined in the namespace `probe.rec-ns`.
+
+## Status
+
+The **To file** column marks a gap that is ready as an upstream issue. A
+"no" row is a design choice of Jolt's that is recorded here, not reported.
+Nothing has been sent (the plan's rule 9).
+
+## The reader
+
+| Id | Input | Clojure | Jolt | To file | Rows |
+|---|---|---|---|---|---|
+| JR-1 | `(read-string "[1#]")` | error | `[10.0]` (R4RS's `#` digit placeholder) | yes | G3 |
+| JR-2 | `(read-string "[1%]")` | `[1 %]` | error, `Invalid number: 1%` | yes | G3 |
+| JR-3 | `(read-string "0x1F.")` | error, `Invalid number` | `31.0` | yes | G3 |
+| JR-4 | `(read-string "08N")`, `"2r101N"`, `"8r77N"` | error | `8`, `5`, `63`: `N` read as a suffix | yes | G3, number tokens |
+| JR-4 | `(read-string "36rZZN")` | `46643`: `N` is a digit in radix 36 | `1295` | yes | G3 |
+| JR-5 | `(read-string "[\\12]")`, `"[\\a-b]"` | error, `Unsupported character` | `[\1 2]`, `[\a -b]`: the char token ends early | yes | G3 |
+| JR-6 | `(read-string "#foo 1")` | error, `No reader function for tag foo` | a `TaggedLiteral` | yes | G3 |
+| JR-6 | `(read-string "#nil 1")` | error, `Reader tag must be a symbol` | a `TaggedLiteral` tagged `nil` | yes | G3 |
+| JR-7 | `(read-string ":a/1")` | error, `Invalid token` | `:a/1` | yes | G3 |
+| JR-8 | `` (read-string "`s/String.") `` with `s` an alias | `(quote s/String.)` | `(quote clojure.string/String.)` | yes | syntax-quote |
+| JR-8 | `` (read-string "`foo.bar") `` | `(quote foo.bar)`: a dotted name is a class's | `(quote user/foo.bar)` | yes | syntax-quote |
+| JR-9 | `(read-string "#java.util.Date[0]")` | a `Date` | error: `java.util/->Date` is unbound | yes | constructor literal |
+| JR-10 | `(read-string "#user.R{\"a\" 1}")` | error: a record's key must be a keyword | `#user.R{:a nil, "a" 1}` | yes | constructor literal |
+| JR-11 | `#probe.rec-ns.Plain{:a 1}`, the namespace's own spelling | error: no such class | the record | yes | record tag |
+
+Where the toolkit leaves Clojure as well, the rows agree on Jolt. JR-5's
+`\a-b` is the toolkit's M14, JR-7 its PARSE-9, and JR-6's `#nil` its
+READ-13, in tooling forms.
+
+## Jolt's additions
+
+| Id | Input | Clojure | Jolt | To file | Rows |
+|---|---|---|---|---|---|
+| JX-1 | `(read-string "1_000")` | error | `1000`: digit separators | no | number tokens |
+
+## The runtime
+
+| Id | Input | Clojure | Jolt | To file | Rows |
+|---|---|---|---|---|---|
+| JH-1 | `(class 42N)` | `clojure.lang.BigInt` | `java.lang.Long`: one integer type | no | printer, values |
+| JH-2 | `(read-string "{##NaN 1 ##NaN 2}")` | error, `Duplicate key: NaN`: one box is one key | `{##NaN 1, ##NaN 2}` | no | NaN keys, `find-duplicate` |
+| JH-3 | `((default-data-readers 'inst) "2020-02-30")` | error, as `read-string` of `#inst "2020-02-30"` | `#inst "2020-03-01…"`, where Jolt's own `read-string` refuses it; `uuid` likewise takes `"x"` | yes | G3 |
+| JH-4 | `(.getName (class (->Dashed-Name 1)))` | `"user.Dashed-Name"` | `"user.Dashed_Name"`, and `pr-str` writes it so | yes | the printers' record tests |
+| JH-5 | `(eval (list 'quote (java.util.ArrayList. [1 2])))` | `[1 2]` | error, `emit-quoted: unsupported quoted form` | yes | constructor in a syntax-quote |
+| JH-6 | `clojure.asm.ClassWriter` | a class | none: Jolt defines no JVM classes | no | class initialisation |

@@ -233,7 +233,9 @@
        (testing "the namespace's own spelling names no class"
          (let [r (resolve/resolve-tagged-literal 'meme.tools.clj.resolve-test.ResolveTestRec {:a 1} loc)]
            ;; Babashka's records are not classes, and it reads both spellings.
+           ;; Jolt finds a class by either spelling too (JR-11).
            #?(:bb (is (record? r))
+              :jolt (is (record? r))
               :clj (is (tagged-literal? r)))))
        (testing "a map calls the map factory"
          (let [r (resolve/resolve-tagged-literal tag {:a 1 :b 2} loc)]
@@ -393,12 +395,17 @@
   (doseq [[t expected] portable-number-tokens]
     (is (= expected (read1-num t)) t)))
 
+(def ^:private jolt-reads
+  "Tokens Clojure rejects and Jolt's reader reads (doc/jolt-gaps.md)."
+  #?(:jolt {"1_000" :JX-1 "8r77N" :JR-4} :default {}))
+
 #?(:clj
    (deftest number-tokens-match-clojure-core-read-string
      (testing "accept/reject and value agree token for token"
        (doseq [t (concat rejected-number-tokens
                          (map first portable-number-tokens)
-                         (map first clj-only-number-tokens))]
+                         (map first clj-only-number-tokens))
+               :when (not (jolt-reads t))]
          (let [native (try [:ok (read-string t)] (catch Throwable _ [:reject]))
                ours   (try [:ok (read1-num t)]   (catch Throwable _ [:reject]))]
            (is (= (first native) (first ours))
@@ -406,9 +413,15 @@
            (when (= :ok (first native))
              (is (= (second native) (second ours)) (str t " — value parity"))))))
      (testing "the rejection list is a real oracle — Clojure rejects every one"
-       (doseq [t rejected-number-tokens]
+       (doseq [t rejected-number-tokens
+               :when (not (jolt-reads t))]
          (is (thrown? Throwable (read-string t))
-             (str t " — the control itself must be rejected by Clojure"))))))
+             (str t " — the control itself must be rejected by Clojure"))))
+     #?(:jolt
+        (testing "Jolt's reader reads these, and the toolkit, following Clojure, does not"
+          (doseq [[t gap] jolt-reads]
+            (is (some? (read-string t)) (str t " — " gap))
+            (is (thrown? Throwable (read1-num t)) (str t " — " gap)))))))
 
 #?(:clj
    (deftest clj-only-number-tokens-read-on-the-jvm
@@ -446,6 +459,14 @@
 
 #?(:bb nil
    :clj
+   (def ^:private jolt-sq-gaps
+     "Symbols whose syntax-quote Jolt's reader resolves otherwise than
+      Clojure's: one with a dot, qualified by an alias or by nothing
+      (doc/jolt-gaps.md, JR-8)."
+     #?(:jolt #{"s/String." "s/a.b" "foo.bar" "java.util.Map/Entry."} :default #{})))
+
+#?(:bb nil
+   :clj
    (deftest syntax-quote-resolves-a-symbol-as-clojure-does
      (let [n (create-ns 'meme.scar.sq-resolve)]
        (try
@@ -470,10 +491,12 @@
                              "meme.scar.sq-resolve/local-var meme.scar.sq-resolve/zzz clojure.core/map map "
                              "Foo$Bar. java.util.Map$Entry Thread$State Thread$State/NEW user/x")
                         #" ")]
-             (let [src (str "`" sym)]
-               (is (= (second (read-string src))
-                      (second (first (clj-parser/clj->forms src {:mode :eval}))))
-                   src)))
+             (let [src (str "`" sym)
+                   host (second (read-string src))
+                   ours (second (first (clj-parser/clj->forms src {:mode :eval})))]
+               (if (jolt-sq-gaps sym)
+                 (is (not= host ours) (str src " — JR-8, now as Clojure reads it"))
+                 (is (= host ours) src))))
            (testing "the reader's own gensym is still left unqualified"
              (let [[_quote sym] (first (clj-parser/clj->forms "`x#" {:mode :eval}))]
                (is (nil? (namespace sym)))
@@ -499,7 +522,11 @@
    :clj
    (deftest syntax-quote-names-what-the-namespace-maps
      (let [rd (fn [src] (second (first (clj-parser/clj->forms src {:mode :eval}))))
-           same (fn [src] (is (= (second (read-string src)) (rd src)) src))]
+           same (fn [src]
+                  (if (jolt-sq-gaps (subs src 1))
+                    (is (not= (second (read-string src)) (rd src))
+                        (str src " — JR-8, now as Clojure reads it"))
+                    (is (= (second (read-string src)) (rd src)) src)))]
        (testing "a var is named by its namespace and symbol, not its metadata"
          (let [n (create-ns 'meme.scar.sq-map)
                impl (create-ns 'meme.scar.sq-impl)]
@@ -523,6 +550,8 @@
                (doseq [src ["`ns" "`in-ns" "`map" "`String" "`def" "`clojure.core/map"]]
                  (same src)))
              (finally (remove-ns 'meme.scar.sq-bare)))))
+       ;; Jolt defines no JVM class, so there is no initialiser to run (JH-6).
+       #?(:jolt nil :clj
        (testing "reading a class's name does not initialise the class"
          ;; A class whose static initialiser sets a system property, defined
          ;; in memory and not yet initialised.
@@ -552,7 +581,7 @@
                (testing "and the probe can tell: resolving the name does"
                  (ns-resolve *ns* 'meme.scar.SqInit)
                  (is (= "ran" (System/getProperty prop)))))
-             (System/clearProperty prop)))))))
+             (System/clearProperty prop))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Phase 6, H10: a record literal names a CLASS.
@@ -589,6 +618,16 @@
 
 #?(:bb nil
    :clj
+   (def ^:private jolt-ctor-gaps
+     "Constructor and record literals Jolt's reader reads otherwise than
+      Clojure's (doc/jolt-gaps.md): it refuses a class's constructor (JR-9)
+      and takes a record's map with a key that is no keyword (JR-10)."
+     #?(:jolt {"#java.util.Date[0]" :JR-9 "#java.lang.StringBuilder[\"abc\"]" :JR-9
+               "#meme.tools.clj.resolve_test.P6Rec{\"a\" 1}" :JR-10}
+        :default {})))
+
+#?(:bb nil
+   :clj
    (deftest a-record-literal-is-clojures-ctor-reader
      ;; Differential against `clojure.core/read-string`, row by row.
      (let [rd (fn [src] (first (clj-parser/clj->forms src {:mode :eval})))
@@ -616,7 +655,9 @@
                                   (if (and (seq? v) (= 'quote (first v))) (second v) (if (vector? v) (first v) v))))
                  ours (outcome #(let [v (rd src)]
                                   (if (and (seq? v) (= 'quote (first v))) (second v) (if (vector? v) (first v) v))))]
-             (is (= host ours)))))
+             (if-let [gap (jolt-ctor-gaps src)]
+               (is (not= host ours) (str gap ", now as Clojure reads it"))
+               (is (= host ours))))))
        (testing "with *read-eval* false Clojure refuses the syntax, and so does eval mode"
          (binding [*read-eval* false]
            (is (thrown? Exception (read-string (str R "{:a 1}"))))
@@ -769,5 +810,7 @@
          ;; syntax-quote, where `~` is refused.
          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?i)unquote"
                                (ev "(let [x 1] `#meme.tools.clj.resolve_test.P6Type[~x])")))
-         (let [v (ev "`#java.util.ArrayList[[a b]]")]
-           (is (= '[a b] (vec v))))))))
+         ;; Jolt cannot evaluate a form that holds an object (JH-5).
+         #?(:jolt (is (thrown? Throwable (ev "`#java.util.ArrayList[[a b]]")) "JH-5, now evaluated")
+            :clj (let [v (ev "`#java.util.ArrayList[[a b]]")]
+                   (is (= '[a b] (vec v)))))))))
