@@ -133,10 +133,10 @@
                 (nodes/->CljKeyword name-part ns-part false pos trivia))
               (nodes/->CljKeyword s nil false pos trivia))))))))
 
-(defn- number-atom [tok pos trivia]
+(defn- number-atom [tok pos trivia opts]
   (let [raw (:raw tok)
         loc (tok-pos tok)
-        v (resolve/resolve-number raw loc)
+        v ((or (:resolve-number opts) resolve/resolve-number) raw loc)
         [value src] (if (forms/raw? v) [(:value v) (:raw v)] [v raw])]
     (nodes/->CljNumber value src pos trivia)))
 
@@ -161,14 +161,14 @@
     (let [pattern (subs raw 2 (dec (count raw)))]
       (nodes/->CljRegex pattern pos trivia))))
 
-(defn- atom-node [node]
+(defn- atom-node [node opts]
   (let [tok (:token node)
         pos (tok-pos tok)
         trivia (trivia-from tok)]
     (case (:type tok)
       :symbol       (symbol-atom tok pos trivia)
       :keyword      (keyword-atom tok pos trivia)
-      :number       (number-atom tok pos trivia)
+      :number       (number-atom tok pos trivia opts)
       :string       (string-atom tok pos trivia)
       :char-literal (char-atom tok pos trivia)
       :regex        (regex-atom tok pos trivia)
@@ -247,7 +247,7 @@
      (case (:node node)
 
       :atom
-      (atom-node node)
+      (atom-node node opts)
 
       :call
       (do (check-closed! node "call")
@@ -504,7 +504,14 @@
   "Top-level: walk a vector of CST nodes (the parser's output) and produce
   a CljRoot AST. Trailing trivia from the CST root metadata becomes
   `:trailing-trivia` on the root. Throws `:m1clj/deprecated-opt` on a
-  `:read-cond` other than `:allow` in eval mode."
+  `:read-cond` other than `:allow` in eval mode.
+
+  `:resolve-number` in opts, `(fn [raw loc])`, reads a number token in
+  place of `meme.tools.clj.resolve/resolve-number`. It returns the value,
+  or a `CljRaw` of the value and `raw` when the spelling is a notation.
+  It throws as that one does: `meme-error` at `loc`. A guest whose numbers
+  are not Clojure's passes it. The Jolt guest's digit separators are an
+  example."
   ([cst] (cst->ast cst nil))
   ([cst opts]
    (guard-deprecated-opts! opts)

@@ -2,8 +2,11 @@
   "Public API for the native Clojure parser. Smoke-tests each entry
    point in isolation; deeper coverage of grammar wiring is in
    `meme.tools.clj.parser.grammar-test`."
-  (:require [clojure.test :refer [deftest testing is]]
-            [meme.tools.clj.parser.api :as clj-parser]))
+  (:require [clojure.string]
+            [clojure.test :refer [deftest testing is]]
+            [meme.tools.clj.forms]
+            [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.resolve]))
 
 (deftest parse-string-produces-lossless-cst
   (testing "every top-level form yields a CST node"
@@ -49,3 +52,25 @@
          (is (= 1 (count (:children ast))))
          (is (= ['(f x)] forms)))
        :cljs (is true))))
+
+(deftest opts-resolve-number-reads-a-guests-numbers
+  ;; A guest whose numbers are not Clojure's passes its own reader for a
+  ;; number token (the Jolt guest's digit separators). Without it, the
+  ;; token is Clojure's, and that is refused.
+  (let [ungrouped (fn [raw _loc]
+                    (meme.tools.clj.forms/->CljRaw
+                     (meme.tools.clj.resolve/resolve-number
+                      (clojure.string/replace raw "_" "") nil)
+                     raw))]
+    (is (thrown? #?(:clj Exception :cljs :default) (clj-parser/clj->forms "1_000")))
+    (testing "the value for eval, the spelling for tooling"
+      (is (= [1000] (clj-parser/clj->forms "1_000" {:mode :eval :resolve-number ungrouped})))
+      (is (= "1_000" (:raw (first (clj-parser/clj->forms "1_000" {:resolve-number ungrouped}))))))
+    (testing "the AST keeps both"
+      (is (= [1000 "1_000"]
+             ((juxt :value :raw)
+              (first (:children (clj-parser/clj->ast "1_000" {:resolve-number ungrouped})))))))
+    (testing "every number token, inside a form and as a map key"
+      (is (= ['(f 1000 [2000]) {3000 :k}]
+             (clj-parser/clj->forms "(f 1_000 [2_000]) {3_000 :k}"
+                                    {:mode :eval :resolve-number ungrouped}))))))

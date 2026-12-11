@@ -305,9 +305,11 @@
 
 (defn- lower-number
   "The number; in a tooling form, with its notation when the value does not
-   show it (`0xFF`, `1e3`, and on ClojureScript `1N`, `1/2`…)."
+   show it (`0xFF`, `1e3`, and on ClojureScript `1N`, `1/2`…). The
+   spelling is read by the reader that built the node: the guest's
+   `:resolve-number`, if it has one."
   [n opts]
-  (let [v (resolve/resolve-number (:raw n) (:pos n))]
+  (let [v ((or (:resolve-number opts) resolve/resolve-number) (:raw n) (:pos n))]
     (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
 
 (defn- lower-string [n opts]

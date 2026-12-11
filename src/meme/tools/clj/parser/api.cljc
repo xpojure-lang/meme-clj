@@ -49,6 +49,8 @@
 
    opts keys:
      :resolve-keyword  — fn applied at lowering for `::kw` (deferred)
+     :resolve-number   — fn reading a number token, for a guest whose
+                         numbers are not Clojure's (`ast.build/cst->ast`)
      :grammar          — alternate Pratt grammar spec"
   ([clj-src] (clj->ast clj-src nil))
   ([clj-src opts]
@@ -96,6 +98,7 @@
 
    opts keys:
      :resolve-keyword  — fn to resolve auto-resolve keywords (`::kw`)
+     :resolve-number   — fn reading a number token (`ast.build/cst->ast`)
      :grammar          — alternate Pratt grammar spec"
   ([clj-src] (clj->forms clj-src nil))
   ([clj-src opts]
