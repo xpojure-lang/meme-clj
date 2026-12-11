@@ -171,7 +171,9 @@
 
 (defn find-duplicate
   "Return `[element]` for the first element of coll whose canonical-key form
-   appears more than once, or nil when there is none.
+   appears more than once, or nil when there is none. That is the key
+   Clojure's reader names for a map literal: `{:a 1 :b 2 :b 3 :a 4}` is a
+   duplicate `:a`.
 
    The vector wrapper is the whole point: presence must not be read off the
    duplicate's own truthiness. A bare return made `(when-let [dup ...])` treat
@@ -186,16 +188,29 @@
    `##NaN` are one key on the JVM because the resolver reads every `##NaN` as
    one box, as Clojure's reader does; on ClojureScript they are two.
 
-   Preserves the original element (with notation) for error reporting. Public
-   so the reader-conditional stage (`meme.tools.clj.stages`) checks the maps
-   and sets it materializes the same way, cross-notation dups (0xFF vs 255)
-   included."
+   Preserves the original element (with notation) for error reporting."
   [coll]
   (let [[_ dup-ks] (reduce (fn [[seen dups] k]
                              (if (contains? seen k) [seen (conj dups k)] [(conj seen k) dups]))
                            [#{} #{}] (map canonical-key coll))]
     (when (seq dup-ks)
       (some #(when (contains? dup-ks (canonical-key %)) [%]) coll))))
+
+(defn refuse-duplicate!
+  "Throw \"Duplicate key: k\" when two of `ks`, a map's keys or a set's
+   elements, are one key: `k` is `find-duplicate`'s, shown resolved
+   (cross-notation duplicates, 0xFF and 255, included), at `(loc-of i)`,
+   `i` the index where it is written again. The one duplicate check: the
+   reader's maps, sets and namespaced maps call it, and so does the
+   reader-conditional stage for those it materializes (W53)."
+  [ks loc-of]
+  (let [ks (vec ks)]
+    (when-let [[dup] (find-duplicate ks)]
+      (let [k #{(canonical-key dup)}
+            again (second (filter #(contains? k (canonical-key (nth ks %)))
+                                  (range (count ks))))]
+        (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup)))
+                           (loc-of again))))))
 
 (defn- conditional-read!
   "Refuse the reader conditional `n` unless the caller asked for conditional
@@ -400,15 +415,12 @@
       (do
         (when (odd? (count items))
           (errors/meme-error "Map must contain an even number of forms" (:pos n)))
-        (let [ks (take-nth 2 items)]
-          (when-let [[dup] (find-duplicate ks)]
-            (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n))))
+        (refuse-duplicate! (take-nth 2 items) (constantly (:pos n)))
         (forms/literal-map items)))))
 
 (defn- lower-set [n opts]
   (let [items (lower-children (:children n) opts)]
-    (when-let [[dup] (find-duplicate items)]
-      (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n)))
+    (refuse-duplicate! items (constantly (:pos n)))
     (set items)))
 
 (defn- lower-quote [n opts]
@@ -727,26 +739,8 @@
   (let [_ (when (odd? (count items))
             (errors/meme-error "Namespaced map must contain even number of forms" pos))
         pairs (partition 2 items)
-        qualify-key (fn [k]
-                      (cond
-                        ;; `_` namespace = explicit unqualify directive:
-                        ;; #:foo{:_/a 1} → {:a 1}. Clojure-compatible.
-                        ;; Symbol keys qualify/unqualify symmetrically with
-                        ;; keyword keys, matching Clojure's reader.
-                        (and (keyword? k) (= "_" (namespace k)))
-                        (keyword (clojure.core/name k))
-                        (and (symbol? k) (= "_" (namespace k)))
-                        (symbol (clojure.core/name k))
-                        (and (keyword? k) (nil? (namespace k))
-                             (not (str/blank? qual-ns)))
-                        (keyword qual-ns (clojure.core/name k))
-                        (and (symbol? k) (nil? (namespace k))
-                             (not (str/blank? qual-ns)))
-                        (symbol qual-ns (clojure.core/name k))
-                        :else k))
-        qualified-ks (mapv (comp qualify-key first) pairs)
-        _ (when-let [[dup] (find-duplicate qualified-ks)]
-            (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) pos))]
+        qualified-ks (mapv #(forms/qualify-map-key qual-ns (first %)) pairs)
+        _ (refuse-duplicate! qualified-ks (constantly pos))]
     (forms/literal-map (mapcat (fn [k [_ v]] [k v]) qualified-ks pairs))))
 
 (defn- lower-namespaced-map [n opts]

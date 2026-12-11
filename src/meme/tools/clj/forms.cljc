@@ -169,6 +169,22 @@
   [kvs]
   (if (<= (count kvs) 16) (apply array-map kvs) (apply hash-map kvs)))
 
+(defn qualify-map-key
+  "A key of a `#:ns{…}` map as the reader gives it: one in the `_`
+   namespace loses it (`#:foo{:_/a 1}` is `{:a 1}`), a bare keyword or
+   symbol takes `qual-ns`, any other is kept. With no `qual-ns` (`#::{}`
+   read with no resolver) only the `_` rule applies. The one statement of
+   the rule: the reader and the reader-conditional stage both call it
+   (W53)."
+  [qual-ns k]
+  (cond
+    (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
+    (and (symbol? k) (= "_" (namespace k))) (symbol (name k))
+    (str/blank? qual-ns) k
+    (and (keyword? k) (nil? (namespace k))) (keyword qual-ns (name k))
+    (and (symbol? k) (nil? (namespace k))) (symbol qual-ns (name k))
+    :else k))
+
 (defn reader-list
   "A list built as the host's reader builds what its reader macros read to:
    `'x`, `@x`, `#'x`, `#()`, and every list in a syntax-quote's expansion.

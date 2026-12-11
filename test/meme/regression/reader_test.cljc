@@ -2766,3 +2766,26 @@
         (is (= 7 (lower (assoc hex :value 7) mode)))
         (is (= "B" (lower (assoc st :value "B") mode)))
         #?(:clj (is (= \b (lower (assoc ch :value \b) mode))))))))
+
+;; W53. Two facts were stated twice, once in the reader and once in the
+;; reader-conditional stage, and the two statements had drifted. A
+;; namespaced map's key qualification: the stage applied the `_` rule only
+;; with a prefix, so `#::{:_/a 1 #?@(:clj [:b 2])}` (no resolver, so no
+;; prefix) materialized to `{:_/a 1 :b 2}`, where the reader reads
+;; `#::{:_/a 1 :b 2}` as `{:a 1 :b 2}`. And the duplicate check, written
+;; out at five sites. Each is stated once now.
+(deftest a-namespaced-map-key-and-a-duplicate-are-decided-once
+  (let [materialized #(-> (stages/run % {:grammar clj-grammar/grammar})
+                          stages/step-evaluate-reader-conditionals :forms first)
+        message #(try (%) nil (catch #?(:clj Exception :cljs :default) e
+                                (str/replace (ex-message e) #" \(line \d+, col \d+\)$" "")))]
+    (doseq [[spliced plain] [["#::{:_/a 1 #?@(:clj [:b 2])}" "#::{:_/a 1 :b 2}"]
+                             ["#:x{:_/a 1 #?@(:clj [:b 2])}" "#:x{:_/a 1 :b 2}"]
+                             ["#:x{_/a 1 #?@(:clj [b 2])}" "#:x{_/a 1 b 2}"]]]
+      (is (= (first (clj-parser/clj->forms plain)) (materialized spliced)) spliced))
+    (testing "the same refusal from the reader and the stage"
+      (doseq [[spliced plain] [["#:x{:a 1 #?@(:clj [:x/a 2])}" "#:x{:a 1 :x/a 2}"]
+                               ["{0xFF 1 #?@(:clj [255 2])}" "{0xFF 1 255 2}"]
+                               ["#{nil #?@(:clj [nil])}" "#{nil nil}"]]]
+        (is (some? (message #(clj-parser/clj->forms plain))) plain)
+        (is (= (message #(clj-parser/clj->forms plain)) (message #(materialized spliced))) spliced)))))

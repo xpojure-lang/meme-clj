@@ -226,28 +226,14 @@
       (when (odd? (count walked))
         (errors/meme-error "Map must contain an even number of forms"
                            (forms/deferred-map-position form)))
-      (let [kvs (if (str/blank? qual-ns)
-                  walked
-                  ;; #:ns{…} / #::alias{…}: qualify bare keys with qual-ns,
-                  ;; `_`-namespaced keys are explicitly unqualified, and
-                  ;; already-namespaced keys are left untouched, as when
-                  ;; `ast.lower` qualifies a map with no splice in it.
-                  (mapcat (fn [[k v]]
-                            [(cond
-                               (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
-                               (and (symbol? k) (= "_" (namespace k))) (symbol (name k))
-                               (and (keyword? k) (nil? (namespace k))) (keyword qual-ns (name k))
-                               (and (symbol? k) (nil? (namespace k))) (symbol qual-ns (name k))
-                               :else k)
-                             v])
-                          (partition 2 walked)))]
+      (let [kvs (mapcat (fn [[k v]] [(forms/qualify-map-key qual-ns k) v])
+                        (partition 2 walked))]
         ;; Reject duplicate keys post-materialization: building the map is
-        ;; last-write-wins (it does NOT throw on collisions), so we mirror the
-        ;; literal-map path (ast.lower/find-duplicate) and Clojure's
-        ;; :read-cond :allow, which both reject duplicate keys.
-        (when-let [[dup] (ast-lower/find-duplicate (take-nth 2 kvs))]
-          (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
-                             (forms/deferred-map-position form)))
+        ;; last-write-wins (it does NOT throw on collisions), so the stage
+        ;; asks the reader's own check, as Clojure's :read-cond :allow
+        ;; rejects them.
+        (ast-lower/refuse-duplicate! (take-nth 2 kvs)
+                                     (constantly (forms/deferred-map-position form)))
         [(with-meta (forms/literal-map kvs) (forms/deferred-map-meta form))]))
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
@@ -285,9 +271,8 @@
           (select-keys (meta form) [:line :col])))
       ;; Reject duplicate keys after a non-splicing #? key materializes into an
       ;; existing key (building the map is last-write-wins, not throwing).
-      (when-let [[dup] (ast-lower/find-duplicate (take-nth 2 walked))]
-        (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
-                           (select-keys (meta form) [:line :col])))
+      (ast-lower/refuse-duplicate! (take-nth 2 walked)
+                                   (constantly (select-keys (meta form) [:line :col])))
       [(with-meta (forms/literal-map walked) (meta form))])
 
     (set? form)
@@ -297,9 +282,7 @@
     (let [walked (vec (mapcat #(walk-rc % features) form))]
       ;; Reject duplicate elements post-materialization ((set …) silently
       ;; dedups), matching the literal set path and Clojure.
-      (when-let [[dup] (ast-lower/find-duplicate walked)]
-        (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
-                           (select-keys (meta form) [:line :col])))
+      (ast-lower/refuse-duplicate! walked (constantly (select-keys (meta form) [:line :col])))
       [(with-meta (set walked) (meta form))])
 
     ;; Tagged literals. Portable keyword access (:tag / :form) instead of host
