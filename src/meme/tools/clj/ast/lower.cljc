@@ -256,16 +256,19 @@
   (conditional-read! n opts)
   (let [pending (volatile! [])
         remaining (volatile! (seq (nodes/children n)))
+        ;; Each form with the position of the node it came from, where an
+        ;; error about it is placed (W27).
         next-form (fn [suppress?]
                     (loop []
                       (if-let [fs (seq @pending)]
                         (do (vreset! pending (vec (rest fs)))
-                            [(first fs)])
+                            (first fs))
                         (when-let [nodes @remaining]
                           (vreset! remaining (next nodes))
                           (vreset! pending
-                                   (lower-seq (first nodes)
-                                              (cond-> opts suppress? (assoc ::suppress true))))
+                                   (mapv #(vector % (:pos (first nodes)))
+                                         (lower-seq (first nodes)
+                                                    (cond-> opts suppress? (assoc ::suppress true)))))
                           (recur)))))
         hit (forms/select-branch next-form (forms/features-for opts) (:pos n))
         v (first hit)]
@@ -298,6 +301,16 @@
    mode a reader conditional among them contributes its selected forms."
   [children opts]
   (into [] (mapcat #(lower-seq % opts)) children))
+
+(defn- lower-children-at
+  "`lower-children`, and beside it the position of the node each form came
+   from: `[forms positions]`. An error about one form is placed at it, not
+   at the collection (W27)."
+  [children opts]
+  (reduce (fn [[fs ps] c]
+            (let [out (lower-seq c opts)]
+              [(into fs out) (into ps (repeat (count out) (:pos c)))]))
+          [[] []] children))
 
 ;; ---------------------------------------------------------------------------
 ;; Per-record lowering bodies — kept as plain defns so the dispatch stays
@@ -408,19 +421,24 @@
 (defn- lower-vector [n opts]
   (vec (lower-children (:children n) opts)))
 
+(defn- at-or
+  "The location of the `i`th of `positions`, or `pos` when it has none."
+  [positions pos]
+  #(or (get positions %) pos))
+
 (defn- lower-map [n opts]
-  (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
+  (let [[items positions] (lower-children-at (apply concat (:pairs n)) opts)]
     (if (some forms/splice? items)
       (forms/deferred-map items nil (:pos n))
       (do
         (when (odd? (count items))
           (errors/meme-error "Map must contain an even number of forms" (:pos n)))
-        (refuse-duplicate! (take-nth 2 items) (constantly (:pos n)))
+        (refuse-duplicate! (take-nth 2 items) (at-or (vec (take-nth 2 positions)) (:pos n)))
         (forms/literal-map items)))))
 
 (defn- lower-set [n opts]
-  (let [items (lower-children (:children n) opts)]
-    (refuse-duplicate! items (constantly (:pos n)))
+  (let [[items positions] (lower-children-at (:children n) opts)]
+    (refuse-duplicate! items (at-or positions (:pos n)))
     (set items)))
 
 (defn- lower-quote [n opts]
@@ -691,7 +709,8 @@
   ;; (AST-10): `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate `:a`. `:chain` is
   ;; in that order, the source's. The entries merge innermost first: on a
   ;; conflict the outer marker wins, as in Clojure.
-  (let [entries (mapv #(meta-entry (ast->form % opts) (:pos n)) (:chain n))
+  ;; An error about a marker is at the marker (W27).
+  (let [entries (mapv #(meta-entry (ast->form % opts) (or (:pos %) (:pos n))) (:chain n))
         target (ast->form (:target n) opts)
         ;; A syntax-quote of a keyword, number, character or string expands
         ;; to it, as Clojure's does, and that takes no metadata either:
@@ -735,12 +754,12 @@
 (defn- lower-qualified-map
   "`items` of a `#:ns{…}` with no `#?@` among them, as a map whose bare keys
    carry `qual-ns`."
-  [items qual-ns pos]
+  [items positions qual-ns pos]
   (let [_ (when (odd? (count items))
             (errors/meme-error "Namespaced map must contain even number of forms" pos))
         pairs (partition 2 items)
         qualified-ks (mapv #(forms/qualify-map-key qual-ns (first %)) pairs)
-        _ (refuse-duplicate! qualified-ks (constantly pos))]
+        _ (refuse-duplicate! qualified-ks (at-or (vec (take-nth 2 positions)) pos))]
     (forms/literal-map (mapcat (fn [k [_ v]] [k v]) qualified-ks pairs))))
 
 (defn- lower-namespaced-map [n opts]
@@ -755,10 +774,10 @@
                   (and auto-resolve? (:resolve-keyword opts))
                   (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
                   :else ns)
-        items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs inner)))]
+        [items positions] (lower-children-at (apply concat (:pairs inner)) opts)]
     (if (some forms/splice? items)
       (forms/deferred-map items qual-ns (:pos n))
-      (lower-qualified-map items qual-ns (:pos n)))))
+      (lower-qualified-map items positions qual-ns (:pos n)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Protocol wiring — single extend-protocol form using reader-conditional

@@ -129,7 +129,8 @@
    does. Returns `[value]`, or nil when no feature matches.
 
    `next-form` is `(fn [suppress?])`: the conditional's next form as `[form]`,
-   or nil at its `)`. It is called once per form, in source order, and
+   or `[form loc]` to place an error about it there (W27), or nil at its
+   `)`. It is called once per form, in source order, and
    `suppress?` is true for a form whose value is thrown away — Clojure reads
    those with `*suppress-read*`, which leaves a tagged literal unresolved.
 
@@ -146,11 +147,11 @@
      pairing exactly as it does in Clojure's reader."
   [next-form features loc]
   (loop []
-    (when-let [[k] (next-form false)]
+    (when-let [[k k-loc] (next-form false)]
       (when-not (keyword? k)
-        (errors/meme-error (str "Feature should be a keyword: " (pr-str k)) loc))
+        (errors/meme-error (str "Feature should be a keyword: " (pr-str k)) (or k-loc loc)))
       (when (contains? reserved-features k)
-        (errors/meme-error (str "Feature name " k " is reserved") loc))
+        (errors/meme-error (str "Feature name " k " is reserved") (or k-loc loc)))
       (if (or (= :default k) (contains? features k))
         (if-let [hit (next-form false)]
           (do (while (next-form true))

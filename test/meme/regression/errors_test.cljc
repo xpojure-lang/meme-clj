@@ -6,6 +6,7 @@
             [meme.tools.clj.errors]
             [meme.tools.clj.resolve :as resolve]
             [meme.tools.clj.forms :as forms]
+            [meme.tools.clj.parser.api :as clj-parser]
             [m1clj-lang.api :as lang]))
 
 ;; ---------------------------------------------------------------------------
@@ -354,3 +355,38 @@
        (testing "a regex: at the pattern compiler's index"
          (is (= [2 5] (where "#\"a\n  b\\q\"")))
          (is (= [2 7] (where "x\n  #\"\\u-1\"")))))))
+
+;; ---------------------------------------------------------------------------
+;; W27. Some lowering errors were placed at the enclosing node, not at the
+;; child they are about: a bad marker in a chain at the outermost `^`, a bad
+;; feature at the `#?`, a duplicate key at the map or set (and a `%01` at
+;; the `#(`, placed at its token by W32). Each is at the child, on the line
+;; Clojure reports (its column is after the form).
+;; ---------------------------------------------------------------------------
+
+(deftest a-lowering-error-is-at-the-child
+  (let [where (fn [src mode]
+                (try (clj-parser/clj->forms src (cond-> {:mode mode}
+                                                  (= :eval mode) (assoc :read-cond :allow)))
+                     nil
+                     (catch #?(:clj Exception :cljs :default) e
+                       [(:line (ex-data e)) (:col (ex-data e))])))]
+    (doseq [[src mode at] [["^:a\n ^1 x" :tooling [2 3]]
+                           ["[a\n ^1 x]" :tooling [2 3]]
+                           ["#?(:cljs 1\n  \"bad\" 2)" :eval [2 3]]
+                           ["#?(:cljs 1\n  :else 2)" :eval [2 3]]
+                           ["{:a 1\n :a 2}" :tooling [2 2]]
+                           ["#{1\n 1}" :tooling [2 2]]
+                           ["^{:a 1\n :a 2} x" :tooling [2 2]]
+                           ["#:a{:b 1\n :b 2}" :tooling [2 2]]
+                           ["{:a 1 :b 2\n :b 3 :a 4}" :tooling [2 7]]
+                           ["{0xFF 1\n 255 2}" :eval [2 2]]
+                           ["{:a 1 #?(:cljs :q)\n :a 2}" :eval [2 2]]]]
+      (is (= at (where src mode)) src)
+      #?(:clj (is (= (first at)
+                     (try (read {:read-cond :allow}
+                                (clojure.lang.LineNumberingPushbackReader.
+                                  (java.io.StringReader. src)))
+                          nil
+                          (catch Exception e (-> e ex-data :clojure.error/line))))
+                  (str "Clojure's line: " src))))))
