@@ -67,6 +67,29 @@ With `:mode :eval` on JVM/Babashka, `:resolve-keyword` and `:resolve-symbol` def
 
 **Note:** tooling forms may hold internal record types that preserve source notation: `CljRaw` (for hex numbers, unicode escapes, etc.) wraps a `:value` and `:raw` text; `CljAutoKeyword` (for `::` keywords) wraps a `:raw` string. If you need plain Clojure values, read with `{:mode :eval}`. On ClojureScript, where every number is a double, the `CljRaw` of `1N`, `1.5M`, a ratio or an integer past 2^53 holds the value ClojureScript's own reader gives the token (1, 1.5, the quotient, the nearest double) beside the token itself; `{:mode :eval}` returns the value, and every printer — `forms->clj` included — writes the token back.
 
+#### read-m1clj
+
+```clojure
+(m1clj-lang.api/read-m1clj s pos)
+(m1clj-lang.api/read-m1clj s pos opts)
+```
+
+Read one form of `s` from offset `pos`, as `clojure.core/read` reads one from a stream. It returns `[form end]`, where `end` is the offset just past the form, before any trivia after it. With only trivia and discards left, it returns `nil`. A read `nil` is `[nil end]`. Options are `m1clj->forms`'s.
+
+- A discard before the form is read for its errors, then dropped.
+- A `#?` with no branch for the features, in `:mode :eval`, is read past.
+- An unfinished form throws, with `:incomplete` in its ex-data.
+- Positions are the whole source's.
+
+Reading from 0 until `nil` gives what `m1clj->forms` gives. `m2clj-lang.api/read-m2clj` and `clj-lang.api/read-clj` are the same for their guests. All three call `meme.tools.clj.parser.api/read-one`, which takes the guest's grammar as `:grammar`. The function works on every host. `[form end]` is the shape Jolt's raw reader macros take.
+
+```clojure
+(read-m1clj "f(x) ;c\n g(y)" 0)  ;=> [(f x) 4]
+(read-m1clj "f(x) ;c\n g(y)" 4)  ;=> [(g y) 13]
+(read-m1clj " ;only a comment" 0) ;=> nil
+(read-m1clj "#~f(x) (+ 1 2)" 2)  ;=> [(f x) 6], the rest left for the host
+```
+
 #### forms->m1clj
 
 ```clojure

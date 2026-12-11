@@ -72,6 +72,7 @@ The shared AST/parser/lexer machinery is exercised by `test/meme/tools/clj/*` re
 `m2clj-lang.api` mirrors `m1clj-lang.api`:
 
 - `m2clj->forms`, `m2clj->ast`, `m2clj->clj`
+- `read-m2clj` — one form from an offset: `[form end]`
 - `forms->m2clj`, `format-m2clj-forms`
 - `clj->m2clj`, `clj->forms`, `clj->ast`
 - `forms->clj`

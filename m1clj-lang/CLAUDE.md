@@ -34,6 +34,7 @@ The shared backbone (`meme.tools.*`, `meme.tools.clj.*`) is the toolkit; everyth
 `m1clj-lang.api` exports:
 
 - `m1clj->forms`, `m1clj->ast`, `m1clj->clj` — read m1clj source
+- `read-m1clj` — read one m1clj form from an offset: `[form end]`
 - `forms->m1clj`, `format-m1clj-forms` — emit m1clj source from forms
 - `clj->m1clj`, `clj->forms`, `clj->ast` — read native Clojure source through the toolkit
 - `forms->clj` — emit native Clojure source

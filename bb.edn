@@ -52,6 +52,7 @@
          test-portable {:doc "Run interop-sensitive .cljc namespaces under Babashka (GraalVM/SCI tier)"
                         :task (do
                                 (require '[clojure.test]
+                                         'meme.read-one-test
                                          'meme.tools.clj.resolve-test
                                          'meme.tools.clj.ast.lower-test
                                          'meme.tools.clj.forms-test
@@ -60,6 +61,7 @@
                                          'clj-lang.printer-test)
                                 (let [{:keys [fail error]}
                                       (clojure.test/run-tests
+                                       'meme.read-one-test
                                        'meme.tools.clj.resolve-test
                                        'meme.tools.clj.ast.lower-test
                                        'meme.tools.clj.forms-test

@@ -91,6 +91,20 @@
    {:pre [(string? s)]}
    (ast-lower/ast->forms (m1clj->ast s opts) opts)))
 
+(defn read-m1clj
+  "Read one m1clj form of `s`, from offset `pos`, as `clojure.core/read` reads
+   one from a stream. Returns `[form end]`, `end` the offset just past the
+   form, or nil when only trivia and discards are left. A node that reads
+   as no form (a `#?` with no branch for the features, in `:mode :eval`) is
+   read past. opts are `m1clj->forms`'s.
+
+   Host-neutral. It is the shape Jolt's raw reader macros take, `(fn [src
+   i] [form end])` (doc/jolt-plan-2026-12-11.md, J3, J4)."
+  ([s pos] (read-m1clj s pos nil))
+  ([s pos opts]
+   (guard-deprecated-opts! opts)
+   (clj-parser/read-one s pos (assoc opts :grammar (or (:grammar opts) grammar/grammar)))))
+
 (defn forms->m1clj
   "Print Clojure forms as m1clj source string (single-line per form).
    Takes a SEQUENCE of forms (vector or seq), not a single form."

@@ -50,6 +50,14 @@
                                      " — expected \"canon\", \"clj\", \"flat\" or a style map")
                                 {:style s})))))
 
+(defn read-clj
+  "Read one Clojure form of `s`, from offset `pos`, as `clojure.core/read`
+   reads one from a stream: `[form end]`, or nil when only trivia and
+   discards are left. opts are `meme.tools.clj.parser.api/clj->forms`'s.
+   See `meme.tools.clj.parser.api/read-one`."
+  ([s pos] (read-clj s pos nil))
+  ([s pos opts] (clj-parser/read-one s pos opts)))
+
 (defn format-clj
   "Format `.clj` source: read via native parser, render canonically.
    Preserves comments and trivia from the AST.

@@ -55,6 +55,30 @@
    {:pre [(string? clj-src)]}
    (ast-build/cst->ast (parse-string clj-src opts) opts)))
 
+(defn read-one
+  "Read one form of `src`, from offset `pos`, as `clojure.core/read` reads
+   one from a stream. Returns `[form end]`, `end` the offset just past the
+   form, or nil when only trivia and discards are left.
+
+   A node that reads as no form is read past, as `read` does: a `#?` with
+   no branch for the features, in `:mode :eval`. A discard before the form
+   is read for its errors, then dropped. Positions are the whole source's.
+
+   opts are `clj->forms`'s; `:grammar` names the guest whose form it is
+   (default native Clojure). Host-neutral: `jolt-host/` reads inline guest
+   code with it (doc/jolt-plan-2026-12-11.md, J3)."
+  ([src pos] (read-one src pos nil))
+  ([src pos opts]
+   {:pre [(string? src) (<= 0 pos (count src))]}
+   (let [spec (or (:grammar opts) grammar/grammar)]
+     (loop [pos pos]
+       (let [[nodes end] (parser/parse-one src spec pos)
+             forms (ast-lower/ast->forms (ast-build/cst->ast nodes opts) opts)]
+         (cond
+           (seq forms) [(first forms) end]
+           (seq nodes) (recur end)
+           :else nil))))))
+
 (defn clj->forms
   "Parse Clojure source string into a vector of plain Clojure forms.
 

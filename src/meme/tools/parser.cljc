@@ -558,6 +558,36 @@
 ;; Public API
 ;; ---------------------------------------------------------------------------
 
+(defn parse-one
+  "Parse the one top-level node at or after offset `pos` of `source`.
+   Returns `[nodes end]`:
+   - `nodes` is what `parse` would give for the text from `pos` to `end`;
+   - `end` is the offset just past the node's last token, before any trivia
+     after it, so a caller can read on from there.
+   Transparent nodes before the node ride on it, as in `parse`. With only
+   trivia and transparent nodes left, `nodes` is empty, with them in its
+   metadata as `parse` leaves them, and `end` is the source's length.
+   Positions are the whole source's."
+  [source spec pos]
+  (let [engine (make-engine source spec)]
+    (set-pos! engine pos)
+    (loop [skipped []]
+      (skip-trivia! engine)
+      (if (eof? engine)
+        (let [trailing @(:trivia-acc engine)
+              m (cond-> {} (seq trailing) (assoc :trivia/after trailing)
+                           (seq skipped) (assoc skipped-key skipped))]
+          [(cond-> [] (seq m) (with-meta m)) (cursor engine)])
+        (let [node (parse-expr engine 0)]
+          (if (transparent? engine node)
+            (recur (conj skipped node))
+            ;; A postfix rule looks past trivia for its operator, so the
+            ;; cursor may stand past what follows the node. The node ends
+            ;; where that trivia begins.
+            (let [after @(:trivia-acc engine)]
+              [[(park node skipped)]
+               (if (seq after) (:offset (first after)) (cursor engine))])))))))
+
 (defn parse
   "Parse a source string into a vector of CST nodes using the given grammar spec."
   [source spec]
