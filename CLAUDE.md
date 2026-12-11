@@ -264,7 +264,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/tools/clj/forms_test` | Form predicates and contracts: AST nodes, metadata, reader conditionals |
 | `meme/tools/clj/errors_test` | Error infrastructure: `source-context`, `meme-error`, `format-error` |
 | `meme/roundtrip_test` | Read → print → re-read identity. Structural invariant tests. |
-| `meme/host_boundary_test` | The host boundary: no source looks for its host by system property, every `#?(:bb …)`/`#?(:jolt …)` is listed in `meme.tools.host`, no source calls `jolt.*` or names `meme.jolt.*`, `.jolt` files only under `jolt-host/`. JVM only. |
+| `meme/host_boundary_test` | The host boundary: no source looks for its host by system property, every `#?(:bb …)`/`#?(:jolt …)` is listed in `meme.tools.host` (metadata included), no source calls a Jolt-only namespace (`jolt.*`, `grenadine.*`, by symbol or by string) or names `meme.jolt.*`, `.jolt` files only under `jolt-host/`. JVM only. |
 | `meme/jolt_tier` | Not a test: the Jolt tier's runner (`bb test-jolt`, `jolt -M:jolt-test`). Runs every `.cljc` test namespace, the `.clj` ones it lists, and `jolt-host/`'s tests. Differences that stay are `#?(:jolt …)` rows naming an id in `doc/jolt-gaps.md`. |
 | `jolt-host/test/meme/jolt/inline_test` | `#~` registered, read, and taken off, for m1clj and m2clj. Jolt only. |
 | `jolt_lang/api_test` | The Jolt guest: digit separators, `#$`, declared dispatch macros, format, `jolt->clj`, `read-jolt`, tooling-only registration. Tables measured on Jolt; in the Jolt tier, Jolt's own reader is the oracle. |
