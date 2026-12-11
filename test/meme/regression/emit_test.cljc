@@ -1408,3 +1408,35 @@
         (is (= kept (re-seq #";; [ab c]|#_zz" out)) out)
         (is (= (clj-parser/clj->forms src) (read out)))))))
 
+
+;; ---------------------------------------------------------------------------
+;; Phase C review, finding 1: the converters lay their output out as canon
+;; does (D-14), so what they write is a fixed point of `format` at the same
+;; width, and `--style clj` output one of clj-lang's `format`. Two causes broke
+;; that, both in printer code the converters newly reached:
+;; (a) a columnar key was measured without its own trivia. The clj reader
+;;     parks `{#_d (g x) …}`'s `#_d` on the list, the m1clj reader parks
+;;     `{#_d g(x) …}`'s on `g`, where the call hoists it into the measure: the
+;;     same text measured differently by which parser built it;
+;; (b) m2clj's `spine-trivia` stopped at a bare-paren quote head, so a comment
+;;     on `(a b)` in `(';; c\n(a b) x)` stayed inside the call and broke it.
+;; ---------------------------------------------------------------------------
+
+(deftest a-converters-output-is-canon
+  (doseq [[label w out fmt]
+          [["map key, to-m1clj" 10 (lang/to-m1clj "{#_d (g x) (h yyyy zzzz)}" {:width 10})
+            #(lang/format-m1clj % {:width 10})]
+           ["map key, to-m2clj" 10 (m2/to-m2clj "{#_d (g x) (h yyyy zzzz)}" {:width 10})
+            #(m2/format-m2clj % {:width 10})]
+           ["binding key, to-m1clj" 12 (lang/to-m1clj "(let [#_d (g x) (h yyyy zzzz)] a)" {:width 12})
+            #(lang/format-m1clj % {:width 12})]
+           ["binding key, to-m2clj" 12 (m2/to-m2clj "(let [#_d (g x) (h yyyy zzzz)] a)" {:width 12})
+            #(m2/format-m2clj % {:width 12})]
+           ["map key, --style clj" 10 (lang/format-m1clj "{#_d g(x) h(yyyy zzzz)}" {:width 10 :style "clj"})
+            #(clj-lang/format-clj % {:width 10})]
+           ["map key, m1clj to-clj" 10 (lang/to-clj "{#_d g(x) h(yyyy zzzz)}" {:width 10})
+            #(clj-lang/format-clj % {:width 10})]
+           ["a comment on a bare-paren quote head" 80 (m2/to-m2clj "(';; c\n(a b) x)" {})
+            #(m2/format-m2clj % {})]]]
+    (testing label
+      (is (= out (fmt out)) (str label " wrote " (pr-str out))))))

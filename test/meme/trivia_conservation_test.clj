@@ -80,15 +80,23 @@
 
 (defn- refusal?
   "The documented `:m1clj/unrepresentable-head` refusal: the writer declines
-   rather than emit text that reads differently. Not a conservation failure."
-  [e]
-  (= :m1clj/unrepresentable-head (:type (ex-data e))))
+   rather than emit text that reads differently. Not a conservation failure
+   — from a writer of M-expressions, the only writers that can meet a head
+   they cannot write. Any other writer that refuses has failed: counting
+   every refusal as no problem let a writer that refused everything pass."
+  [to e]
+  (and (#{:m1clj :m2clj} to)
+       (= :m1clj/unrepresentable-head (:type (ex-data e)))))
 
 (defn- problem
-  "nil when `write` conserves `src`, else a map naming what went wrong."
-  [src from to write idempotent?]
+  "nil when `write` conserves `src`, else a map naming what went wrong.
+   `settle` (nil: no check) is canon at the writer's width in the guest
+   written: what a formatter makes of its own output, or what `format` makes
+   of a converter's. A writer that lays out as canon does is a fixed point of
+   it, so `format --check` passes on a file it has just written."
+  [src from to write settle]
   (let [out (try (write src)
-                 (catch Throwable e (if (refusal? e) ::refused {:kind :throws :message (ex-message e)})))]
+                 (catch Throwable e (if (refusal? to e) ::refused {:kind :throws :message (ex-message e)})))]
     (cond
       (= ::refused out) nil
       (map? out) out
@@ -111,19 +119,27 @@
           (not= (forms from src) (try (forms to out) (catch Throwable e [::unreadable (ex-message e)])))
           {:kind :forms :out out}
 
-          (and idempotent? (not= out (write out)))
-          {:kind :idempotent :out out})))))
+          (and settle (not= out (settle out)))
+          {:kind :not-canon :out out :canon (settle out)})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Writers
 ;; ---------------------------------------------------------------------------
 
+(def ^:private canon-of
+  "guest → (fn [text width] → canon text): `format` of that guest."
+  {:clj   #(clj-lang/format-clj %1 {:width %2})
+   :m1clj #(m1/format-m1clj %1 {:width %2})
+   :m2clj #(m2/format-m2clj %1 {:width %2})})
+
 (def ^:private writers
   "[id from to widths write-fn]. `widths` nil means the writer is flat and
-   takes no width; a formatter (`from` = `to`) is also checked for
-   idempotence. The `:cli-` writers are the adapters the CLI's converters
+   takes no width; every other writer lays out as canon does, and is checked
+   to be a fixed point of canon in the guest it writes (`problem`'s
+   `settle`). The `:cli-` writers are the adapters the CLI's converters
    call, which take the CLI's opts; the library converters are the rows
-   above them."
+   above them. `--style clj` is canon in clj mode, so its output is clj-lang
+   canon."
   [[:clj-fmt   :clj   :clj   [30 80] #(clj-lang/format-clj %1 {:width %2})]
    [:to-m1clj  :clj   :m1clj nil     (fn [s _] (m1/clj->m1clj s))]
    [:to-m2clj  :clj   :m2clj nil     (fn [s _] (m2/clj->m2clj s))]
@@ -134,7 +150,15 @@
    [:cli-to-m1clj  :clj   :m1clj [30 80] #(m1/to-m1clj %1 {:width %2})]
    [:cli-to-m2clj  :clj   :m2clj [30 80] #(m2/to-m2clj %1 {:width %2})]
    [:cli-m1-to-clj :m1clj :clj   [30 80] #(m1/to-clj %1 {:width %2})]
-   [:cli-m2-to-clj :m2clj :clj   [30 80] #(m2/to-clj %1 {:width %2})]])
+   [:cli-m2-to-clj :m2clj :clj   [30 80] #(m2/to-clj %1 {:width %2})]
+   [:m1-style-clj  :m1clj :clj   [30 80] #(m1/format-m1clj %1 {:width %2 :style "clj"})]
+   [:m2-style-clj  :m2clj :clj   [30 80] #(m2/format-m2clj %1 {:width %2 :style "clj"})]])
+
+(defn- settle-for
+  "`problem`'s `settle` for a writer of `to` at width `w`; nil for a flat
+   writer."
+  [to widths w]
+  (when (some? widths) #((canon-of to) % w)))
 
 ;; ---------------------------------------------------------------------------
 ;; Corpus tier
@@ -191,7 +215,7 @@
               :when (readable? guest src)
               [id from to _ write] writers
               :when (= from guest)
-              :let [p (problem src from to #(write % 80) false)]
+              :let [p (problem src from to #(write % 80) nil)]
               :when p]
           [[id f] p])))
 
@@ -240,6 +264,14 @@
    ;; trivia before (W6), and whose own leading trivia the converters
    ;; dropped (W68).
    "((quote x) y)"
+   ;; A call as a columnar key, in a map and a binding vector, wide enough to
+   ;; break at both widths: a `#_` before it sits on the key or on its head
+   ;; by parser, and the key was measured without it (Phase C's review,
+   ;; finding 1). And a quoted list as a call head, which m2clj writes as a
+   ;; bare paren with what precedes it inside the call.
+   "{(k :a) (fn [event] (println \"clicked\" event) (update! event) (render! event))}"
+   "(let [(g x) (h yyyy zzzz) (k x) (m aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd)] a)"
+   "('(a b) x)"
    "(defn f [x] (+ x 1))" "(defn f \"doc\" [x] x)" "(let [a 1 b 2] (+ a b))"
    "(cond a b :else c)" "(case x 1 :a 2 :b :c)" "(ns foo (:require [a.b :as c]))"
    "(try (f) (catch Exception e (g e)) (finally (h)))" "(-> x (f 1) (g 2))"
@@ -322,7 +354,7 @@
           :let [src (str (subs base 0 at) ins (subs base at))]
           :when (= base-forms (try (forms from src) (catch Throwable _ ::unreadable)))
           w (or widths [nil])
-          :let [p (problem src from to #(write % w) (and (some? widths) (= from to)))]
+          :let [p (problem src from to #(write % w) (settle-for to widths w))]
           :when p]
       (assoc p :seed seed :writer id :base base :at at :ins ins :src src :width w))))
 

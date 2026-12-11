@@ -265,17 +265,26 @@
   [doc]
   (count (last (str/split (render/layout doc ##Inf) #"\n" -1))))
 
+(declare spine-trivia)
+
 (defn- columnar-pairs-doc
   "Format pairs with columnar alignment: keys padded to max key width.
    Padding only visible when the enclosing group breaks (flat = no padding).
    pairs is a seq of [key-form value-form] or [key-form] (odd tail)."
   [pairs ctx]
-  (let [;; Each key is built once, without its leading trivia, and measured
-        ;; from that Doc, so a leading comment does not inflate the column
-        ;; width. Building it again to measure it doubled the cost with each
-        ;; level of nested key.
-        form-docs  (mapv #(to-doc-form (first %) ctx) pairs)
-        key-docs   (mapv (fn [pair doc] (with-trivia (first pair) doc ctx)) pairs form-docs)
+  (let [;; What was written before a key is taken off it first, its head's
+        ;; included, and the key built bare and measured from that Doc: a
+        ;; discard or a comment takes no place in the column. Where a `#_`
+        ;; before a call key sits depends on the parser — on the key
+        ;; (`{#_d (g x) …}`, clj) or on its head (`{#_d g(x) …}`, m1clj),
+        ;; where the call hoisted it into the measure — so one text had two
+        ;; layouts, and a converter's output was not canon. Each key is
+        ;; built once: building it again to measure it doubled the cost
+        ;; with each level of nested key.
+        split      (mapv #(spine-trivia (first %)) pairs)
+        form-docs  (mapv (fn [[_ k]] (to-doc-form k ctx)) split)
+        key-docs   (mapv (fn [[t k] doc] (if (seq t) (with-trivia (assoc k :trivia t) doc ctx) doc))
+                         split form-docs)
         key-widths (mapv last-line-width form-docs)
         ;; Only a key/value pair sets the column. A one-item entry — a
         ;; `#?@` in a map, an odd tail — has no value to align (R1).

@@ -271,17 +271,26 @@
   [doc]
   (count (last (str/split (render/layout doc ##Inf) #"\n" -1))))
 
+(declare spine-trivia)
+
 (defn- columnar-pairs-doc
   "Format pairs with columnar alignment: keys padded to max key width.
    Padding only visible when the enclosing group breaks (flat = no padding).
    pairs is a seq of [key-form value-form] or [key-form] (odd tail)."
   [pairs ctx]
-  (let [;; Each key is built once, without its leading trivia, and measured
-        ;; from that Doc, so a leading comment does not inflate the column
-        ;; width. Building it again to measure it doubled the cost with each
-        ;; level of nested key.
-        form-docs  (mapv #(to-doc-form (first %) ctx) pairs)
-        key-docs   (mapv (fn [pair doc] (with-trivia (first pair) doc ctx)) pairs form-docs)
+  (let [;; What was written before a key is taken off it first, its head's
+        ;; included, and the key built bare and measured from that Doc: a
+        ;; discard or a comment takes no place in the column. Where a `#_`
+        ;; before a call key sits depends on the parser — on the key
+        ;; (`{#_d (g x) …}`, clj) or on its head (`{#_d g(x) …}`, m1clj),
+        ;; where the call hoisted it into the measure — so one text had two
+        ;; layouts, and a converter's output was not canon. Each key is
+        ;; built once: building it again to measure it doubled the cost
+        ;; with each level of nested key.
+        split      (mapv #(spine-trivia (first %) ctx) pairs)
+        form-docs  (mapv (fn [[_ k]] (to-doc-form k ctx)) split)
+        key-docs   (mapv (fn [[t k] doc] (if (seq t) (with-trivia (assoc k :trivia t) doc ctx) doc))
+                         split form-docs)
         key-widths (mapv last-line-width form-docs)
         ;; Only a key/value pair sets the column. A one-item entry — a
         ;; `#?@` in a map, an odd tail — has no value to align (R1).
@@ -756,13 +765,19 @@
    spine. Hoisted from every head on the way, outermost first, it is
    written once, in front of the whole call, instead of breaking the layout
    from inside it. A list head's own trivia is among it: `(;; c\n(g x) y)`
-   lost the comment when only the innermost head's was taken."
-  [head]
+   lost the comment when only the innermost head's was taken. So is the
+   trivia of the list a bare-paren quote head spells: the bare paren writes
+   it before itself, inside the call, where its hardline broke the call."
+  [head ctx]
   (cond
     (and (instance? CljList head) (seq (:children head)))
-    (let [[t inner] (spine-trivia (first (:children head)))]
+    (let [[t inner] (spine-trivia (first (:children head)) ctx)]
       [(into (vec (:trivia head)) t)
        (-> head (assoc :trivia []) (assoc-in [:children 0] inner))])
+
+    (and (instance? CljQuote head) (bare-paren-quote? head ctx))
+    [(into (vec (:trivia head)) (:trivia (:form head)))
+     (-> head (assoc :trivia []) (assoc-in [:form :trivia] []))]
 
     (ast-node? head) [(:trivia head) (assoc head :trivia [])]
     :else [nil head]))
@@ -791,7 +806,7 @@
   ([head args ctx] (call-doc head args ctx nil))
   ([head args ctx close-cmt]
    (let [mode      (:mode ctx)
-         [head-trivia head] (spine-trivia head)
+         [head-trivia head] (spine-trivia head ctx)
          head-cmts (some written? head-trivia)
          head-doc  (call-head-doc head ctx)
          clj?      (= mode :clj)
