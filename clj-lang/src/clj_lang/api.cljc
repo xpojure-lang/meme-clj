@@ -34,13 +34,28 @@
 ;; Lang command implementations
 ;; ---------------------------------------------------------------------------
 
+(defn- canon-opts
+  "`opts` as canon takes them. To canon `:style` is a style map; to the CLI
+   it is a style's name, and both `\"canon\"` and `\"clj\"` name canon
+   here, since clj-lang's canon writes Clojure. Handed on, the name replaced
+   canon's style map, and canon then kept no slot on the head line. Any
+   other name is unknown."
+  [opts]
+  (let [s (:style opts)]
+    (cond (not (string? s))      (or opts {})
+          (#{"canon" "clj"} s)   (dissoc opts :style)
+          :else (throw (ex-info (str "Unknown :style " (pr-str s)
+                                     " — expected \"canon\", \"clj\", \"flat\" or a style map")
+                                {:style s})))))
+
 (defn format-clj
   "Format `.clj` source: read via native parser, render canonically.
    Preserves comments and trivia from the AST.
 
    opts: {:width 80 :style \"flat\"}
      :width   target line width (default 80)
-     :style   \"flat\"  — single-line per form"
+     :style   \"flat\" — single-line per form; \"canon\", \"clj\" or
+              unset — canon; a style map — canon with that style"
   [source opts]
   (let [ast (clj-parser/clj->ast source opts)
         children (ast-root->children-with-trailing ast)]
@@ -50,7 +65,7 @@
       source
       (case (:style opts)
         "flat" (fmt-flat/format-forms children)
-        (fmt-canon/format-forms children (or opts {}))))))
+        (fmt-canon/format-forms children (canon-opts opts))))))
 
 (defn ^:no-doc to-clj
   "CLI-dispatch adapter: round-trip `.clj` source through the native

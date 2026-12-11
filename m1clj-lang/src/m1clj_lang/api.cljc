@@ -207,6 +207,19 @@
          :trailing-trivia (vec trailing)})
       children)))
 
+(defn- canon-opts
+  "`opts` as canon takes them. To canon `:style` is a style map; to the CLI
+   it is a style's name, and `\"canon\"` names canon itself. Handed on, the
+   name replaced canon's style map, and canon then kept no slot on the head
+   line. Any other name is unknown."
+  [opts]
+  (let [s (:style opts)]
+    (cond (not (string? s)) opts
+          (= "canon" s)     (dissoc opts :style)
+          :else (throw (ex-info (str "Unknown :style " (pr-str s)
+                                     " — expected \"canon\", \"flat\", \"clj\" or a style map")
+                                {:style s})))))
+
 (defn format-m1clj
   "Format m1clj source text. Reads source, formats via canonical formatter.
   Source-driven path goes through AST without intermediate lowering — the
@@ -222,7 +235,7 @@
       (case (:style opts)
         "flat" (fmt-flat/format-forms children)
         "clj"  (fmt-flat/format-clj children)
-        (fmt-canon/format-forms children opts)))))
+        (fmt-canon/format-forms children (canon-opts opts))))))
 
 (defn ^:no-doc to-clj
   "CLI-dispatch adapter: m1clj source → Clojure text. Library callers should

@@ -1340,3 +1340,26 @@
         (let [out (within 30000 #(fmt src))]
           (is (string? out) (str "did not finish: " out))
           (is (and (string? out) (str/includes? out ":a 1"))))))))
+
+;; ---------------------------------------------------------------------------
+;; W5: `--style canon` laid a file out differently from the default canon.
+;; The CLI's style name reached canon as `:style`, where canon takes a style
+;; map, and replaced it: no slot stayed on the head line. A file the default
+;; `format --check` called canonical got "would reformat".
+;; ---------------------------------------------------------------------------
+
+(deftest the-canon-style-name-is-the-default-canon
+  (let [m1-src "defn(f [x] when(x let([a 1 b 2] +(a b x))))"
+        clj-src "(defn f [x] (when x (let [a 1 b 2] (+ a b x))))"]
+    (doseq [[guest fmt src names] [[:m1clj lang/format-m1clj m1-src ["canon"]]
+                                   [:m2clj m2/format-m2clj m1-src ["canon"]]
+                                   [:clj clj-lang/format-clj clj-src ["canon" "clj"]]]
+            style names]
+      (testing [guest style]
+        (is (= (fmt src {:width 30}) (fmt src {:width 30 :style style})))))
+    (testing "an unknown name is an error, not a style"
+      (doseq [fmt [#(lang/format-m1clj m1-src %) #(m2/format-m2clj m1-src %)
+                   #(clj-lang/format-clj clj-src %)]]
+        (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Unknown :style"
+                              (fmt {:style "canonical"})))))))
+
