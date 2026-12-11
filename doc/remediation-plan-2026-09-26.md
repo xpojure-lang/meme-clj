@@ -30,7 +30,7 @@
 | D-8…D-11 | Decided by the owner 2026-12-08 and executed, with an adversarial review (eight findings, all fixed; H12 closed with them): ClojureScript reads every number its reader reads (D-8, closes G3-2); a failed load throws what `Compiler.load` throws (D-9, closes P4-R5); a reader conditional is read where Clojure reads one (D-10, closes P4-R10); syntax-quote on Babashka stays Clojure's (D-11, no change). "Decisions taken 2026-12-08" below | `4265b42` D-8, `71c909c` H13 follow-up, `d750650` D-9, `0c966dc` D-10, and the `P7-R#` commits after them |
 | 5, 7, 8 | Not started (H12 and G3-1, both Phase 5's, are closed) | — |
 | A | Landed: W1, W9, W2, W37. Its adversarial review had eight findings: two defects fixed (the links note, unreadable directories), three tests repaired or deleted, W66 and W67 recorded, and the file-link rule recorded as a decision ("Phase A" below) | `d76f77b`, `a829044`, `585b220`, `ff1d1d8`, `dafdf97`, `3418296` |
-| B | Landed: W3, W54. Corrected: fork mode, the gensym and regex blind spots of the oracles. PARSE-9 and W65 (new) are known bad in the harness ("Phase B" below). Adversarial review pending | `ff93ecf`, `cbe95d5`, `33e0910` |
+| B | Landed: W3, W54. Corrected: fork mode, the gensym and regex blind spots of the oracles. PARSE-9 and W65 (new) are known bad in the harness ("Phase B" below). Its adversarial review had ten findings: eight fixed, one in part, one noted ("Phase B" below) | `ff93ecf`, `cbe95d5`, `33e0910`, `ec13ad1`, `bec56ee`, `967a5a8`, `8931a1d` |
 | A–E, G | Planned 2026-12-11 for the 64 findings of `doc/review-2026-12-09.md` (W1–W64) and V4–V6: five new phases, and additions to 5, 7 and 8. The owner took the recommendations for D-12 to D-15, D-17 and D-20, and deferred D-16, D-18 and D-19. "The 2026-12-09 review" below | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -1614,6 +1614,41 @@ Corrections measured while executing Phase B:
   `ArrayIndexOutOfBoundsException`. Phase 5 item 6. The three crash inputs
   are seeds, so the seed replay pins each fix.
 
+Phase B's adversarial review had ten findings. The one of high severity:
+the new CI job failed at HEAD, because in-process fuzzing reaches
+divergences no rule named (`#true false`, Phase 5 item 5; and W69, new).
+What changed:
+
+- **`forms-to-clj` checks each form on its own** and leaves out only a form
+  Clojure cannot write and read back itself (`pr-str`, then `read`). The
+  named exception rules caught a whole input: a planted printer defect beside
+  `:a/1` passed, "Invalid token" covered tokens the printer made, and `::1`,
+  which Clojure reads and cannot read back, sat under PARSE-9's rule. The
+  host rule covers PARSE-9, W65, `#true x` and `::1` alike.
+- **Gensyms** compare up to a one-to-one renaming, by order of first
+  appearance; collapsing them equated two gensyms with one. **A regex**
+  compares as `[::regex pattern]`, not as a string a string equals.
+- **`cross-check` compares form by form**, with one rule, W69: `#:ns{`:a 1}`
+  is `{:ns/a 1}` to Clojure and to the eval path. Tooling forms keep the
+  syntax-quote, and expanding them afterwards gives `:a`. Phase E item 13.
+- **`fuzz-quick` and `fuzz-ci` share `fuzz-all!`.** It runs every target
+  even after a crash (`fuzz-quick` stopped at the first), counts only
+  libFuzzer's own artifacts (a crash counted twice, beside Jazzer's `.java`
+  reproducer), and passes `-timeout=60` (libFuzzer's default gives a hung
+  input 1200 s). The CI job has `timeout-minutes: 40`.
+- **The seed replay** reports the throwable; one without a message passed.
+- **The walk:** a directory that lists but cannot be searched (`r--`) was
+  passed over; a broken link, or one to a file the run filters out, went
+  unnamed; a directory reached by two spellings counted twice. All fixed,
+  with scars.
+- **The embedder scars** named their temp classpath roots at random, and the
+  path is part of the `.cpcache` key: two cache files per run. Fixed names.
+- Left as they are: the replay decodes seeds as UTF-8 where Jazzer decodes
+  bytes its own way (identical for every seed, stated in its docstring); the
+  `:test` alias's trivia census would make a census failure a no-op in the
+  replay (no seed trips it); a root user skips the unreadable-directory
+  scars.
+
 #### Phase C — Formatter defects
 
 Gates first: a G1 seed with a `quote(…)` call head carrying a comment and a
@@ -1636,6 +1671,27 @@ finish).
    already covers conservation; the write-path snapshots follow.
 5. **W6:** `tick-quote-call-arg` declines when the head list has
    close-trivia, so `quote(…)` stays explicit, as in m1clj.
+
+Corrections measured while executing Phase C:
+
+- **The seed found a second loss, W68**, fixed in this phase. A comment or
+  `#_` before a list head was dropped by `clj->m1clj` and `clj->m2clj`:
+  `spine-trivia` hoisted the innermost head's trivia and dropped each list's
+  own on the way. Both printers now gather it, outermost first.
+- **"G1 already covers conservation" was not so.** G1's converter writers
+  were the library functions; the CLI calls the adapters. Four writers cover
+  the adapters now, at widths 30 and 80, and idempotence is checked only for
+  a writer whose source and target guest are the same.
+- **The time guard** runs the formatter in a future with a 30 s budget; on
+  the old printers all three guests timed out. ClojureScript calls it
+  directly.
+- **W5:** the API refuses an unknown style name with "Unknown :style"; a
+  style map from a library caller still reaches canon.
+- **W16:** the converters' babashka.cli spec did not name `--style` or
+  `--width`. The unit scar calls the command functions and passed; an e2e
+  check through `bb meme` failed with "Unknown option". `transpile` calls the
+  same adapter, so its output is canon too. `to-m1clj`'s help line loses the
+  `--lang` it ignores.
 
 #### Phase D — CLI and runtime
 
@@ -1720,6 +1776,10 @@ than 8 entries (W11) and syntax-quoted metadata (W10).
     order), W26 (lowering reads `:value`; `CljRaw` only while `:raw` still
     resolves to it), W27 (errors at the child), W53 (one key qualification,
     one duplicate check).
+13. **W69**, found by Phase B's review: a namespaced map's syntax-quoted
+    keyword key is qualified, `#:ns{`:a 1}` → `{:ns/a 1}`, in tooling forms
+    and so through `expand-forms` and `forms->clj`, as the eval path and
+    Clojure already do. The `cross-check` fuzz rule goes.
 
 #### Phase G — Release and ecosystem
 
@@ -1776,7 +1836,7 @@ Lows:
 | The `no-match` docstring | 1 (the file is deleted) |
 
 `doc/review-2026-12-09.md`, the open items of `doc/review-2026-12-07.md`, and
-W65–W67, found while executing Phases A and B:
+W65–W69, found while executing Phases A to C:
 
 | Finding | Phase | Finding | Phase | Finding | Phase |
 |---|---|---|---|---|---|
@@ -1804,6 +1864,7 @@ W65–W67, found while executing Phases A and B:
 | W22 | E | W44 | D | V5 | D |
 | | | | | V6 | 8 |
 | W65 | 5 | W66 | D | W67 | D, deferred (D-19) |
+| W68 | C | W69 | E | | |
 
 ---
 
