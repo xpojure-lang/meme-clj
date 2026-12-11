@@ -129,6 +129,13 @@
       ;; RT3-F5: use nth instead of .charAt for portability (nth returns char on JVM,
       ;; single-char string on CLJS — both work for downstream comparisons).
       ;; Note: on CLJS, char values are JS strings — this is a known platform limitation.
+      ;; A character past the BMP is no `char`. On the JVM `\🎉` leaves a
+      ;; surrogate over, and is an error; Jolt's strings hold the code point
+      ;; as one character, and it is refused the same.
+      (and (= 1 (count name-part))
+           (< 0xFFFF #?(:clj (int (nth name-part 0)) :cljs (.charCodeAt name-part 0))))
+      (errors/meme-error (str "Invalid character literal: " raw) loc)
+
       (= 1 (count name-part))
       (nth name-part 0)
 

@@ -51,7 +51,11 @@
       (<= 0x2060 c 0x2069) (= c 0xFEFF)
       ;; Variation selectors (VS1-VS16) — invisible glyph modifiers that
       ;; can be used to craft look-alike symbols. Reject in identifiers.
-      (<= 0xFE00 c 0xFE0F)))
+      (<= 0xFE00 c 0xFE0F)
+      ;; A code point past the BMP. The JVM's and JavaScript's strings hold
+      ;; it as two surrogates, refused above; Jolt's hold it as one
+      ;; character, refused here, so that every host reads it alike.
+      (< 0xFFFF c)))
 
 (defn symbol-start? [ch]
   (and ch

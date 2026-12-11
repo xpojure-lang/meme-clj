@@ -1070,6 +1070,7 @@ A set of Unicode control and glyph-modifier characters is rejected inside symbol
 - Zero-width joiners and formatting chars: U+200B–U+200F, U+202A–U+202E, U+2060–U+2069.
 - BOM (U+FEFF).
 - Variation selectors VS1–VS16 (U+FE00–U+FE0F) — invisible glyph modifiers.
+- Code points past the BMP (U+10000 and above), emoji among them. The JVM and JavaScript hold one as two surrogates, refused above. Jolt's strings hold it as one character, refused the same, so that `🎉` is an error on every host, and `\🎉` too.
 
 ### Unicode line separators count as line breaks
 

@@ -889,6 +889,22 @@
       (is (= "🎉" (:raw (first invalids)))))))
 
 ;; ---------------------------------------------------------------------------
+;; Scar tissue (Jolt, doc/jolt-plan-2026-12-11.md, J2): a host whose strings
+;; hold code points saw an astral character as one character, not two
+;; surrogates, and read `🎉` as a symbol, `\🎉` as a char and `:🎉` as a
+;; keyword where the JVM refuses all three. A reading rule is the guest's,
+;; not the host's: the toolkit now refuses a code point past the BMP as
+;; such, and the JVM and JavaScript, which never see one, read as before.
+;; ---------------------------------------------------------------------------
+
+(deftest an-astral-character-is-refused-on-every-host
+  (doseq [src ["🎉" "a🎉" ":🎉" "\\🎉" "[🎉 1]" "x/🎉"]]
+    (is (thrown? #?(:clj Exception :cljs :default) (lang/m1clj->forms src)) src))
+  (testing "where it is text, it stays"
+    (is (= ["🎉"] (lang/m1clj->forms "\"🎉\"")))
+    (is (= '[x] (lang/m1clj->forms ";🎉\nx")))))
+
+;; ---------------------------------------------------------------------------
 ;; Scar tissue (review B8): EOF-mid-token must be :incomplete (continuation),
 ;; over-length octal char must be rejected, and C0 separators are whitespace
 ;; on both platforms.

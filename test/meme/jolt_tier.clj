@@ -4,7 +4,8 @@
    `:jolt-test` alias, `jolt -M:jolt-test`; the same alias runs it on the JVM.
 
    It runs every `.cljc` test namespace, found by walking the test roots, and
-   the `.clj` namespaces in `runtime-namespaces`. A namespace that does not
+   the `.clj` namespaces in `runtime-namespaces`; or the namespaces named on
+   its command line, `jolt -M:jolt-test meme.foo-test`. A namespace that does not
    load is a failure, as a test is. Where Jolt differs from the JVM by
    design, the test says so in a `#?(:jolt …)` row and names the rule; the
    toolkit's reading does not change by host (the plan's first boundary)."
@@ -33,8 +34,10 @@
           (str/replace "_" "-")
           symbol))))
 
-(defn -main [& _]
-  (let [nses (concat (cljc-test-namespaces) runtime-namespaces)
+(defn -main [& args]
+  (let [nses (if (seq args)
+               (map symbol args)
+               (concat (cljc-test-namespaces) runtime-namespaces))
         loaded (doall (for [n nses]
                         (try (require n) [n nil]
                              (catch Throwable e [n e]))))
