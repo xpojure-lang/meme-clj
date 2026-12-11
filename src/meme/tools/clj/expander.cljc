@@ -172,12 +172,15 @@
     (expand form opts)))
 
 (defn- expand-sq-meta
-  "If a form has user-visible metadata, expand it into a map literal suitable
-   for (with-meta expansion meta-map). Mirrors Clojure's SyntaxQuoteReader
-   which emits (with-meta ...) for metadata-annotated collections — the
-   `(seq (concat ...))` shape matches RS exactly so cross-check parity holds."
+  "The expansion of a form's metadata, for `(with-meta expansion meta)`, or
+   nil when there is none to add. As in Clojure's `SyntaxQuoteReader`: a
+   form is wrapped when its metadata less `:line` and `:column` is not
+   empty, and then the whole map is quoted — the position the reader gave
+   the form, and a `:file`, `:line` or `:col` the user wrote. A deferred
+   map's own position is the toolkit's, not metadata anyone wrote."
   [form opts loc]
-  (when-let [m (not-empty (forms/strip-internal-meta (meta form)))]
+  (when-let [m (let [m (dissoc (meta form) ::forms/position)]
+                 (when (seq (dissoc m :line :column)) m))]
     (let [items (into [] (mapcat (fn [[k v]]
                                    [(list 'clojure.core/list (expand-sq k opts loc))
                                     (list 'clojure.core/list (expand-sq v opts loc))]))

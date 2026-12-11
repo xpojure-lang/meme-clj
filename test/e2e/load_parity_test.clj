@@ -121,10 +121,9 @@
    `load-file` binds the absolute one) and H3 (no path bound the source
    name, so a stack frame named the caller's file).
 
-   Phase E's probes of what a macro is handed: W11 (a map literal past 8
-   entries reaches it as an array map in source order) and W10 (a
-   syntax-quoted form's `:file`, `:line` and `:column` are dropped)."
-  (into {} (for [[case finding] {:macro-map :W11 :syntax-quoted-meta :W10}
+   Phase E's probe of what a macro is handed: W11 (a map literal past 8
+   entries reaches it as an array map in source order)."
+  (into {} (for [[case finding] {:macro-map :W11}
                  path [:guest-load-file :guest-run-file :guest-run-string :guest-require]]
              [[case path] finding])))
 

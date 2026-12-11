@@ -668,10 +668,21 @@
     ;; marker — the outermost one — in place of the seq's own: `^:m (a)` is
     ;; at its `^`, and so are `^:m ()` and `^:m #(…)`, which have a position
     ;; only because a marker gave them one. What the user wrote wins.
+    ;;
+    ;; Built as `MetaReader` builds it, innermost marker first: each map,
+    ;; with the position added where it names none, is assoc'd entry by entry
+    ;; into the metadata the form already has. The keys come out in its
+    ;; order, which a syntax-quote's expansion shows: `^:k ()` is
+    ;; `{:k true :line … :column …}`, `^:k (a)` `{:line … :column … :k true}`.
     (let [{:keys [line col]} (:pos n)
-          at (when (and line (eval-mode? opts) (seq? target))
-               {:line line :column col})]
-      (vary-meta target merge at (reduce merge entries)))))
+          positioned (fn [m]
+                       (if (and line (eval-mode? opts) (seq? target))
+                         (assoc m :line (get m :line line) :column (get m :column col))
+                         m))]
+      (with-meta target
+        (reduce (fn [acc m] (reduce-kv assoc acc (positioned m)))
+                (or (meta target) {})
+                entries)))))
 
 (defn- lower-qualified-map
   "`items` of a `#:ns{…}` with no `#?@` among them, as a map whose bare keys

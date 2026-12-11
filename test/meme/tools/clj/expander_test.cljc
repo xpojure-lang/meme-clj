@@ -735,6 +735,34 @@
          (sq-of (with-meta () {:k true}))))
   (is (= '(clojure.core/list) (sq-of ())) "and none is invented"))
 
+;; W10. Metadata on a syntax-quoted form lost every key the expander took for
+;; its own: the user's `:file`, `:line` and `:col`, and the position the
+;; reader gave the form. `` `^{:col 3} [a] `` lost its `with-meta` whole.
+;; Clojure wraps when the map holds more than `:line` and `:column`, and then
+;; quotes all of it.
+(deftest a-syntax-quoted-form-keeps-its-whole-metadata
+  (let [quoted-meta (fn [expansion]
+                      (when (= 'clojure.core/with-meta (first expansion))
+                        (let [[_ _ [_ _ [_ [_ & items]]]] expansion]
+                          (apply hash-map (map #(let [x (second %)] (if (seq? x) (second x) x))
+                                               items)))))]
+    (is (= {:file "gen.clj" :line 10 :column 7}
+           (quoted-meta (sq-of (with-meta '(inc 1) {:file "gen.clj" :line 10 :column 7})))))
+    (is (= {:col 3} (quoted-meta (sq-of (with-meta '[a] {:col 3})))))
+    (is (= {:k true :line 1 :column 2}
+           (quoted-meta (sq-of (with-meta '(f) {:k true :line 1 :column 2})))))
+    (testing "a position alone adds nothing"
+      (is (= (sq-of '(f)) (sq-of (with-meta '(f) {:line 1 :column 2}))))))
+  #?(:clj
+     (testing "as Clojure's reader expands it, through a `LineNumberingPushbackReader` as `load`
+               reads: the map's keys in its order"
+       (doseq [src ["`^{:file \"gen.clj\" :line 10} (inc 1)" "`^{:col 3} [a]" "`(f ^:k ())"
+                    "`(f ^:k (a))" "`^:k ^{:line 9} ^:j ()"]]
+         (let [resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)
+               toolkit (first (clj/clj->forms src {:mode :eval :resolve-symbol resolve-symbol}))
+               host (read (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. src)))]
+           (is (= host toolkit) src))))))
+
 ;; G6-8. A syntax-quote returned a tagged value bare, `` `#inst "…" `` as the
 ;; Date itself. Clojure quotes everything but a keyword, a number, a character
 ;; and a string; a bare `#uuid` in code happens to evaluate to itself, a

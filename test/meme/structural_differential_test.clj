@@ -208,33 +208,6 @@
   [d]
   (walk/postwalk #(if (= Integer %) Long %) d))
 
-(defn- without-quoted-positions
-  "W10: a syntax-quoted form's metadata less the keys the expander takes for
-   its own (`:line`, `:col`, `:column`, `:file`); a `with-meta` left with
-   nothing to add is unwrapped. Clojure quotes the whole map."
-  [d]
-  (let [core #(vector :symbol "clojure.core" %)
-        position? #{[clojure.lang.Keyword :line] [clojure.lang.Keyword :col]
-                    [clojure.lang.Keyword :column] [clojure.lang.Keyword :file]}
-        listed (fn [a] (let [items (second a)]
-                         (when (and (vector? items) (= (core "list") (first items)))
-                           (second items))))
-        strip (fn [args] (loop [out [] [a :as as] args]
-                           (cond (empty? as) out
-                                 (position? (listed a)) (recur out (drop 2 as))
-                                 :else (recur (conj out a) (rest as)))))]
-    (walk/postwalk
-      (fn [x]
-        (if (and (vector? x) (string? (first x)) (vector? (second x))
-                 (= (core "with-meta") (first (second x))))
-          (let [[c1 [wm form [c2 [ap hm [c3 [sq [c4 [cc & args]]]]]]]] x
-                kept (strip args)]
-            (if (empty? kept)
-              form
-              [c1 [wm form [c2 [ap hm [c3 [sq [c4 (into [cc] kept)]]]]]]]))
-          x))
-      d)))
-
 (defn- hash-maps-as-array-maps
   "W11: past 8 entries Clojure's map is a hash map."
   [d]
@@ -279,11 +252,9 @@
     ;; group opens, not at `f`.
     [1 :E #(and (= :m1clj (:guest %)) (has #"\)\(" (:src %))
                 (not ((erasing positions-as-longs conses-as-lists) %)))]]
-   [:W28 [10251 :E (erasing conses-as-lists)]]
-   [:W74 [7907 :E (erasing conses-as-lists positions-as-longs)]]
-   [:W11 [2 :E (erasing conses-as-lists positions-as-longs hash-maps-as-array-maps)]]
-   [:W10 [28 :E (erasing conses-as-lists positions-as-longs hash-maps-as-array-maps
-                        without-quoted-positions)]]])
+   [:W28 [10253 :E (erasing conses-as-lists)]]
+   [:W74 [7933 :E (erasing conses-as-lists positions-as-longs)]]
+   [:W11 [2 :E (erasing conses-as-lists positions-as-longs hash-maps-as-array-maps)]]])
 
 (defn- claim [row]
   (some (fn [[id [_ _ claims?]]] (when (claims? row) id)) known-bad))
