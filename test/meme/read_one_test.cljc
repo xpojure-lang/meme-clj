@@ -85,3 +85,24 @@
 (deftest a-form-read-for-eval-has-the-sources-position
   (let [[form] (m1/read-m1clj "a\n\n  f(x)" 2 {:mode :eval})]
     (is (= {:line 3 :column 3} (select-keys (meta form) [:line :column])))))
+
+#?(:clj
+   (deftest reading-a-source-form-by-form-reads-its-lines-once
+     ;; Positions need the source's line starts, and the engine built them
+     ;; over the whole source on every call: reading a file one form at a
+     ;; time was quadratic in its length (12,000 forms, 314 KB: 4.6 s, a
+     ;; tenth of that read whole). J4 reads that way, and the J6 proposal
+     ;; asks Jolt's loader to.
+     (let [built (atom 0)
+           real @#'meme.tools.parser/build-line-starts
+           src (apply str (for [i (range 50)] (str "f" i "(x)\n")))]
+       (with-redefs [meme.tools.parser/build-line-starts (fn [s] (swap! built inc) (real s))]
+         (is (= 50 (loop [pos 0 n 0]
+                     (if-let [[_ end] (m1/read-m1clj src pos)] (recur end (inc n)) n))))
+         (is (= 1 @built) "the line starts of one source, once")
+         (testing "the same string again: none"
+           (m1/read-m1clj src 0)
+           (is (= 1 @built)))
+         (testing "the same text in another string: its own, since the cache is by identity"
+           (m1/read-m1clj (apply str (seq src)) 0)
+           (is (= 2 @built)))))))

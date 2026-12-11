@@ -114,16 +114,18 @@
 
 (defn make-engine
   "Build a parser engine state map for `source` driven by grammar `spec`.
-   Intended for custom drivers — most callers should use `parse`."
-  [source spec]
-  {:source      source
-   :len         (count source)
-   :pos         (volatile! 0)
-   :depth       (volatile! 0)
-   :line-starts (build-line-starts source)
-   :bom?        (and (pos? (count source)) (= \uFEFF (nth source 0)))
-   :trivia-acc  (volatile! [])
-   :spec        spec})
+   Intended for custom drivers — most callers should use `parse`.
+   `line-starts`, when given, is `source`'s, already built."
+  ([source spec] (make-engine source spec (build-line-starts source)))
+  ([source spec line-starts]
+   {:source      source
+    :len         (count source)
+    :pos         (volatile! 0)
+    :depth       (volatile! 0)
+    :line-starts line-starts
+    :bom?        (and (pos? (count source)) (= \uFEFF (nth source 0)))
+    :trivia-acc  (volatile! [])
+    :spec        spec}))
 
 ;; ---------------------------------------------------------------------------
 ;; Engine primitives (public — used by grammar scanlets)
@@ -558,6 +560,23 @@
 ;; Public API
 ;; ---------------------------------------------------------------------------
 
+(def ^:private last-line-starts
+  "`[source line-starts]` of the source `parse-one` read last. A caller
+   reading a source form by form calls it once per form, and positions need
+   the whole source's line starts: built each time, that was quadratic in
+   the source's length. Kept by identity, so equal text in another string
+   is built again, and only for the last source, which it holds until the
+   next."
+  (atom nil))
+
+(defn- line-starts-of [source]
+  (let [[s starts] @last-line-starts]
+    (if (identical? s source)
+      starts
+      (let [starts (build-line-starts source)]
+        (reset! last-line-starts [source starts])
+        starts))))
+
 (defn parse-one
   "Parse the one top-level node at or after offset `pos` of `source`.
    Returns `[nodes end]`:
@@ -567,9 +586,11 @@
    Transparent nodes before the node ride on it, as in `parse`. With only
    trivia and transparent nodes left, `nodes` is empty, with them in its
    metadata as `parse` leaves them, and `end` is the source's length.
-   Positions are the whole source's."
+   Positions are the whole source's. The source's line starts are kept
+   from one call to the next while it is the same string, so reading it
+   form by form is linear."
   [source spec pos]
-  (let [engine (make-engine source spec)]
+  (let [engine (make-engine source spec (line-starts-of source))]
     (set-pos! engine pos)
     (loop [skipped []]
       (skip-trivia! engine)
