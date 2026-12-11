@@ -373,15 +373,15 @@
                        [(:line (ex-data e)) (:col (ex-data e))])))]
     (doseq [[src mode at] [["^:a\n ^1 x" :tooling [2 3]]
                            ["[a\n ^1 x]" :tooling [2 3]]
-                           ["#?(:cljs 1\n  \"bad\" 2)" :eval [2 3]]
-                           ["#?(:cljs 1\n  :else 2)" :eval [2 3]]
+                           ["#?(:no-such 1\n  \"bad\" 2)" :eval [2 3]]
+                           ["#?(:no-such 1\n  :else 2)" :eval [2 3]]
                            ["{:a 1\n :a 2}" :tooling [2 2]]
                            ["#{1\n 1}" :tooling [2 2]]
                            ["^{:a 1\n :a 2} x" :tooling [2 2]]
                            ["#:a{:b 1\n :b 2}" :tooling [2 2]]
                            ["{:a 1 :b 2\n :b 3 :a 4}" :tooling [2 7]]
                            ["{0xFF 1\n 255 2}" :eval [2 2]]
-                           ["{:a 1 #?(:cljs :q)\n :a 2}" :eval [2 2]]]]
+                           ["{:a 1 #?(:no-such :q)\n :a 2}" :eval [2 2]]]]
       (is (= at (where src mode)) src)
       #?(:clj (is (= (first at)
                      (try (read {:read-cond :allow}
