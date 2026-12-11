@@ -8,7 +8,8 @@
    `*read-eval*`, and reads forms carrying `:line`/`:column`; each case below
    probes one of those clauses. And it throws one thing, a CompilerException
    around whatever went wrong (D-9): five cases probe its class, phase,
-   position, source and cause.
+   position, source and cause. Two more probe what a macro is handed, and
+   what a syntax-quoted form's metadata keeps.
 
    Each case is a `.clj` fixture and its m1clj twin, laid out on the same
    lines. Clojure loads the first three ways — `load-file`, `load-string`,
@@ -24,7 +25,7 @@
 
    A path that disagrees is named by finding id in `known-bad`; the phase
    that fixes a finding deletes its rows, and a row that starts to agree
-   fails. Nothing is known bad today."
+   fails."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -89,7 +90,18 @@
                         "ns(NS)\ndef(a #?(:clj 1 :default 2))\n"]
    :conditional-read-discarded
    ["(ns NS)\n(def a 1)\n#_#?(:clj 1)\n"
-    "ns(NS)\ndef(a 1)\n#_#?(:clj 1)\n"]})
+    "ns(NS)\ndef(a 1)\n#_#?(:clj 1)\n"]
+   ;; What a macro is handed. A map literal past 8 entries is a hash map,
+   ;; its keys in hash order.
+   :macro-map
+   ["(ns NS)\n(defmacro seen [m] (pr-str [(.getName (class m)) (vec (keys m))]))\n(def s (seen {:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}))\n"
+    "ns(NS)\ndefmacro(seen [m] pr-str([.getName(class(m)) vec(keys(m))]))\ndef(s seen({:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}))\n"]
+   ;; Metadata on a syntax-quoted form is quoted whole: the user's `:file`
+   ;; and `:line`, and the column the reader placed the form at. The twins
+   ;; put the `^` in the same column.
+   :syntax-quoted-meta
+   ["(ns NS)\n(def s (meta `^{:file \"gen.clj\" :line 10} (inc 1)))\n"
+    "ns(NS)\ndef( s meta( `^{:file \"gen.clj\" :line 10} inc(1)))\n"]})
 
 (def ^:private oracles
   "guest path → the Clojure path it must agree with."
@@ -101,14 +113,20 @@
 (def ^:private known-bad
   "[case path] → finding(s). The oracle paths never appear here.
 
-   Empty since Phase 4: every path loads inside the one
+   Empty from Phase 4 to Phase E: every path loads inside the one
    `meme.tools.run/with-load-context`. The 26 rows it held named C6 (a
    `set!` of a compiler var leaked to the caller, and threw on a thread with
    no frame), M24 and G4-2 (`run-file` and `run-string` left the caller's
    `*file*`), G4-1 (the loader's `load-file` bound the path as given, where
    `load-file` binds the absolute one) and H3 (no path bound the source
-   name, so a stack frame named the caller's file)."
-  {})
+   name, so a stack frame named the caller's file).
+
+   Phase E's probes of what a macro is handed: W11 (a map literal past 8
+   entries reaches it as an array map in source order) and W10 (a
+   syntax-quoted form's `:file`, `:line` and `:column` are dropped)."
+  (into {} (for [[case finding] {:macro-map :W11 :syntax-quoted-meta :W10}
+                 path [:guest-load-file :guest-run-file :guest-run-string :guest-require]]
+             [[case path] finding])))
 
 ;; ---------------------------------------------------------------------------
 ;; The driver, evaluated in the fresh JVM
@@ -186,6 +204,7 @@
                       ;; The toolkit's message goes on to say where.
                       (update :cause-message #(str/starts-with? (str %) \"Conditional read not allowed\")))))
            :file-binding (do (load-by probe path) @(v 'file))
+           (:macro-map :syntax-quoted-meta) (do (load-by probe path) @(v 's))
            :stack-frame (do (load-by probe path)
                             (try ((v 'f)) :no-throw
                                  (catch Exception e
@@ -202,7 +221,8 @@
                            :stack-frame :read-eval :raw-thread
                            :runtime-error :runtime-error-after-comment :runtime-error-in-def
                            :macro-error :read-error
-                           :conditional-read :conditional-read-discarded]
+                           :conditional-read :conditional-read-discarded
+                           :macro-map :syntax-quoted-meta]
                     path [:load-file :guest-load-file :guest-run-file
                           :load-string :guest-run-string
                           :require :guest-require]]
