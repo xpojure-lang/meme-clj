@@ -96,6 +96,39 @@ jobs:
           restore-keys: clj-
       - run: clojure -X:e2e
 
+  # The Jolt tier (doc/jolt-plan-2026-12-11.md, J2): the test namespaces run
+  # under Jolt, Clojure on Chez Scheme. The release is pinned by version and
+  # checksum; bump the two together. `bb test-jolt` skips itself when jolt is
+  # not on the PATH, so `jolt --version` runs first and fails the job instead.
+  test-jolt:
+    name: Jolt Tests
+    runs-on: ubuntu-latest
+    env:
+      JOLT_VERSION: '0.8.34'
+      JOLT_SHA256: d486cdd8c87c4ad65851e437e2c18c8ee5decce156b5bc7b016882bc22484462
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeLaGuardo/setup-clojure@13.3
+        with:
+          bb: '1.12.217'
+      - name: Install Jolt
+        run: |
+          name="jolt-v${JOLT_VERSION}-x86_64-linux"
+          curl -fsSL -o "$RUNNER_TEMP/jolt.tar.gz" \
+            "https://github.com/jolt-lang/jolt/releases/download/v${JOLT_VERSION}/${name}.tar.gz"
+          echo "${JOLT_SHA256}  $RUNNER_TEMP/jolt.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/jolt.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/${name}" >> "$GITHUB_PATH"
+      - run: jolt --version
+      # Jolt's compiled-code cache (target/jolt-cache) starts empty each run,
+      # so no result comes from code a run did not compile.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: jolt-${{ env.JOLT_VERSION }}-${{ hashFiles('deps.edn') }}
+          restore-keys: jolt-${{ env.JOLT_VERSION }}-
+      - run: bb test-jolt
+
   # A short coverage-guided run of all seven Jazzer targets, in process: every
   # seed, then about 30 s of mutation each. A crash reproducer, or a target
   # that exits without running, fails the job; the reproducers are uploaded.
@@ -134,7 +167,7 @@ jobs:
 
   deploy:
     name: Deploy to Clojars
-    needs: [test-jvm, test-babashka, test-cljs, test-e2e]
+    needs: [test-jvm, test-babashka, test-cljs, test-e2e, test-jolt]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
