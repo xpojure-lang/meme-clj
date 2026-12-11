@@ -639,6 +639,47 @@
           (loader/install!)
           (gone!))))))
 
+(deftest a-load-redefined-around-guest-code-is-not-kept
+  ;; W37. `run-string` calls `install!`, and inside a `with-redefs` of `load`
+  ;; the var holds the stand-in, not the loader. `install!` took the stand-in
+  ;; for the original and delegated to it from then on: once `with-redefs`
+  ;; had put the loader back, every native load still went to the stand-in,
+  ;; and `require` loaded nothing. Inside, the stand-in still sees the loads
+  ;; made through the loader; outside, it is gone. `load-file` the same.
+  (loader/install!)
+  (let [run-string (requiring-resolve 'm1clj-lang.run/run-string)
+        calls (atom [])
+        ;; `install!` asks the var whether it still leads to the loader by
+        ;; sending a probe path through it (P4-R3); a stand-in sees that
+        ;; call too, and it is not a load.
+        stand-in (fn [& args]
+                   (when-not (= ["/meme/loader/probe__not_a_resource"] (vec args))
+                     (swap! calls conj (vec args)))
+                   nil)
+        clj-file (doto (java.io.File/createTempFile "w37-" ".clj")
+                   (.deleteOnExit)
+                   (spit "(ns w37.probe) (def loaded :yes)\n"))]
+    (run-string "inc(1)")
+    (testing "load"
+      (with-redefs [clojure.core/load stand-in]
+        (run-string "inc(1)")
+        (require 'clojure.zip :reload)
+        (is (= [["/clojure/zip"]] @calls) "inside, the stand-in sees a native load"))
+      (reset! calls [])
+      (require 'clojure.zip :reload)
+      (is (= [] @calls) "outside, the load is Clojure's again"))
+    (testing "load-file"
+      (reset! calls [])
+      (with-redefs [clojure.core/load-file stand-in]
+        (run-string "inc(1)")
+        (load-file (str clj-file))
+        (is (= [[(str clj-file)]] @calls) "inside, the stand-in sees a native load-file"))
+      (reset! calls [])
+      (load-file (str clj-file))
+      (is (= [] @calls) "outside, the load-file is Clojure's again")
+      (is (= :yes @(resolve 'w37.probe/loaded))))
+    (remove-ns 'w37.probe)))
+
 (deftest a-verbose-require-names-a-guest-load-too
   ;; P4-R11. `(require 'x :verbose)` prints `(clojure.core/load "/x")` from
   ;; inside `load`, which a guest path never reached.

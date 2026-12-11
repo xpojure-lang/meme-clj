@@ -281,8 +281,10 @@
         (with-bindings* {pending-paths (conj @pending-paths resolved-path)} run)
         (run)))))
 
-(defn- lang-load
-  "Replacement for clojure.core/load that checks registered lang extensions.
+(defn- load-via
+  "Replacement for clojure.core/load that checks registered lang extensions,
+   delegating every other path to `delegate`: the original `load` for
+   `lang-load`, a stand-in for a hook put over one (see `hook!`).
 
    A replacement owes what it replaces. `clojure.core/load`'s body is four
    steps — resolve the path against `*ns*`'s root directory, check for a cycle,
@@ -298,17 +300,17 @@
    load resolves them itself, and a pre-pushed path would trip its own
    `(when-not (= path (first *pending-paths*)))` guard and silently skip the
    real load."
-  [& paths]
+  [delegate paths]
   (cond
     (probe? (first paths)) nil
     ;; Uninstalled, but still in the var: someone patched `load` over this
     ;; function, and `uninstall!` left their patch in place (P4-1).
-    (not @installed?) (apply @original-load paths)
+    (not @installed?) (apply delegate paths)
     :else
     (with-load-tracking
       (fn []
         (let [flush! (fn [pending]
-                       (when (seq pending) (apply @original-load pending)))]
+                       (when (seq pending) (apply delegate pending)))]
           (loop [remaining paths
                  pending  []]
             (if (empty? remaining)
@@ -328,20 +330,26 @@
                       (recur (rest remaining) []))
                   (recur (rest remaining) (conj pending path)))))))))))
 
-(defn- lang-load-file
+(defn- lang-load
+  "The loader's `clojure.core/load`: `load-via` the original."
+  [& paths]
+  (load-via @original-load paths))
+
+(defn- load-file-via
   "Replacement for clojure.core/load-file that handles .m1clj files.
    Delegates to the lang's :run function for registered extensions,
-   falls back to original load-file for everything else.
+   falls back to `delegate` for everything else: the original `load-file`
+   for `lang-load-file`, a stand-in for a hook put over one (see `hook!`).
 
    `*file*` is bound to the ABSOLUTE path, which is what `Compiler.loadFile`
    binds (and Babashka's `load-file`) — unlike the require path, which
    reports the classpath-relative name. It was the path as given, and a
    var's `:file` then depended on the directory the caller happened to be in
    (G4-1). This half runs on Babashka too."
-  [path]
+  [delegate path]
   (cond
     (probe? path) nil
-    (not @installed?) (@original-load-file path)
+    (not @installed?) (delegate path)
     :else
     (with-load-tracking
       (fn []
@@ -352,7 +360,12 @@
           (if run-fn
             (do (warn-deprecated-extension! path)
                 (run-source! (run/source-identity path) run-fn (slurp path)))
-            (@original-load-file path)))))))
+            (delegate path)))))))
+
+(defn- lang-load-file
+  "The loader's `clojure.core/load-file`: `load-file-via` the original."
+  [path]
+  (load-file-via @original-load-file path))
 
 ;; ---------------------------------------------------------------------------
 ;; Platform detection
@@ -368,6 +381,33 @@
 ;; Install / uninstall
 ;; ---------------------------------------------------------------------------
 
+(defn- hook!
+  "Put the loader into `v`, over what `v` holds now.
+
+   Installing, what it holds is the original: captured into `original`, and
+   `f` goes in. Already installed, the loader was taken out of the var since
+   — by `with-redefs`, typically, which will put it back — so what the var
+   holds is a stand-in, not the original. It gets a hook of its own, the
+   loader delegating to it, which remembers what it went over, and the
+   original is left alone. Capturing the stand-in as the original kept it for
+   good once `with-redefs` had put the loader back (W37)."
+  [v installing? original f via]
+  (let [held @v]
+    (if installing?
+      (do (reset! original held)
+          (alter-var-root v (constantly f)))
+      (alter-var-root v (constantly (with-meta (fn [& args] (via held args))
+                                      {::over held}))))))
+
+(defn- unhook!
+  "Take the loader out of `v`, if it is what `v` holds: `f` gives the var
+   back its original, a hook what it went over."
+  [v original f]
+  (let [held @v]
+    (cond
+      (identical? held f) (alter-var-root v (constantly @original))
+      (contains? (meta held) ::over) (alter-var-root v (constantly (::over (meta held)))))))
+
 (defn install!
   "Install the lang-aware loader. Idempotent — safe to call multiple times
    and safe to call concurrently from multiple threads.
@@ -376,20 +416,22 @@
    clojure.core/load)."
   []
   (locking install-lock
-    (when (compare-and-set! installed? false true)
-      (reset! extensions-fn registry/registered-extensions)
-      (capture-load-internals!))
-    ;; Checked on every call, not only the first: `run-string` calls this,
-    ;; so a loader taken out of the var is back by the next run (P4-R3).
-    ;; A var that still leads here — underneath a patch `uninstall!` left in
-    ;; place — is not hooked again: its root is that patch, and capturing it
-    ;; as "the original" would make this function its own delegate.
-    (when-not (in-the-var? #'clojure.core/load-file lang-load-file)
-      (reset! original-load-file @#'clojure.core/load-file)
-      (alter-var-root #'clojure.core/load-file (constantly lang-load-file)))
-    (when-not (or (babashka?) (in-the-var? #'clojure.core/load lang-load))
-      (reset! original-load @#'clojure.core/load)
-      (alter-var-root #'clojure.core/load (constantly lang-load))))
+    (let [installing? (compare-and-set! installed? false true)]
+      (when installing?
+        (reset! extensions-fn registry/registered-extensions)
+        (capture-load-internals!))
+      ;; Checked on every call, not only the first: `run-string` calls this,
+      ;; so a loader taken out of the var is back by the next run (P4-R3).
+      ;; A var that still leads here — underneath a patch `uninstall!` left
+      ;; in place — is not hooked again: its root is that patch, and
+      ;; capturing it as "the original" would make this function its own
+      ;; delegate.
+      (when-not (in-the-var? #'clojure.core/load-file lang-load-file)
+        (hook! #'clojure.core/load-file installing? original-load-file lang-load-file
+               (fn [held [path]] (load-file-via held path))))
+      (when-not (or (babashka?) (in-the-var? #'clojure.core/load lang-load))
+        (hook! #'clojure.core/load installing? original-load lang-load
+               (fn [held paths] (load-via held paths))))))
   :installed)
 
 (defn uninstall!
@@ -417,10 +459,8 @@
                         {:reason :active-load
                          :in-flight in-flight}))))
     (when (compare-and-set! installed? true false)
-      (when (identical? @#'clojure.core/load lang-load)
-        (alter-var-root #'clojure.core/load (constantly @original-load)))
-      (when (identical? @#'clojure.core/load-file lang-load-file)
-        (alter-var-root #'clojure.core/load-file (constantly @original-load-file))))
+      (unhook! #'clojure.core/load original-load lang-load)
+      (unhook! #'clojure.core/load-file original-load-file lang-load-file))
     ;; Intentionally do NOT reset original-load, original-load-file, or
     ;; extensions-fn to nil. In-flight callers hold references to lang-load /
     ;; lang-load-file and dereference these atoms to delegate to the original
