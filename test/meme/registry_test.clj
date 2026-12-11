@@ -478,4 +478,20 @@
         (let [msg (try (handler prelude) nil
                        (catch clojure.lang.ExceptionInfo e (ex-message e)))]
           (is (some? msg))
-          (is (str/includes? (str msg) (str prelude)) msg))))))
+          (is (str/includes? (str msg) (str prelude)) msg))))
+    ;; Phase D review 6. A prelude in the extension of the lang it defines
+    ;; is one no lang claims yet: the lang is registered after its prelude
+    ;; is resolved. The old handler ran it as m1clj; the refusal now says
+    ;; which extensions a prelude may have.
+    (testing "the refusal names the extensions a prelude may have"
+      (let [d (doto (java.io.File/createTempFile "d6-lang" "") (.delete) (.mkdirs))
+            edn (java.io.File. d "mine.edn")]
+        (try
+          (spit (java.io.File. d "prelude.mylang") "def(d6 1)")
+          (spit edn (pr-str {:extension ".mylang" :run "prelude.mylang"}))
+          (let [msg (try (registry/load-edn (str edn)) nil
+                         (catch Exception e (ex-message e)))]
+            (is (str/includes? (str msg) "prelude.mylang") msg)
+            (is (str/includes? (str msg) ".m1clj") msg)
+            (is (str/includes? (str msg) ".m2clj") msg))
+          (finally (doseq [f (reverse (file-seq d))] (.delete ^java.io.File f))))))))

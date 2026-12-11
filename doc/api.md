@@ -825,7 +825,7 @@ Both `:extension` (string) and `:extensions` (vector) are accepted. Both are nor
 
 Install a handler for resolving string values in the given command slot. `handler` is `(fn [string-value] → command-fn)` and is called once per `register!`/`load-edn` for each string value in that slot.
 
-The registry itself is lang-agnostic: it does not know how to interpret a string path. Each M-expression guest installs a `:run` handler at load time (the first to load wins), which treats the string as the path of a prelude. The prelude, and the source run after it, are read by the lang the prelude's extension names: a `.m2clj` prelude is m2clj whichever guest loaded first. A prelude whose extension no lang with a `:run` claims is refused, naming it:
+The registry itself is lang-agnostic: it does not know how to interpret a string path. Each M-expression guest installs a `:run` handler at load time (the first to load wins), which treats the string as the path of a prelude. The prelude, and the source run after it, are read by the lang the prelude's extension names: a `.m2clj` prelude is m2clj whichever guest loaded first. A prelude whose extension no lang with a `:run` claims is refused, naming it and the extensions a prelude may have. That includes a prelude in the extension of the lang it defines: the lang is registered after its prelude is resolved, so a prelude is written in a lang that already exists. The handler, in outline:
 
 ```clojure
 ;; m1clj-lang.api (JVM only)

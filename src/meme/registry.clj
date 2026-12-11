@@ -334,8 +334,10 @@
 
 (defn ^:no-doc registered-extensions
   "Return a seq of [dot-extension run-fn host-extension] for all langs with
-   :extensions and :run. Internal plumbing — consumed only by `meme.loader`
-   to search the classpath for lang source files. Not part of the public API."
+   :extensions and :run. Internal plumbing — consumed by `meme.loader` to
+   search the classpath for lang source files, and by the guests' prelude
+   refusal to name the extensions a prelude may have. Not part of the
+   public API."
   []
   (mapcat (fn [[_name lang-map]]
             (when-let [run-fn (:run lang-map)]

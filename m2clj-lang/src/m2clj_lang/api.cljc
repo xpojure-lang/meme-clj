@@ -334,10 +334,16 @@
        (let [[lang-name l] (registry/resolve-by-extension (str prelude-path))
              run-fn (:run l)]
          (when-not run-fn
+           ;; A prelude in the extension of the lang it defines is one no
+           ;; lang claims: that lang is registered after its prelude is
+           ;; resolved. The refusal says which extensions a prelude may have.
            (throw (ex-info (str "Cannot run the prelude " prelude-path
                                 (if lang-name
                                   (str ": lang " (pr-str lang-name) " has no :run")
-                                  ": no lang claims its extension"))
+                                  ": no lang claims its extension")
+                                ". A prelude is read by a lang already registered,"
+                                " the one its extension names: "
+                                (apply str (interpose ", " (sort (distinct (map first (registry/registered-extensions)))))))
                            {:prelude prelude-path :lang lang-name})))
          (fn [source opts]
            ;; The prelude is a file of its own: its vars name it, not the
