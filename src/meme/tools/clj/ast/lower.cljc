@@ -335,6 +335,14 @@
 
 (defn- lower-bool [n] (:value n))
 
+(defn- position
+  "A line or a column as the host's reader writes it into a form's
+   metadata. `ListReader` and `MetaReader` write an `int`, so on the JVM
+   and on Babashka a position is an `Integer`, and a macro reading
+   `(meta &form)` can see the class."
+  [n]
+  #?(:cljs n :default (int n)))
+
 (defn- lower-list
   "In eval mode a non-empty list carries `{:line :column}`, as a list
    Clojure's reader reads does: it is where `Compiler` takes a `def`'s `:line`
@@ -369,7 +377,8 @@
         {:keys [line col]} (:pos n)]
     (cond
       (empty? items) (list)
-      (and line (eval-mode? opts)) (with-meta (apply list items) {:line line :column col})
+      (and line (eval-mode? opts)) (with-meta (apply list items)
+                                     {:line (position line) :column (position col)})
       :else (apply list items))))
 
 (defn- lower-vector [n opts]
@@ -563,7 +572,7 @@
         ;; The body of `#(f %)` shares the `#()`'s own parens, which open
         ;; one column after the `#`: that is where Clojure's reader puts it.
         form (if (and (seq? form) (= {:line line :column col} (meta form)))
-               (vary-meta form update :column inc)
+               (vary-meta form update :column (comp position inc))
                form)]
     (forms/reader-list 'fn* params form)))
 
@@ -691,7 +700,8 @@
     (let [{:keys [line col]} (:pos n)
           positioned (fn [m]
                        (if (and line (eval-mode? opts) (seq? target))
-                         (assoc m :line (get m :line line) :column (get m :column col))
+                         (assoc m :line (get m :line (position line))
+                                  :column (get m :column (position col)))
                          m))]
       (with-meta target
         (reduce (fn [acc m] (reduce-kv assoc acc (positioned m)))

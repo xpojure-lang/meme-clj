@@ -43,7 +43,6 @@
    host oracle is Clojure's reader."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
-            [clojure.walk :as walk]
             [meme.tools.clj.stages :as stages]
             [meme.tools.clj.parser.grammar :as clj-grammar]
             [m1clj-lang.grammar :as m1-grammar]
@@ -201,21 +200,6 @@
 (defn- host-error [r] (when (= :error (first (:host r))) (second (:host r))))
 (defn- toolkit-error [r] (when (= :error (first (:toolkit r))) (second (:toolkit r))))
 
-;; A finding that shows in a value, not an error, is erased from both
-;; descriptions by a function of its own. Each rule erases its finding and
-;; those above it, so a row is claimed by the first finding whose erasure
-;; makes it agree; when a finding is fixed, its rows go to the next one
-;; they hold, or agree.
-
-(defn- erasing [& fs]
-  (let [f (apply comp (reverse fs))]
-    #(agree? (f (:host %)) (f (:toolkit %)))))
-
-(defn- positions-as-longs
-  "W74: Clojure boxes a list's `:line` and `:column` as `Integer`."
-  [d]
-  (walk/postwalk #(if (= Integer %) Long %) d))
-
 (def ^:private known-bad
   "finding → [rows phase claims?]. First match wins, in this order."
   [[:unquote-outside-syntax-quote
@@ -243,8 +227,7 @@
     ;; `(fn* [%1] …)` with plain parameters, where Clojure gensyms them, so
     ;; two `#()` with the same text are one set element or map key and are
     ;; refused as a duplicate. Clojure reads two distinct functions.
-    [2 :by-design #(and (has #"Duplicate key: \(fn\* \[" (toolkit-error %)) (not (host-error %)))]]
-   [:W74 [7934 :E (erasing positions-as-longs)]]])
+    [2 :by-design #(and (has #"Duplicate key: \(fn\* \[" (toolkit-error %)) (not (host-error %)))]]])
 
 (defn- claim [row]
   (some (fn [[id [_ _ claims?]]] (when (claims? row) id)) known-bad))

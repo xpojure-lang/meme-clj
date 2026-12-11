@@ -2628,3 +2628,23 @@
                 (cells (binding [*ns* (the-ns 'user)]
                          (first (expander/expand-forms (clj-parser/clj->forms "`(a ~'b)")
                                                        {:resolve-symbol resolve-symbol}))))))))))
+
+;; W74, found by Phase E's G6 gate. A form's `:line` and `:column` were
+;; `Long`s. Clojure's `ListReader` and `MetaReader` write an `int`, so on
+;; the JVM — and on Babashka, whose reader does the same — a position is an
+;; `Integer`, and a macro reading `(meta &form)` sees the class.
+#?(:clj
+   (deftest a-position-is-boxed-as-the-host-reader-boxes-it
+     (let [positions (fn [form] (for [x (tree-seq coll? seq form)
+                                      :let [m (meta x)] k [:line :column]
+                                      :when (contains? m k)]
+                                  (class (get m k))))
+           eval-forms #(clj-parser/clj->forms % {:mode :eval})]
+       (doseq [src ["(f x)" "^:k (f x)" "^:k ()" "#(f %)" "[(f) ^{:a 1} (g)]"]
+               :let [host (read (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. src)))
+                     toolkit (first (eval-forms src))]]
+         (is (seq (positions toolkit)) src)
+         (is (= (positions host) (positions toolkit)) src))
+       (is (every? #{Integer} (positions (lang/m1clj->forms "f(x)(y) #(g(%)) ^:k h(1)" {:mode :eval}))))
+       (testing "what the user wrote is kept as written"
+         (is (= Long (class (:line (meta (first (eval-forms "^{:line 9} (f)")))))))))))
