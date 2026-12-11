@@ -1202,6 +1202,34 @@
       (finally (doseq [f (reverse (file-seq d))] (.delete ^File f))))))
 
 ;; ---------------------------------------------------------------------------
+;; Phase D review, a further note. The docs say a directory is walked for the
+;; files of `--lang`'s lang, else the default's. The run's lang came from the
+;; first input instead, so `format a.m2clj src` walked `src` for `.m2clj` and
+;; `format src a.m2clj` for `.m1clj`.
+;; ---------------------------------------------------------------------------
+
+(deftest the-walk-lang-does-not-depend-on-argument-order
+  (let [d (temp-dir "m1clj-dwalk")
+        src (io/file d "src")
+        a (io/file d "a.m2clj")
+        reported (fn [{:keys [out err]}]
+                   (set (keep #(second (re-find #"would reformat: (.*)" %))
+                              (str/split-lines (str out err)))))]
+    (try
+      (.mkdirs src)
+      (spit (io/file src "x.m1clj") "def(x   1)\n")
+      (spit (io/file src "y.m2clj") "def(y   (1 2))\n")
+      (spit a "def(a   (1 2))\n")
+      (let [expected #{(str a) (str (io/file src "x.m1clj"))}]
+        (doseq [order [[a src] [src a]]]
+          ;; As the CLI hands them over: `:file` the first input, `:files` all.
+          (is (= expected (reported (cli-run cli/format-files {:file (str (first order))
+                                                               :files (mapv str order)
+                                                               :check true})))
+              (pr-str (mapv #(.getName ^File %) order)))))
+      (finally (doseq [f (reverse (file-seq d))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
 ;; W43: usage text and errors went to stdout, so `meme to-clj --stdout … >
 ;; out.clj` could leave an error message where the output was expected, and a
 ;; caller reading stdout took it for output. They go to stderr; stdout keeps

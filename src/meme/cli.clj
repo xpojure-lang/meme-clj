@@ -529,9 +529,13 @@
            warn-skipped?]}]
   (let [inputs (or files (when file [file]))]
     (when (empty? inputs) (binding [*out* *err*] (println usage)) (cli-exit! 1))
+    ;; The run's lang walks the directories: `--lang`'s, else the default.
+    ;; Not the first input's: `format a.m2clj src` walked `src` for `.m2clj`
+    ;; and `format src a.m2clj` for `.m1clj`. A named file is read by its
+    ;; own lang either way (`run-langs`).
     (let [[lang-name l :as run-lang] (if lang-override
                                        [lang-override (registry/resolve-lang lang-override)]
-                                       (get-lang lang file))
+                                       (get-lang lang nil))
           lopts (lang-opts opts)
           walk-pred (if pred-from-lang? (lang-file-pred l) pred)
           ;; A named file is read by its own lang, unless --lang or the
