@@ -2648,3 +2648,24 @@
        (is (every? #{Integer} (positions (lang/m1clj->forms "f(x)(y) #(g(%)) ^:k h(1)" {:mode :eval}))))
        (testing "what the user wrote is kept as written"
          (is (= Long (class (:line (meta (first (eval-forms "^{:line 9} (f)")))))))))))
+
+;; W29. `record-tag?` asked for a tag with no namespace, so `#a/b.c` went
+;; to the data readers, the reader registered for it was called, and, with
+;; none, `*default-data-reader-fn*`. Clojure's `CtorReader` routes on the
+;; name alone: `#a/b.c` takes the record path, where no class is named
+;; `a/b.c`, and fails whatever readers are bound. Tooling forms keep it as
+;; a `TaggedLiteral`, as they keep any record they cannot build.
+(deftest a-namespaced-dotted-tag-takes-the-record-path
+  (let [eval-read #(first (clj-parser/clj->forms % {:mode :eval}))
+        outcome (fn [f] (try [:value (f)] (catch #?(:clj Exception :cljs :default) _ [:error])))]
+    (doseq [src ["#a/b.c 1" "#a.b/c.d [1]" "#a/b.c {:x 1}"]]
+      ;; ClojureScript has no `*data-readers*`, and no record path.
+      #?(:clj (binding [*data-readers* {'a/b.c (fn [v] [:reader v]) 'a.b/c.d (fn [v] [:reader v])}
+                        *default-data-reader-fn* (fn [t v] [:default t v])]
+                (is (= [:error] (outcome #(eval-read src))) src)
+                (is (= [:error] (outcome #(read-string src))) (str "Clojure: " src))))
+      (is (tagged-literal? (first (clj-parser/clj->forms src))) src))
+    #?(:clj
+       (testing "a namespaced tag without a dot in its name is a data reader's"
+         (binding [*data-readers* {'foo.bar/baz (fn [v] [:reader v])}]
+           (is (= [:reader 1] (eval-read "#foo.bar/baz 1"))))))))

@@ -721,13 +721,16 @@
 ;; ---------------------------------------------------------------------------
 
 (defn record-tag?
-  "Is this a record-literal tag? Clojure's `TaggedReader` routes on the
-   symbol's NAME containing a dot, not on its namespace — measured:
+  "Is this a record-literal tag? Clojure's `CtorReader` routes on the
+   symbol's NAME containing a dot, whatever its namespace — measured:
    `#foo.bar/baz 1` goes to the data readers and errors with \"No reader
-   function for tag foo.bar/baz\", while `#my.ns.Rec{…}` constructs."
+   function for tag foo.bar/baz\", `#my.ns.Rec{…}` constructs, and
+   `#a/b.c 1` goes to the record path, where no class is named `a/b.c`:
+   no data reader is asked, `*default-data-reader-fn*` neither (W29).
+   Babashka's reader sends `#a/b.c` to the data readers; the toolkit reads
+   Clojure's rule there too (D-11)."
   [tag]
   (and (symbol? tag)
-       (nil? (namespace tag))
        (str/includes? (name tag) ".")))
 
 (defn- whole-record-data?
@@ -803,8 +806,9 @@
         called."
      [tag data strict? loc]
      #?(:bb
+        ;; A namespaced tag names no class: `#a/b.c` builds nothing (W29).
         (let [s (name tag)
-              idx (str/last-index-of s ".")
+              idx (when-not (namespace tag) (str/last-index-of s "."))
               ns-part (when (and idx (pos? idx)) (subs s 0 idx))
               rec-name (when ns-part (subs s (inc idx)))
               factory (cond (map? data) "map->" (vector? data) "->")]
