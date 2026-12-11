@@ -13,27 +13,56 @@
 (def ^:private string-escapes
   {\n \newline \t \tab \r \return \\ \\ \" \" \b \backspace \f \formfeed})
 
+(defn- hex-digit
+  "The value of `ch` as a hexadecimal digit, or -1. On the JVM
+   `Character.digit`, which Clojure's reader asks, and which takes any
+   Unicode digit (`\"\\u٣٣٣٣\"` reads); on ClojureScript the ASCII
+   digits, as `cljs.tools.reader`."
+  [ch]
+  #?(:clj (Character/digit (char ch) 16)
+     :cljs (let [n (js/parseInt ch 16)] (if (js/isNaN n) -1 n))))
+
+(def ^:private reader-macro-chars
+  "The characters `LispReader` has a reader macro for. One ends the digits
+   of a `\\u` escape, as whitespace does."
+  (set "\"#%'();@[\\]^`{}~"))
+
+(defn- ends-unicode-digits? [ch]
+  (or (= ch \,) (contains? reader-macro-chars ch)
+      #?(:clj (Character/isWhitespace (char ch))
+         :cljs (some? (re-matches #"\s" ch)))))
+
 (defn- parse-unicode-escape
   "Parse \\uNNNN from raw string starting at idx (pointing at 'u').
-   Returns [char new-idx]."
+   Returns [char new-idx].
+
+   As Clojure's `StringReader` and `readUnicodeChar`: the character after
+   the `u` must be a digit; up to three more are read, stopping at
+   whitespace, a macro character or the closing quote; four are required.
+   Each failure in Clojure's words (W13). `Integer/parseInt` took a sign:
+   `\\u-123` escaped the `try` as a raw exception and `\\u+0041` read as
+   `\\u0004` followed by `1`."
   [raw idx loc]
-  (let [end (min (+ idx 5) (count raw))
-        consumed (- end idx 1)]
-    (when (< consumed 4)
-      (errors/meme-error (str "Invalid unicode escape in string — expected 4 hex digits after \\u, got " consumed)
-                         loc))
-    (let [hex (subs raw (inc idx) end)
-          code (try #?(:clj (Integer/parseInt hex 16)
-                       :cljs (let [n (if (re-matches #"[0-9a-fA-F]{4}" hex)
-                                       (js/parseInt hex 16)
-                                       js/NaN)]
-                               (when (js/isNaN n) (throw (ex-info "NaN" {})))
-                               n))
-                    (catch #?(:clj Exception :cljs :default) _
-                      (errors/meme-error (str "Invalid unicode escape \\u" hex) loc)))]
-      ;; NOTE: Clojure accepts surrogate code points in strings ("\uD800").
-      ;; We match Clojure's behavior — no rejection of surrogates.
-      [(char code) end])))
+  (let [len (count raw)
+        ;; Past the content is the closing quote, which the reader reads.
+        at #(if (< % len) (nth raw %) \")
+        first-ch (at (inc idx))
+        _ (when (neg? (hex-digit first-ch))
+            (errors/meme-error (str "Invalid unicode escape: \\u" first-ch) loc))
+        [code end] (loop [i 1 code (hex-digit first-ch)]
+                     (let [j (+ idx 1 i)]
+                       (if (or (= i 4) (>= j len) (ends-unicode-digits? (at j)))
+                         [code j i]
+                         (let [d (hex-digit (at j))]
+                           (when (neg? d)
+                             (errors/meme-error (str "Invalid digit: " (at j)) loc))
+                           (recur (inc i) (+ (* code 16) d))))))
+        digits (- end idx 1)]
+    (when (< digits 4)
+      (errors/meme-error (str "Invalid character length: " digits ", should be: 4") loc))
+    ;; NOTE: Clojure accepts surrogate code points in strings ("\uD800").
+    ;; We match Clojure's behavior — no rejection of surrogates.
+    [(char code) end]))
 
 (defn resolve-string
   "Resolve a quoted string token to a string value. Handles escape sequences natively.

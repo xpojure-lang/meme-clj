@@ -63,7 +63,9 @@
              "\\)" "\\\\" "\\\"" "\\;" "\\," "\\ " "\\1" "\\12" "\\é" "\\newlinex" "\\x" "\\u"]
    :string  ["\"\"" "\"a\"" "\"\\n\"" "\"\\t\"" "\"\\r\"" "\"\\b\"" "\"\\f\"" "\"\\\"\"" "\"\\\\\""
              "\"\\u0041\"" "\"\\u004\"" "\"\\uZZZZ\"" "\"\\101\"" "\"\\1_\"" "\"\\u+123\"" "\"\\x\""
-             "\"\\0\"" "\"\\377\"" "\"\\400\"" "\"a\nb\"" "\"\\a\""]
+             "\"\\0\"" "\"\\377\"" "\"\\400\"" "\"a\nb\"" "\"\\a\""
+             ;; A sign after `\u`, and the digits ended early (W13).
+             "\"\\u-123\"" "\"\\u+0041\"" "\"\\u-000\"" "\"\\u12 \"" "\"\\u12g4\""]
    :keyword [":a" ":a/b" ":a.b/c" ":a/1" ":1" ":a:b" ":a/b/c" ":/" ":a/" "::a:" ":" ":a#" ":a'"
              ":-" ":+1" ":.a" ":a."]
    :symbol  ["a" "a/b" "a.b" "a.b/c" "/" "a/" "/a" "a::b" ".a" "a." "ns/.m" "a'" "a#" "-" "+" "-a"
@@ -160,8 +162,7 @@
      ;; digit nor a delimiter is "Invalid digit" to both hosts, and accepted.
      "\"\\1_\"" :READ-12}
     #?(:clj
-       {"\"\\u+123\"" :READ-12                         ; invalid string escapes accepted
-        "a::b" :PARSE-9}
+       {"a::b" :PARSE-9}
        :cljs
        {;; Not findings: ClojureScript's reader differs from Clojure's here,
         ;; and the toolkit follows Clojure — it accepts `:a/b/c`, `a/b/c` and

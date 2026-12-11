@@ -2,6 +2,7 @@
   "Scar tissue: tokenizer regression tests.
    Every test here prevents a specific bug from recurring."
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.string :as str]
             [m1clj-lang.api :as lang]
             [m1clj-lang.formatter.flat :as fmt-flat]
             [meme.tools.clj.forms :as forms]
@@ -957,3 +958,36 @@
     (doseq [c [0x1C 0x1D 0x1E 0x1F]]
       (is (= '[a b] (lang/m1clj->forms (str "a" (char c) "b")))
           (str "separator code " c " should split two symbols")))))
+
+;; ---------------------------------------------------------------------------
+;; W13. A `\u` escape in a string was parsed by `Integer/parseInt`, which
+;; takes a sign: `"\u-123"` threw a raw IllegalArgumentException with no
+;; position (from `(char -291)`, outside the `try`), `"\u-000"` read as
+;; `"\u0000"`, and `"\u+0041"` as `"\u0004"` followed by `1`. Clojure's
+;; `StringReader` asks for a digit after the `u`, reads up to three more,
+;; stopping at whitespace, a macro character or the closing quote, and
+;; requires four, each failure in its own words.
+;; ---------------------------------------------------------------------------
+
+(deftest a-unicode-escape-is-read-as-clojure-reads-it
+  (let [outcome (fn [read src]
+                  (try [:ok (read src)]
+                       (catch #?(:clj Exception :cljs :default) e
+                         ;; Clojure's own words, without the reader's wrapping
+                         ;; or the toolkit's position.
+                         [:error (-> (or (some-> e ex-cause ex-message) (ex-message e))
+                                     (str/replace #" \(line \d+, col \d+\)$" ""))])))
+        toolkit #(first (lang/m1clj->forms %))]
+    (doseq [[src expected]
+            [["\"\\u-123\"" [:error "Invalid unicode escape: \\u-"]]
+             ["\"\\u+0041\"" [:error "Invalid unicode escape: \\u+"]]
+             ["\"\\u-000\"" [:error "Invalid unicode escape: \\u-"]]
+             ["\"\\u\"" [:error "Invalid unicode escape: \\u\""]]
+             ["\"\\u12\"" [:error "Invalid character length: 2, should be: 4"]]
+             ["\"\\u12 x\"" [:error "Invalid character length: 2, should be: 4"]]
+             ["\"\\u12(\"" [:error "Invalid character length: 2, should be: 4"]]
+             ["\"\\u12\\n\"" [:error "Invalid character length: 2, should be: 4"]]
+             ["\"\\u12g4\"" [:error "Invalid digit: g"]]
+             ["\"\\u0041\\u00e9!\"" [:ok "Aé!"]]]]
+      (is (= expected (update (outcome toolkit src) 1 #(if (forms/raw? %) (:value %) %))) src)
+      #?(:clj (is (= expected (outcome read-string src)) (str "Clojure: " src))))))

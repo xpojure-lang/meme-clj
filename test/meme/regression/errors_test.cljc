@@ -225,7 +225,8 @@
        (let [e (try (lang/m1clj->forms "\"\\u41\"")
                     nil
                     (catch Exception e e))]
-         (is (re-find #"got 2" (ex-message e))
+         ;; In Clojure's words since W13.
+         (is (re-find #"Invalid character length: 2, should be: 4" (ex-message e))
              "should report how many hex digits were found")))))
 
 ;; ---------------------------------------------------------------------------
