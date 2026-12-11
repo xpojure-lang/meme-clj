@@ -227,18 +227,19 @@
 
    At the top level a `#?@` that selects a branch — even an empty one — is
    refused, as `load` refuses it: a file is read form by form, and there is
-   nothing there to splice into (G6-1). `::top-level` is set by `ast->forms`
-   on that one node and is not passed down.
+   nothing there to splice into (G6-1). `top-level?` says so, for this node
+   alone: an argument, not an opt, so nothing lowered below it or beside it
+   can take it for its own. As an opt it reached the discards written in
+   front of the node, and `#_[#?@(:clj [1])] #?@(:cljs [2])` was refused
+   for the `#?@` inside the vector.
 
    That is Clojure's rule, and it is the rule on every host. Babashka reads
    a top-level `#?@` as `#?`, and for a while a source run by Babashka was
    read that way too (P4-R4); it is not, by decision (D-11): a guest file
    is read by Clojure's rules wherever it runs."
-  [n opts]
+  [n opts top-level?]
   (conditional-read! n opts)
-  (let [top-level? (::top-level opts)
-        opts (dissoc opts ::top-level)
-        pending (volatile! [])
+  (let [pending (volatile! [])
         remaining (volatile! (seq (nodes/children n)))
         next-form (fn [suppress?]
                     (loop []
@@ -267,13 +268,15 @@
 (defn- lower-seq
   "Lower `node` to the vector of forms it stands for: one, except for an
    eval-mode reader conditional, which yields its selected branch — no form,
-   one, or for `#?@` any number."
-  [node opts]
-  (if (selecting? node opts)
-    (do (lower-discards! (:trivia node) opts)
-        (lower-discards! (:close-trivia node) opts)
-        (select-branch node opts))
-    [(ast->form node opts)]))
+   one, or for `#?@` any number. `top-level?`: the node is a form of the
+   file, not inside one."
+  ([node opts] (lower-seq node opts false))
+  ([node opts top-level?]
+   (if (selecting? node opts)
+     (do (lower-discards! (:trivia node) opts)
+         (lower-discards! (:close-trivia node) opts)
+         (select-branch node opts top-level?))
+     [(ast->form node opts)])))
 
 (defn- lower-children
   "Lower a vec of AST children to forms. A discard is never a child. In eval
@@ -841,11 +844,7 @@
   ([root opts]
    (let [opts (prepare opts)
          children (:children root)
-         forms (into []
-                     (mapcat #(lower-seq % (cond-> opts
-                                             (and (selecting? % opts) (:splicing? %))
-                                             (assoc ::top-level true))))
-                     children)]
+         forms (into [] (mapcat #(lower-seq % opts true)) children)]
      (lower-discards! (:trailing-trivia root) opts)
      (if-let [trailing (seq (remove #(= :discard (:type %)) (:trailing-trivia root)))]
        (let [ws (apply str (map :raw trailing))]

@@ -2512,3 +2512,27 @@
                     "#?@(:clj [#inst \"2020-01-01\"])"]]
          (is (= (read-string {:read-cond :preserve} src) (first (clj-parser/clj->forms src)))
              src)))))
+
+;; W21. A top-level `#?@` handed its "top level" to the discards written in
+;; front of it and inside it, so a `#?@` inside one of them was refused as
+;; splicing at the top level: `#_[#?@(:clj [1])] #?@(:cljs [2])`. Clojure
+;; reads `[]`: the discard's form is not a form of the file.
+(deftest a-discard-beside-a-top-level-splice-is-not-at-the-top-level
+  (let [read-eval #(try (clj-parser/clj->forms % {:mode :eval :read-cond :allow :features #{:clj}})
+                        (catch #?(:clj Exception :cljs :default) e (ex-data e)))
+        rows ["#_[#?@(:clj [1])] #?@(:cljs [2])"
+              "#_{#?@(:clj [:a 1])} #?@(:cljs [2])"
+              "#?@(:cljs [2] #_[#?@(:clj [1])])"]]
+    (doseq [src rows]
+      (is (= [] (read-eval src)) src))
+    (testing "the top-level one is still refused, where it is"
+      (let [d (read-eval "#_[#?@(:clj [1])] #?@(:clj [2])")]
+        (is (= [1 19] [(:line d) (:col d)]) (pr-str d))))
+    #?(:clj
+       (testing "as Clojure reads them"
+         (doseq [src rows]
+           (is (= [] (let [r (java.io.PushbackReader. (java.io.StringReader. src))]
+                       (loop [acc []]
+                         (let [f (read {:read-cond :allow :eof ::eof} r)]
+                           (if (= ::eof f) acc (recur (conj acc f)))))))
+               src))))))

@@ -85,8 +85,9 @@
 
 (def ^:private written
   "Rows the generator cannot reach: stacked discards over several forms, and
-   discards next to the delimiters and trivia they meet (Phase 2); chained
-   calls; a map past 8 entries; syntax-quoted metadata naming positions. A
+   discards next to the delimiters and trivia they meet (Phase 2), and
+   beside a top-level `#?@`; chained calls; a map past 8 entries;
+   syntax-quoted metadata naming positions. A
    third element says what the m1clj column compares of positions."
   [["[#_#_ a #_b c d]" "[#_#_ a #_b c d]"] ["[#_ #_ a b c]" "[#_ #_ a b c]"]
    ["[#_#_ ; c\n a b c]" "[#_#_ ; c\n a b c]"] ["[#_ ; c\n x y]" "[#_ ; c\n x y]"]
@@ -99,7 +100,10 @@
    ["(((f\n) y) z)" "f(\n)(y)(z)" :lines]
    ["{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}" "{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"]
    ["`^{:file \"gen.clj\" :line 10} (inc 1)" "`^{:file \"gen.clj\" :line 10} inc( 1)"]
-   ["`^{:col 3} [a]" "`^{:col 3} [a]"]])
+   ["`^{:col 3} [a]" "`^{:col 3} [a]"]
+   ;; A discard beside a top-level `#?@` is not at the top level (W21).
+   ["#_[#?@(:clj [1])] #?@(:cljs [2])" "#_[#?@(:clj [1])] #?@(:cljs [2])"]
+   ["#?@(:cljs [2] #_[#?@(:clj [1])])" "#?@(:cljs [2] #_[#?@(:clj [1])])"]])
 
 (def ^:private rows
   (vec (distinct
