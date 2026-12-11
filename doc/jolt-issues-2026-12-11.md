@@ -1,8 +1,13 @@
-# Drafts: issues for Jolt
+# Issues for Jolt
 
 Five issues for <https://github.com/jolt-lang/jolt>, from the "yes" rows of
-`jolt-gaps.md`. **Not filed.** They go out under the user's account, when
-the user says so (`jolt-plan-2026-12-11.md`, rule 9).
+`jolt-gaps.md`. **Filed on 2026-12-11**, on the user's go
+(`jolt-plan-2026-12-11.md`, rule 9), as written here:
+[#2236](https://github.com/jolt-lang/jolt/issues/2236) (1),
+[#2237](https://github.com/jolt-lang/jolt/issues/2237) (2),
+[#2238](https://github.com/jolt-lang/jolt/issues/2238) (3),
+[#2239](https://github.com/jolt-lang/jolt/issues/2239) (4),
+[#2240](https://github.com/jolt-lang/jolt/issues/2240) (5).
 
 How they were checked, 2026-12-11:
 
