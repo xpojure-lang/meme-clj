@@ -152,28 +152,27 @@
   [text]
   (-> text stages/strip-bom stages/strip-shebang))
 
-(defn- render-output
-  "The exact bytes one input file becomes — a pure function of the source.
-   No I/O and no writes, so `--check` and `--stdout` route through this and
-   never reach a writer.
+(defn- finish-output
+  "The exact bytes one input file becomes, from what its command made of it:
+   `text`, to be written at `out-path`. A pure function, so `--check` and
+   `--stdout` route through it and never reach a writer.
 
-   `out-path` is where the result would be written (equal to `path` for an
-   in-place command like `format`). A BOM and a `#!` shebang line are trivia
-   the writers keep like any other, so an executable .m1clj script keeps its
-   shebang through `format`. A converter changes the extension, and there the
-   interpreter line is wrong: it is dropped from the output. The decision is
-   derived from the paths rather than from which command is running, so there
-   is one rule instead of a per-command flag that has to be kept in sync.
+   `out-path` equals `path` for an in-place command like `format`. A BOM and
+   a `#!` shebang line are trivia the writers keep like any other, so an
+   executable .m1clj script keeps its shebang through `format`. A converter
+   changes the extension, and there the interpreter line is wrong: it is
+   dropped from the output. The decision is derived from the paths rather
+   than from which command is running, so there is one rule instead of a
+   per-command flag that has to be kept in sync.
 
    The trailing newline belongs to the BODY — the output after any BOM and
    shebang — and is added only when the body is not empty and does not end in
    one. Appending unconditionally grew every form-less file by one byte per
    run, so `--check` on such a file never converged; deciding on the whole
    output would put a newline after a BOM-only file's BOM."
-  [transform src path out-path]
-  (let [formatted (transform src)
-        body (converted formatted)
-        out (if (= path out-path) formatted body)]
+  [text path out-path]
+  (let [body (converted text)
+        out (if (= path out-path) text body)]
     (if (or (= "" body) (str/ends-with? out "\n"))
       out
       (str out "\n"))))
@@ -258,64 +257,84 @@
 (defn- unreadable-note [n]
   (when (pos? n) (str ", " n " unreadable director" (if (= 1 n) "y" "ies"))))
 
-(defn- process-files [{:keys [inputs pred transform output-fn stdout check verb
-                              warn-skipped?]}]
+(defn- process-files
+  "The one loop of every file command. Walk `inputs` for the files `pred`
+   keeps, make each file's output with `transform` (fn [src path] → text),
+   then print it (`stdout`), compare it with the file (`check`), or write it
+   where `out-path` (fn [path text] → path) says. Every file is made before
+   any is written: `transpile` places a named file by the namespace its
+   output declares, and the collision pre-flight needs every output path.
+   A file that cannot be read, made or written is an error of its own, named
+   with the file; the others go on, and the summary counts both.
+   `transpile` had a loop of its own, without that error path or count."
+  [{:keys [inputs pred transform out-path stdout check verb warn-skipped?
+           empty-message]}]
   (let [scan       (scan-inputs inputs pred)
         expanded   (distinct-by-canonical-path (:files scan))
         unreadable (report-walk! inputs pred scan)]
     (when warn-skipped? (warn-skipped-guest-files! inputs pred))
     (when (empty? expanded)
-      (println "No matching files found.")
+      (println (or empty-message "No matching files found."))
       (cli-exit! 1))
-    (let [out-path-fn (if output-fn output-fn identity)
-          ;; Pre-flight before the loop opens a single writer. `--check` and
-          ;; `--stdout` write nothing, so a collision cannot destroy anything
-          ;; on those paths and is not an error there.
+    (let [made (mapv (fn [path]
+                       (let [src (try (slurp path) (catch Exception _ nil))]
+                         (if (nil? src)
+                           {:path path :error (ex-info (str "Cannot read file: " path) {})}
+                           ;; Throwable so a StackOverflowError / AssertionError
+                           ;; on a pathological file is formatted, not dumped.
+                           (try (let [text (transform src path)
+                                      out  (out-path path text)]
+                                  {:path path :src src :out out
+                                   :output (finish-output text path out)})
+                                (catch Throwable e {:path path :src src :error e})))))
+                     expanded)
+          ;; Pre-flight before the first write. `--check` and `--stdout`
+          ;; write nothing, so a collision cannot destroy anything on those
+          ;; paths and is not an error there. A file that failed is written
+          ;; nowhere.
+          writable (remove :error made)
           _ (when-not (or stdout check)
-              (check-output-collisions! expanded out-path-fn))
+              (check-output-collisions! (map :path writable)
+                                        (into {} (map (juxt :path :out)) writable)))
           banner-stdout? (and stdout (> (count expanded) 1))
-          process-one
-          (fn [path]
-            (let [src (try (slurp path) (catch Exception _ nil))]
-              (try
-                (when (nil? src) (throw (ex-info (str "Cannot read file: " path) {})))
-                (let [out    (out-path-fn path)
-                      ;; One render, three consumers. --check never reaches
-                      ;; a writer because there is no writer on its branch.
-                      render (fn [] (render-output transform src path out))]
-                  (cond
-                    ;; Several inputs concatenated onto one stream need to
-                    ;; say where each part came from, or the result is a
-                    ;; blob that names none of its sources. A banner is
-                    ;; ordinary comment trivia, so the output stays
-                    ;; parseable; `render-output` guarantees the trailing
-                    ;; newline that keeps the next banner on its own line.
-                    ;; Single-file --stdout is unchanged.
-                    stdout (do (when banner-stdout?
-                                 (println (str ";; ==> " path)))
-                               (print (render)) (flush) :ok)
-                    ;; :dirty, not :fail — "needs reformatting" and "could
-                    ;; not be processed" are different outcomes and the
-                    ;; summary reports them separately. Both still exit 1.
-                    check  (if (= src (render))
-                             :ok
-                             (do (println (str "would reformat: " path)) :dirty))
-                    :else  (do (spit out (render))
-                               (println (if (= path out)
-                                          (str verb " " path)
-                                          (str path " → " out)))
-                               :ok)))
-                ;; Throwable so a StackOverflowError / AssertionError while
-                ;; processing a pathological file is formatted, not dumped.
-                (catch Throwable e
+          fail! (fn [path src e]
                   (binding [*out* *err*]
                     ;; Name the file. A directory run used to emit anonymous
                     ;; `Error:` blocks, so with several failures you could
                     ;; not tell which file each one came from.
                     (println (str "Error in " path ":"))
                     (println (errors/format-error e src)))
-                  :fail))))
-          results (doall (map process-one expanded))
+                  :fail)
+          process-one
+          (fn [{:keys [path src out output error]}]
+            (if error
+              (fail! path src error)
+              (try
+                (cond
+                  ;; Several inputs concatenated onto one stream need to say
+                  ;; where each part came from, or the result is a blob that
+                  ;; names none of its sources. A banner is ordinary comment
+                  ;; trivia, so the output stays parseable; `finish-output`
+                  ;; guarantees the trailing newline that keeps the next
+                  ;; banner on its own line. Single-file --stdout is
+                  ;; unchanged.
+                  stdout (do (when banner-stdout?
+                               (println (str ";; ==> " path)))
+                             (print output) (flush) :ok)
+                  ;; :dirty, not :fail — "needs reformatting" and "could not
+                  ;; be processed" are different outcomes and the summary
+                  ;; reports them separately. Both still exit 1.
+                  check  (if (= src output)
+                           :ok
+                           (do (println (str "would reformat: " path)) :dirty))
+                  :else  (do (some-> (.getParentFile (io/file out)) .mkdirs)
+                             (spit out output)
+                             (println (if (= path out)
+                                        (str verb " " path)
+                                        (str path " → " out)))
+                             :ok))
+                (catch Throwable e (fail! path src e)))))
+          results (doall (map process-one made))
           total   (count results)
           failed  (count (filter #{:fail} results))
           dirty   (count (filter #{:dirty} results))]
@@ -415,8 +434,8 @@
       (process-files
         {:inputs    inputs
          :pred      actual-pred
-         :transform (fn [src] ((cmd l) src lopts))
-         :output-fn (when output-fn (partial output-fn l))
+         :transform (fn [src _] ((cmd l) src lopts))
+         :out-path  (if output-fn (fn [path _] (output-fn l path)) (fn [path _] path))
          :stdout    stdout
          :check     check
          :verb      verb
@@ -701,79 +720,42 @@
     (let [[lang-name l] (get-lang lang nil)
           _ (registry/check-support l lang-name :to-clj)
           to-clj-fn (:to-clj l)
-          scan (scan-inputs inputs (lang-file-pred l))
-          expanded (distinct-by-canonical-path (:files scan))
-          unreadable (report-walk! inputs (lang-file-pred l) scan)
+          sep java.io.File/separator
           ;; Find the common root of all inputs to compute relative paths
-          roots (mapv input-root inputs)]
-      (when (empty? expanded)
-        (println "No .m1clj files found.")
-        (cli-exit! 1))
-      (let [sep java.io.File/separator
-            file-inputs (into #{} (comp (remove #(.isDirectory (io/file %))) (map canonical)) inputs)
-            ;; Transpile everything before writing anything: a single file's
-            ;; output path comes from the namespace it declares, and the
-            ;; whole batch is pre-flighted for collisions before the first
-            ;; spit. `transpile` has its own loop, separate from
-            ;; `process-files`, so this is a second site for that defect.
-            rendered (into {}
-                           (map (fn [path]
-                                  (let [src (try (slurp path) (catch Exception _ nil))]
-                                    [path (if (nil? src)
-                                            {:error (ex-info (str "Cannot read file: " path) {})}
-                                            (try (let [text (to-clj-fn src)]
-                                                   (if-let [refusal (unloadable-output l path text)]
-                                                     {:src src :error refusal}
-                                                     {:src src :text text}))
-                                                 ;; Throwable so a StackOverflowError / AssertionError
-                                                 ;; while transpiling a pathological file is formatted,
-                                                 ;; not dumped.
-                                                 (catch Throwable e {:src src :error e})))])))
-                           expanded)
-            out-path-for
-            (fn [path]
-              (let [abs (canonical path)
-                    host (registry/host-path l (.getName (io/file path)))
-                    host-ext (subs host (str/last-index-of host "."))
-                    ns-sym (when (contains? file-inputs abs)
-                             (ns-declared-by (:text (rendered path))))
-                    ;; Find the matching root to strip. Use the platform
-                    ;; File separator — getCanonicalPath returns `\` on
-                    ;; Windows and `/` elsewhere; a hardcoded `/` would
-                    ;; never match on Windows and collapse every file to
-                    ;; its basename in the flat `out-dir` fallback.
-                    root (some #(when (str/starts-with? abs (str % sep)) %) roots)
-                    rel (cond
-                          ;; A file named on the command line lands on the
-                          ;; classpath path of its namespace, not on its
-                          ;; basename (M20).
-                          ns-sym (str (ns->path ns-sym sep) host-ext)
-                          root   (registry/host-path l (subs abs (inc (count root))))
-                          :else  host)]
-                (str out-dir sep rel)))
-            _ (check-output-collisions! expanded out-path-for)
-            process-one
-            (fn [path]
-              (let [{:keys [src text error]} (rendered path)]
-                (if error
-                  (binding [*out* *err*]
-                    (println (str "Error in " path ":"))
-                    (println (errors/format-error error src))
-                    :fail)
-                  (let [out-path (out-path-for path)
-                        out-file (io/file out-path)]
-                    (.mkdirs (.getParentFile out-file))
-                    (spit out-file (str (converted text) "\n"))
-                    (println (str path " → " out-path))
-                    :ok))))
-            results (doall (map process-one expanded))
-            total (count results)
-            failed (count (filter #{:fail} results))]
-        (println)
-        (println (str total " file(s) transpiled to " out-dir
-                      (when (pos? failed) (str ", " failed " failed"))
-                      (unreadable-note unreadable)))
-        (when (pos? (+ failed unreadable)) (cli-exit! 1))))))
+          roots (mapv input-root inputs)
+          file-inputs (into #{} (comp (remove #(.isDirectory (io/file %))) (map canonical)) inputs)
+          out-path-for
+          (fn [path text]
+            (let [abs (canonical path)
+                  host (registry/host-path l (.getName (io/file path)))
+                  host-ext (subs host (str/last-index-of host "."))
+                  ns-sym (when (contains? file-inputs abs)
+                           (ns-declared-by text))
+                  ;; Find the matching root to strip. Use the platform
+                  ;; File separator — getCanonicalPath returns `\` on
+                  ;; Windows and `/` elsewhere; a hardcoded `/` would
+                  ;; never match on Windows and collapse every file to
+                  ;; its basename in the flat `out-dir` fallback.
+                  root (some #(when (str/starts-with? abs (str % sep)) %) roots)
+                  rel (cond
+                        ;; A file named on the command line lands on the
+                        ;; classpath path of its namespace, not on its
+                        ;; basename (M20).
+                        ns-sym (str (ns->path ns-sym sep) host-ext)
+                        root   (registry/host-path l (subs abs (inc (count root))))
+                        :else  host)]
+              (str out-dir sep rel)))]
+      (process-files
+        {:inputs inputs
+         :pred (lang-file-pred l)
+         :transform (fn [src path]
+                      (let [text (to-clj-fn src)]
+                        (if-let [refusal (unloadable-output l path text)]
+                          (throw refusal)
+                          text)))
+         :out-path out-path-for
+         :verb (str "transpiled to " out-dir)
+         :empty-message "No .m1clj files found."}))))
 
 (defn- ns-of-clj-file
   "Read the first `(ns ...)` form from a .clj or .cljc file, return its symbol."

@@ -179,7 +179,7 @@
           ".m1clj input is transpiled under the default (m1clj) lang")
       (is (not (.exists (File. out-dir "b.clj")))
           ".m2clj input must NOT be transpiled under the m1clj lang")
-      (is (str/includes? (str out-buf) "1 file(s) transpiled")))
+      (is (str/includes? (str out-buf) "1 file(s), 1 transpiled")))
     (testing "--lang m2clj transpiles only m2clj inputs"
       (let [out-dir2 (doto (File/createTempFile "meme-mixed-out2" "")
                        (.delete) (.mkdirs))
@@ -191,7 +191,7 @@
                                   :lang "m2clj"})))
         (is (.exists (File. out-dir2 "b.clj")))
         (is (not (.exists (File. out-dir2 "a.clj"))))
-        (is (str/includes? (str buf2) "1 file(s) transpiled"))))))
+        (is (str/includes? (str buf2) "1 file(s), 1 transpiled"))))))
 
 (deftest transpile-reads-source-once
   (testing "successful transpile reads source exactly once"
@@ -577,8 +577,10 @@
       (is (= "a.clj" (:file (collect {:opts {:file ["a.clj" "b.clj"]} :args []})))))))
 
 ;; ---------------------------------------------------------------------------
-;; Scar tissue (RC3b / F18, F18b): render-output is the one place that decides
-;; the bytes, and it is pure — so --check and --stdout reach no writer.
+;; Scar tissue (RC3b / F18, F18b): the transform and `finish-output` are the
+;; one place that decides the bytes, and they are pure — so --check and
+;; --stdout reach no writer. `render-output` below is how `process-files`
+;; composes them.
 ;;
 ;; F18: `process-files` did `(str preamble (transform src))` while the guest's
 ;; no-forms branch returned `src` — preamble included. A shebang-only file
@@ -587,8 +589,13 @@
 ;; one, so any form-less file grew a byte per run and --check never converged.
 ;; ---------------------------------------------------------------------------
 
+(defn- render-output
+  "The bytes `process-files` writes for `src` at `out-path`."
+  [transform src path out-path]
+  (#'cli/finish-output (transform src) path out-path))
+
 (deftest render-output-emits-the-preamble-exactly-once
-  (let [render #'cli/render-output]
+  (let [render render-output]
     (testing "in-place (out-path = path): the preamble is re-emitted once"
       (is (= "#!/usr/bin/env bb\n"
              (render identity "#!/usr/bin/env bb\n" "a.m1clj" "a.m1clj"))))
@@ -610,7 +617,7 @@
         (is (= once (render identity once "a" "a")))))))
 
 (deftest render-output-appends-at-most-one-trailing-newline
-  (let [render #'cli/render-output]
+  (let [render render-output]
     (testing "a result with no trailing newline gets exactly one"
       (is (= "(f x)\n" (render (constantly "(f x)") "src" "a" "b"))))
     (testing "a result that already ends in a newline is left alone"
@@ -724,7 +731,7 @@
 ;; line of its own, so the converter's output began "﻿\n#!…" and dropping
 ;; a leading BOM and shebang found no shebang to drop.
 (deftest a-converter-drops-a-bom-and-shebang-with-nothing-after-them
-  (let [render #'cli/render-output
+  (let [render render-output
         to-clj (fn [s] ((requiring-resolve 'm1clj-lang.api/m1clj->clj) s))]
     (is (= "" (render to-clj "﻿#!/usr/bin/env bb\n" "a.m1clj" "a.clj")))
     (is (= ";; c\n" (render to-clj "﻿;; c\n" "a.m1clj" "a.clj")))))
@@ -939,7 +946,7 @@
         (is (not (re-find #"c\.m1clj" (str err-buf)))))
       (testing "the run fails"
         (is (= [1] @exits))
-        (is (re-find #"4 file\(s\) transpiled.*2 failed" (str out-buf))))
+        (is (re-find #"4 file\(s\), 2 transpiled.*2 failed" (str out-buf))))
       (testing "and what was written loads"
         (binding [*ns* (create-ns 'meme.cli-test.d10)]
           (refer-clojure)
@@ -988,3 +995,56 @@
           (let [{:keys [exit err]} (run cmd ext src {:style "clj"})]
             (is (= 1 exit))
             (is (str/includes? err "unknown --style") err)))))))
+
+;; ---------------------------------------------------------------------------
+;; W41, W44: `transpile` had a loop of its own. A write that failed was a raw
+;; error dump with no summary, and the summary counted a failed file as
+;; transpiled. It runs through `process-files` now, as the other commands do.
+;; ---------------------------------------------------------------------------
+
+(defn- transpile-run
+  "Run `transpile` on `opts`; {:out :err :exit}, :exit nil when it did not
+   call `cli-exit!`."
+  [opts]
+  (let [out (java.io.StringWriter.)
+        err (java.io.StringWriter.)
+        exit (atom nil)]
+    (with-redefs [cli/cli-exit! (fn [c] (reset! exit c) (throw (ex-info "exit" {::exit c})))]
+      (binding [*out* out *err* err]
+        (try (cli/transpile-m1clj opts)
+             (catch clojure.lang.ExceptionInfo e
+               (when-not (::exit (ex-data e)) (throw e))))))
+    {:out (str out) :err (str err) :exit @exit}))
+
+(defn- temp-dir [prefix]
+  (doto (File/createTempFile prefix "") (.delete) (.mkdirs)))
+
+(deftest transpile-reports-a-failed-write-and-counts-it
+  (let [src (temp-dir "m1clj-w41-src")
+        out (temp-dir "m1clj-w41-out")]
+    (try
+      (.mkdirs (io/file src "app"))
+      (spit (io/file src "app" "core.m1clj") "ns(app.core)\n")
+      (spit (io/file src "ok.m1clj") "ns(ok)\n")
+      ;; A file where the output needs a directory: the write fails.
+      (spit (io/file out "app") "in the way\n")
+      (let [{:keys [out err exit]} (transpile-run {:file (.getPath src) :out (.getPath (io/file out))})]
+        (is (= 1 exit) (str out err))
+        (is (str/includes? err (str "Error in " (io/file src "app" "core.m1clj"))) err)
+        (is (str/includes? out "2 file(s), 1 transpiled to") out)
+        (is (str/includes? out "1 failed") out))
+      (finally
+        (doseq [d [src out] f (reverse (file-seq d))] (.delete ^File f))))))
+
+(deftest transpile-does-not-count-a-failed-file-as-transpiled
+  (let [src (temp-dir "m1clj-w44-src")
+        out (temp-dir "m1clj-w44-out")]
+    (try
+      (spit (io/file src "good.m1clj") "ns(good)\n")
+      (spit (io/file src "bad.m1clj") "ns(bad\n")
+      (let [{:keys [out err exit]} (transpile-run {:file (.getPath src) :out (.getPath out)})]
+        (is (= 1 exit) (str out err))
+        (is (str/includes? out "2 file(s), 1 transpiled to") out)
+        (is (str/includes? out "1 failed") out))
+      (finally
+        (doseq [d [src out] f (reverse (file-seq d))] (.delete ^File f))))))

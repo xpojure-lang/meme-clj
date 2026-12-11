@@ -830,7 +830,10 @@
       (with-dir [out]
         (put! src "a.m1clj" "#!/usr/bin/env bb\n")
         (is (= 0 (:exit (bb-meme "transpile" src "--out" out))))
-        (is (= "\n" (txt (io/file out "a.clj")))
+        ;; Empty, as `to-clj` writes it: `transpile` runs through the same
+        ;; loop since W41/W44, and an empty body gets no newline. Its own
+        ;; loop wrote "\n".
+        (is (= "" (txt (io/file out "a.clj")))
             "the shebang is dropped, not re-emitted")))))
 
 ;; ---------------------------------------------------------------------------
