@@ -815,7 +815,7 @@ Both `:extension` (string) and `:extensions` (vector) are accepted. Both are nor
 
 Install a handler for resolving string values in the given command slot. `handler` is `(fn [string-value] → command-fn)` and is called once per `register!`/`load-edn` for each string value in that slot.
 
-The registry itself is lang-agnostic: it does not know how to interpret a string path. Meme installs its own `:run` handler at load time, which treats the string as a prelude `.m1clj` file path:
+The registry itself is lang-agnostic: it does not know how to interpret a string path. Each M-expression guest installs a `:run` handler at load time (the first to load wins), which treats the string as the path of a prelude. The prelude, and the source run after it, are read by the lang the prelude's extension names: a `.m2clj` prelude is m2clj whichever guest loaded first. A prelude whose extension no lang with a `:run` claims is refused, naming it:
 
 ```clojure
 ;; m1clj-lang.api (JVM only)

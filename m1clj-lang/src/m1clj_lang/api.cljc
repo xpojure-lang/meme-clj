@@ -320,19 +320,32 @@
 ;; the registry pure infrastructure and avoids the old circular dep.
 #?(:clj (registry/register-builtin! :m1clj lang-map))
 
-;; Install m1clj's string handler for :run — a string value is a prelude
-;; .m1clj path that runs before user source. Keeps this m1clj convention
-;; inside the lang's own namespace rather than hardcoded in the registry.
+;; Install m1clj's string handler for :run — a string value is the path of a
+;; prelude that runs before user source, both read by the lang the prelude's
+;; extension names. Keeps this convention inside the lang's own namespace
+;; rather than hardcoded in the registry.
 #?(:clj
    (registry/register-string-handler! :run
      (fn [prelude-path]
-       (fn [source opts]
-         ;; The prelude is a file of its own: its vars name it, not the
-         ;; source it is run before — and whether a reader conditional is
-         ;; read in it is decided by ITS name, not the script's (P7-R6).
-         (let [f (java.io.File. (str prelude-path))]
-           ((run-string-var) (slurp prelude-path)
-                            (assoc (dissoc opts :prelude :lang :read-cond)
-                                   :file (.getAbsolutePath f)
-                                   :source-name (.getName f))))
-         ((run-string-var) source opts)))))
+       ;; The prelude, and the source run after it, are read by the lang the
+       ;; prelude's extension names. The handler is global and the first
+       ;; guest to load installs it, so running both through this guest read
+       ;; an m2clj prelude as m1clj whenever m1clj loaded first.
+       (let [[lang-name l] (registry/resolve-by-extension (str prelude-path))
+             run-fn (:run l)]
+         (when-not run-fn
+           (throw (ex-info (str "Cannot run the prelude " prelude-path
+                                (if lang-name
+                                  (str ": lang " (pr-str lang-name) " has no :run")
+                                  ": no lang claims its extension"))
+                           {:prelude prelude-path :lang lang-name})))
+         (fn [source opts]
+           ;; The prelude is a file of its own: its vars name it, not the
+           ;; source it is run before — and whether a reader conditional is
+           ;; read in it is decided by ITS name, not the script's (P7-R6).
+           (let [f (java.io.File. (str prelude-path))]
+             (run-fn (slurp prelude-path)
+                     (assoc (dissoc opts :prelude :lang :read-cond)
+                            :file (.getAbsolutePath f)
+                            :source-name (.getName f))))
+           (run-fn source opts))))))

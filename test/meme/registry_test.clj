@@ -1,7 +1,8 @@
 (ns meme.registry-test
   "End-to-end tests for lang command maps, EDN loading, and user
    lang registration."
-  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [meme.registry :as registry]
             [meme.test-registry :as test-registry]
             ;; Explicit requires trigger built-in self-registration so
@@ -436,3 +437,28 @@
       (registry/register-builtin! :m1clj (get saved :m1clj))
       (is (= :m1clj (first (registry/resolve-by-extension "a.m1clj"))))
       (finally (reset! registry-atom saved)))))
+
+;; ---------------------------------------------------------------------------
+;; W39: the string `:run` handler is global and the first guest to load
+;; installs it, so with m1clj loaded first an m2clj prelude, and the source
+;; run after it, were read as m1clj: `(1 2)` was refused. The handler now
+;; runs both through the lang the prelude's extension names.
+;; ---------------------------------------------------------------------------
+
+(deftest a-prelude-is-run-by-the-lang-its-extension-names
+  (let [handler (get @@#'registry/string-handlers :run)]
+    (testing "an m2clj prelude and its source are read as m2clj"
+      (let [prelude (tmp-file "w39-prelude" ".m2clj")]
+        (spit prelude "def(w39-xs (1 2))")
+        (is (= 4 ((handler prelude) "+(count(w39-xs) count((3 4)))" {})))))
+    (testing "an m1clj prelude is still read as m1clj"
+      (let [prelude (tmp-file "w39-prelude" ".m1clj")]
+        (spit prelude "def(w39-y 2)")
+        (is (= 3 ((handler prelude) "inc(w39-y)" {})))))
+    (testing "a prelude no lang runs is refused, by name"
+      (let [prelude (tmp-file "w39-prelude" ".txt")]
+        (spit prelude "x")
+        (let [msg (try (handler prelude) nil
+                       (catch clojure.lang.ExceptionInfo e (ex-message e)))]
+          (is (some? msg))
+          (is (str/includes? (str msg) (str prelude)) msg))))))
