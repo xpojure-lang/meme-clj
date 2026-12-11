@@ -945,7 +945,7 @@
     (when (has? :to-m1clj) (println "  meme to-m1clj  <file|dir> [--width N] [--style canon|flat] [--stdout]  (alias: from-clj)"))
     (when (some #(get (registry/resolve-lang %) :to-m2clj) (registry/available-langs))
       (println "  meme to-m2clj  <file|dir> [--width N] [--style canon|flat] [--stdout]"))
-    (when (has? :format)  (println "  meme format <file|dir> [--style canon|flat|clj] [--stdout] [--check]"))
+    (when (has? :format)  (println "  meme format <file|dir> [--width N] [--style canon|flat|clj] [--stdout] [--check]"))
     (when (has? :to-clj)  (println "  meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]  (alias: compile)"))
     (when (has? :to-clj)  (println "  meme build     <src-dir|file...> [--out target/classes] [--lang name]"))
     (println "  meme inspect [--lang name]")

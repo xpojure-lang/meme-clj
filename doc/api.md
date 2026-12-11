@@ -145,6 +145,7 @@ Format Clojure forms as canonical (width-aware, multi-line) m1clj text. Uses ind
 
 Options:
 - `:width` — target line width (default: 80)
+- `:style` — as `format-m1clj` takes it
 
 ```clojure
 (format-m1clj-forms ['(defn greet [name] (println (str "Hello " name)))])
@@ -163,7 +164,7 @@ Source-to-source convenience: parses an m1clj source string into the AST tier an
 
 Options:
 - `:width` — target line width (default: 80)
-- `:style` — formatter style override
+- `:style` — `"canon"` or unset for canon; `"flat"`, one line per form, which takes no width; `"clj"`, Clojure laid out by canon's `:clj` mode at `:width`; or a style map, canon with that style (see `m1clj-lang/CLAUDE.md`). Anything else, a keyword included, throws. The converters' adapters take `"canon"` and `"flat"`. m2clj's `format-m2clj` and `format-m2clj-forms` take the same; clj-lang's `format-clj` takes `"canon"`, `"clj"` (both canon), `"flat"` or a style map.
 
 ### Text-to-text track
 

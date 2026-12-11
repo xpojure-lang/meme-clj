@@ -1440,3 +1440,55 @@
             #(m2/format-m2clj % {})]]]
     (testing label
       (is (= out (fmt out)) (str label " wrote " (pr-str out))))))
+
+;; ---------------------------------------------------------------------------
+;; Phase C review, findings 2-5. Every entry point that takes `:style` takes
+;; a style name it knows, a style map, or nothing. Canon read `(:style opts
+;; style)`, so a `:style nil` that was present replaced canon's style map,
+;; and no slot stayed on the head line — W5's symptom. A keyword or symbol
+;; style did the same, and so did every style given to
+;; `format-m1clj-forms` / `format-m2clj-forms`, which skipped the check. The
+;; refusal named the names the entry point takes: `to-clj` refused "clj"
+;; while saying it expected "clj".
+;; ---------------------------------------------------------------------------
+
+(def ^:private canon-defn "defn( foo [x]\n  let([a 1 b 2] +(a b x))\n)")
+
+(deftest every-style-entry-point-takes-a-known-style-or-none
+  (let [clj-src "(defn foo [x] (let [a 1 b 2] (+ a b x)))"
+        m1-src  "defn(foo [x] let([a 1 b 2] +(a b x)))"]
+    (testing ":style nil is canon"
+      (is (= canon-defn (lang/format-m1clj m1-src {:width 30})) "the default")
+      (is (= canon-defn (lang/format-m1clj m1-src {:width 30 :style nil})))
+      (is (= canon-defn (m2/format-m2clj m1-src {:width 30 :style nil})))
+      (is (= canon-defn (lang/to-m1clj clj-src {:width 30 :style nil})))
+      (is (= canon-defn (m2/to-m2clj clj-src {:width 30 :style nil})))
+      (is (= (clj-lang/format-clj clj-src {:width 30})
+             (clj-lang/format-clj clj-src {:width 30 :style nil}))))
+    (testing "the forms formatters take the same names as format"
+      (let [forms (lang/m1clj->forms m1-src)]
+        (is (= canon-defn (lang/format-m1clj-forms forms {:width 30 :style "canon"})))
+        (is (= canon-defn (lang/format-m1clj-forms forms {:width 30 :style nil})))
+        (is (= (lang/forms->m1clj forms) (lang/format-m1clj-forms forms {:style "flat"})))
+        (is (= canon-defn (m2/format-m2clj-forms forms {:width 30 :style "canon"})))
+        (is (str/starts-with? (lang/format-m1clj-forms forms {:width 30 :style "clj"}) "(defn"))
+        (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Unknown :style"
+                              (lang/format-m1clj-forms forms {:style "bogus"})))
+        (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Unknown :style"
+                              (m2/format-m2clj-forms forms {:style "bogus"})))))
+    (testing "a keyword or symbol style is refused"
+      (doseq [[label f] [["format-m1clj" #(lang/format-m1clj m1-src {:style %})]
+                         ["format-m2clj" #(m2/format-m2clj m1-src {:style %})]
+                         ["format-clj"   #(clj-lang/format-clj clj-src {:style %})]
+                         ["m1 to-clj"    #(lang/to-clj m1-src {:style %})]
+                         ["to-m1clj"     #(lang/to-m1clj clj-src {:style %})]]
+              s [:canon :flat 'canon]]
+        (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Unknown :style"
+                              (f s))
+            (str label " took " (pr-str s)))))
+    (testing "the refusal names what the entry point takes"
+      (let [msg (try (lang/to-clj m1-src {:style "clj"}) nil
+                     (catch #?(:clj Exception :cljs js/Error) e (ex-message e)))]
+        (is (some? msg))
+        (is (not (str/includes? (str msg) "\"clj\" or")) msg)
+        (is (str/includes? (str msg) "\"flat\"") msg)))))

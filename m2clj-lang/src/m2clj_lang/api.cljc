@@ -103,15 +103,19 @@
   {:pre [(sequential? forms)]}
   (fmt-flat/format-forms forms))
 
+(declare ^:private format-by-style)
+
 (defn format-m2clj-forms
   "Format Clojure forms as canonical m2clj source string (multi-line, indented).
 
    opts keys:
-     :width  — target line width (int, default 80)"
+     :width  — target line width (int, default 80)
+     :style  — as `format-m2clj` takes it: \"canon\" or unset, \"flat\",
+               \"clj\", or a style map for canon"
   ([forms] (format-m2clj-forms forms nil))
   ([forms opts]
    {:pre [(sequential? forms)]}
-   (fmt-canon/format-forms forms opts)))
+   (format-by-style forms opts)))
 
 (defn forms->clj
   "Print Clojure forms as Clojure source string. Plain forms carry no
@@ -205,14 +209,28 @@
   "`opts` as canon takes them. To canon `:style` is a style map; to the CLI
    it is a style's name, and `\"canon\"` names canon itself. Handed on, the
    name replaced canon's style map, and canon then kept no slot on the head
-   line. Any other name is unknown."
-  [opts]
+   line; so did a `:style nil` that was present, since canon reads
+   `(:style opts style)`. A style map is canon's; nil and `\"canon\"` are
+   canon's own. Anything else is refused, with `names`, the style names the
+   entry point takes."
+  [opts names]
   (let [s (:style opts)]
-    (cond (not (string? s)) opts
-          (= "canon" s)     (dissoc opts :style)
-          :else (throw (ex-info (str "Unknown :style " (pr-str s)
-                                     " — expected \"canon\", \"flat\", \"clj\" or a style map")
+    (cond (map? s)                   opts
+          (or (nil? s) (= "canon" s)) (dissoc opts :style)
+          :else (throw (ex-info (str "Unknown :style " (pr-str s) " — expected "
+                                     (apply str (interpose ", " (map pr-str names)))
+                                     " or a style map")
                                 {:style s})))))
+
+(defn- format-by-style
+  "Lay `children` — AST nodes or forms — out by `opts`'s `:style`:
+   `\"flat\"`, one line per form; `\"clj\"`, Clojure, which is canon in
+   its `:clj` mode, so `:width` holds; otherwise canon (`canon-opts`)."
+  [children opts]
+  (case (:style opts)
+    "flat" (fmt-flat/format-forms children)
+    "clj"  (fmt-canon/format-forms children (assoc (dissoc opts :style) :mode :clj))
+    (fmt-canon/format-forms children (canon-opts opts ["canon" "flat" "clj"]))))
 
 (defn format-m2clj
   "Format m2clj source text. Reads source, formats via canonical formatter.
@@ -226,12 +244,7 @@
       ;; Nothing but trivia — comments, discards, a shebang, a BOM — so
       ;; nothing to format: the text comes back as written.
       source
-      (case (:style opts)
-        "flat" (fmt-flat/format-forms children)
-        ;; Clojure output is canon in its `:clj` mode, so `--width` holds.
-        "clj"  (fmt-canon/format-forms children
-                                       (assoc (dissoc opts :style) :mode :clj))
-        (fmt-canon/format-forms children (canon-opts opts))))))
+      (format-by-style children opts))))
 
 (defn ^:no-doc to-clj
   "CLI-dispatch adapter: m2clj source → Clojure text, laid out by canon at
@@ -243,7 +256,7 @@
    (if (= "flat" (:style opts))
      (m2clj->clj source opts)
      (fmt-canon/format-forms (ast-root->children-with-trailing (m2clj->ast source opts))
-                             (assoc (canon-opts opts) :mode :clj)))))
+                             (assoc (canon-opts opts ["canon" "flat"]) :mode :clj)))))
 
 #?(:clj
    (defn ^:no-doc to-m2clj
@@ -256,7 +269,7 @@
       (if (= "flat" (:style opts))
         (clj->m2clj source opts)
         (fmt-canon/format-forms (ast-root->children-with-trailing (clj->ast source opts))
-                                (canon-opts opts))))))
+                                (canon-opts opts ["canon" "flat"]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Entry points, resolved late

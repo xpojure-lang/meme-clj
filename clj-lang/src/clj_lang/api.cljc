@@ -38,12 +38,14 @@
   "`opts` as canon takes them. To canon `:style` is a style map; to the CLI
    it is a style's name, and both `\"canon\"` and `\"clj\"` name canon
    here, since clj-lang's canon writes Clojure. Handed on, the name replaced
-   canon's style map, and canon then kept no slot on the head line. Any
-   other name is unknown."
+   canon's style map, and canon then kept no slot on the head line; so did a
+   `:style nil` that was present, since canon reads `(:style opts style)`.
+   A style map is canon's; nil and these names are canon's own. Anything
+   else is refused."
   [opts]
   (let [s (:style opts)]
-    (cond (not (string? s))      (or opts {})
-          (#{"canon" "clj"} s)   (dissoc opts :style)
+    (cond (map? s)                          opts
+          (or (nil? s) (#{"canon" "clj"} s)) (dissoc (or opts {}) :style)
           :else (throw (ex-info (str "Unknown :style " (pr-str s)
                                      " — expected \"canon\", \"clj\", \"flat\" or a style map")
                                 {:style s})))))
