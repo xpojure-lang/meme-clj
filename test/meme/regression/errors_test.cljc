@@ -286,8 +286,9 @@
     (testing "and is not buried under a second sentence"
       (is (not (str/includes? (ex-message e) "Failed to resolve"))))
     (testing "ex-data carries both the location and the resolver's own keys"
+      ;; And the reader's mark, which `meme run` positions an error by (W36).
       (is (= {:type :m1clj/resolver-error :token "::nosuch/kw" :alias "nosuch"
-              :line 3 :col 7}
+              :line 3 :col 7 :meme.tools.clj.errors/reader-error true}
              (ex-data e))))))
 
 (deftest a-resolver-that-is-not-reader-shaped-still-gets-the-context-sentence

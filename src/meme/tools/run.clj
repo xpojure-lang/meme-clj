@@ -71,18 +71,20 @@
     f))
 
 (defn- naming-the-source
-  "Call `f`, the reading of a piece of this source. An error that locates
-   itself — `:line` in its ex-data — and says nothing of a file is rethrown
-   saying which source it is in: `:file`, nil for a string. A line number
-   means nothing without it once one source loads another, and `meme run`
-   showed a loaded file's error over the script's own line of that number
-   (P4-R6). Only reading is named: what evaluation raises is the program's,
-   and `executing` says where."
+  "Call `f`, the reading of a piece of this source. A reader's error —
+   marked `:meme.tools.clj.errors/reader-error` — that says nothing of a file
+   is rethrown saying which source it is in: `:file`, nil for a string. A
+   line number means nothing without it once one source loads another, and
+   `meme run` showed a loaded file's error over the script's own line of that
+   number (P4-R6). Only the reader's errors are named: what a data reader fn
+   of the program raises while reading is the program's, and is left as it
+   was thrown, and what evaluation raises `executing` says where."
   [file f]
   (try (f)
        (catch clojure.lang.ExceptionInfo e
          (let [d (ex-data e)]
-           (throw (if (and (:line d) (not (contains? d :file)))
+           (throw (if (and (:meme.tools.clj.errors/reader-error d)
+                           (:line d) (not (contains? d :file)))
                     (doto (ex-info (ex-message e) (assoc d :file file) (ex-cause e))
                       (.setStackTrace (.getStackTrace e)))
                     e))))))

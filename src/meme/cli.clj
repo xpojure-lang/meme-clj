@@ -537,17 +537,22 @@
    printed as `clojure.main` prints it for a `.clj` script: a runtime error
    with the function, file and line it was raised at.
 
-   An error raised while reading says which source it is in
-   (`meme.tools.run`): the script's is shown against the script, another
-   file's against that file and under its name, a string's against nothing
-   (P4-R6). An error that names no source at all — raised by a lang whose
-   `:run` is its own, or by evaluation under Babashka, which does not wrap —
-   is shown against the script."
+   Only an error the reader raised is positioned in a source: its ex-data
+   is marked (`errors/reader-error?`). A program's own `ex-info` may carry a
+   `:line` and a `:file` too, and under Babashka, which wraps nothing, it was
+   shown against the script's line of that number, and the file it named was
+   read and shown. Any other error is its message.
+
+   A reader's error says which source it is in (`meme.tools.run`): the
+   script's is shown against the script, another file's against that file
+   and under its name, a string's against nothing (P4-R6). One that names no
+   source — raised by a lang whose `:run` is its own — is shown against the
+   script."
   [e source script]
   (let [wrapped (when (compiler-exception? e) (ex-cause e))
         guest-read-error (when (and wrapped
                                     (= :read-source (:clojure.error/phase (ex-data e)))
-                                    (:line (ex-data wrapped)))
+                                    (errors/reader-error? wrapped))
                            wrapped)
         shown (or guest-read-error e)
         data (ex-data shown)
@@ -557,6 +562,7 @@
       (str/trimr ((requiring-resolve 'clojure.main/ex-str)
                   ((requiring-resolve 'clojure.main/ex-triage) (Throwable->map e))))
 
+      (not (errors/reader-error? shown)) (str "Error: " (ex-message shown))
       (not (contains? data :file)) (errors/format-error shown source)
       (= file script) (errors/format-error shown source)
       (nil? file) (errors/format-error shown nil)

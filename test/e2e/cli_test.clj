@@ -885,3 +885,37 @@
       (finally
         (.setExecutable noexec true false)
         (delete-tree src)))))
+
+;; ---------------------------------------------------------------------------
+;; W36: under Babashka nothing wraps what a program throws, and `meme run`
+;; took any `ex-info` with a `:line` for a reader error. A program's own
+;; `{:line 1}` was shown against the script's line 1 with a caret, and a
+;; `:file` it named was slurped and shown. Only the reader's errors are
+;; positioned now.
+;; ---------------------------------------------------------------------------
+
+(deftest run-positions-only-the-readers-errors
+  (let [secret (doto (File/createTempFile "m1clj-w36-secret" ".txt")
+                 (.deleteOnExit)
+                 (spit "SECRET-CONTENT\n"))]
+    (testing "a program's :line is not a script position"
+      (let [f (tmp-meme "println(\"before\")\nthrow(ex-info(\"boom\" {:line 1 :col 1}))\n")
+            {:keys [exit out err]} (bb-meme "run" (str f))]
+        (is (= 1 exit))
+        (is (= "before\n" out))
+        (is (str/includes? err "boom") err)
+        (is (not (str/includes? err "println(\"before\")")) err)))
+    (testing "a program's :file is not read"
+      (let [f (tmp-meme (str "throw(ex-info(\"boom\" {:line 1 :col 1 :file "
+                             (pr-str (str secret)) "}))\n"))
+            {:keys [exit err]} (bb-meme "run" (str f))]
+        (is (= 1 exit))
+        (is (str/includes? err "boom") err)
+        (is (not (str/includes? err "SECRET-CONTENT")) err)
+        (is (not (str/includes? err (str "In " secret))) err)))
+    (testing "the reader's own error is still shown against the script"
+      (let [f (tmp-meme "println(\"ok\")\nfoo(\n")
+            {:keys [exit err]} (bb-meme "run" (str f))]
+        (is (= 1 exit))
+        (is (str/includes? err "foo(") err)
+        (is (str/includes? err "^") err)))))

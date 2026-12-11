@@ -21,17 +21,32 @@
       (when (and (>= idx 0) (< idx (count lines)))
         (nth lines idx)))))
 
+(def reader-error-key
+  "The ex-data key, true, that says the reader raised an error. A program's
+   own `ex-info` may carry `:line`, `:col` and `:file` too, and only this key
+   tells the two apart: `meme run` positions an error in a source, and reads
+   a `:file` it names, only when the key is there. A literal keyword, so the
+   generic parser engine and `meme.tools.run` set and test it without
+   requiring this namespace."
+  :meme.tools.clj.errors/reader-error)
+
+(defn reader-error?
+  "Did the reader raise `e`? See `reader-error-key`."
+  [e]
+  (true? (get (ex-data e) reader-error-key)))
+
 (defn meme-error
   "Throw a toolkit reader/tokenizer error with consistent structure.
    data may contain :line, :col (1-indexed), :cause, and :source.
    :source-context is added to ex-data when both :source and :line
-   are present. :source and :cause are always excluded from ex-data."
+   are present. :source and :cause are always excluded from ex-data.
+   The ex-data is marked as the reader's (`reader-error-key`)."
   ([msg] (meme-error msg {}))
   ([msg {:keys [line col cause source] :as data}]
    (let [loc-suffix (when (and line col)
                       (str " (line " line ", col " col ")"))
          full-msg (str msg loc-suffix)
-         ex-data (cond-> (dissoc data :cause :source)
+         ex-data (cond-> (assoc (dissoc data :cause :source) reader-error-key true)
                    (and source line) (assoc :source-context
                                             (source-context source line)))]
      (throw (ex-info full-msg ex-data cause)))))

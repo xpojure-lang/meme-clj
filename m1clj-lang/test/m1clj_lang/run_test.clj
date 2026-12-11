@@ -408,8 +408,9 @@
       (is (= "Invalid token: ::nosuch/kw (line 2, col 3)" (ex-message e)))
       ;; `:file nil`: an error raised while reading says which source it is
       ;; in, and a string is none (P4-R6).
+      ;; The mark says the reader raised it (W36).
       (is (= {:type :m1clj/resolver-error :token "::nosuch/kw" :alias "nosuch"
-              :line 2 :col 3 :file nil}
+              :line 2 :col 3 :file nil :meme.tools.clj.errors/reader-error true}
              (ex-data e)))
       (testing "and it carries no :incomplete key, so the REPL re-prompts"
         ;; meme.tools.repl/input-state classifies anything without :incomplete

@@ -510,8 +510,12 @@
           d (vswap! (:depth engine) inc)]
       (if (and max-depth (> d max-depth))
         (do (vswap! (:depth engine) dec)
+            ;; Marked as a reader's error, as `meme.tools.clj.errors/meme-error`
+            ;; marks one; the keyword is written out so this generic engine
+            ;; requires nothing Clojure-specific.
             (throw (ex-info "Maximum nesting depth exceeded"
-                            (pos-at engine @(:pos engine)))))
+                            (assoc (pos-at engine @(:pos engine))
+                                   :meme.tools.clj.errors/reader-error true))))
         (let [ch (peek-char engine)
               nud-fn (or (get (:nud (:spec engine)) ch)
                          (nud-pred-match engine ch))
