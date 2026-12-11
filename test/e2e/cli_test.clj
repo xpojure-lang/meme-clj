@@ -170,13 +170,20 @@
   (let [f (tmp-clj "(defn foo [x] (+ x 1))")
         {:keys [out exit]} (bb-meme "to-m1clj" (str f) "--stdout")]
     (is (zero? exit))
+    (is (= "defn( foo [x] +(x 1))\n" out))))
+
+(deftest to-m1clj-style-flat-keeps-one-line
+  ;; W16 (D-14): canon is the default; --style flat is the old output.
+  (let [f (tmp-clj "(defn foo [x] (+ x 1))")
+        {:keys [out exit]} (bb-meme "to-m1clj" (str f) "--stdout" "--style" "flat")]
+    (is (zero? exit))
     (is (= "defn(foo [x] +(x 1))\n" out))))
 
 (deftest from-clj-is-alias-of-to-m1clj
   (let [f (tmp-clj "(defn foo [x] (+ x 1))")
         {:keys [out exit]} (bb-meme "from-clj" (str f) "--stdout")]
     (is (zero? exit))
-    (is (= "defn(foo [x] +(x 1))\n" out))))
+    (is (= "defn( foo [x] +(x 1))\n" out))))
 
 (deftest to-m1clj-file-test
   (let [f (tmp-clj "(defn foo [x] (+ x 1))")
@@ -186,7 +193,7 @@
       (let [{:keys [exit]} (bb-meme "to-m1clj" (str f))]
         (is (zero? exit))
         (is (.exists meme-file))
-        (is (= "defn(foo [x] +(x 1))\n" (slurp meme-file))))
+        (is (= "defn( foo [x] +(x 1))\n" (slurp meme-file))))
       (finally (.delete meme-file)))))
 
 (deftest to-m1clj-cljc-file-test
@@ -199,7 +206,7 @@
       (let [{:keys [exit]} (bb-meme "to-m1clj" (str f))]
         (is (zero? exit))
         (is (.exists meme-file) ".m1cljc output file should be created")
-        (is (= "defn(foo [x] +(x 1))\n" (slurp meme-file)))
+        (is (= "defn( foo [x] +(x 1))\n" (slurp meme-file)))
         ;; Critical: original .cljc must NOT be overwritten
         (is (= original-content (slurp f)) ".cljc source must not be overwritten"))
       (finally (.delete meme-file)))))
@@ -213,7 +220,7 @@
       (let [{:keys [exit]} (bb-meme "to-m1clj" (str f))]
         (is (zero? exit))
         (is (.exists meme-file) ".m1cljs output file should be created")
-        (is (= "defn(foo [x] +(x 1))\n" (slurp meme-file)))
+        (is (= "defn( foo [x] +(x 1))\n" (slurp meme-file)))
         (is (= original-content (slurp f)) ".cljs source must not be overwritten"))
       (finally (.delete meme-file)))))
 

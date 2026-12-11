@@ -611,7 +611,7 @@ Unified CLI for the toolkit. JVM/Babashka only.
 | `meme inspect [--lang]` | Show lang info and supported commands |
 | `meme version` | Print version |
 
-All file commands accept directories (processed recursively) and multiple paths. A directory walk does not follow a symbolic link, to a file or a directory: it names on stderr each link that could have held input whose target the run does not otherwise read, and a link named on the command line is taken as given. A directory that cannot be listed is reported and fails the run. `to-clj`, `to-m1clj`, `to-m2clj`, and `format` accept `--stdout` to print to stdout instead of writing files. `to-clj` and `to-m1clj` also accept the `from-meme` and `from-clj` aliases respectively. Use `--lang` to select a lang backend (default: m1clj).
+All file commands accept directories (processed recursively) and multiple paths. A directory walk does not follow a symbolic link, to a file or a directory: it names on stderr each link that could have held input whose target the run does not otherwise read, and a link named on the command line is taken as given. A directory that cannot be listed is reported and fails the run. `to-clj`, `to-m1clj`, `to-m2clj`, and `format` accept `--stdout` to print to stdout instead of writing files. The converters lay their output out as canon does, at `--width` (default 80); `--style flat` writes each top-level form on one line instead. `to-clj` and `to-m1clj` also accept the `from-meme` and `from-clj` aliases respectively. Use `--lang` to select a lang backend (default: m1clj).
 
 Entry point: `-main` dispatches via `babashka.cli`. For Clojure JVM, use `-T:meme` (e.g., `clojure -T:meme run :file '"hello.m1clj"'`).
 

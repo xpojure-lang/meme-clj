@@ -234,17 +234,29 @@
         (fmt-canon/format-forms children (canon-opts opts))))))
 
 (defn ^:no-doc to-clj
-  "CLI-dispatch adapter: m2clj source → Clojure text. Library callers should
-   use `m2clj->clj` directly — it has the same lossless behavior."
-  ([source] (m2clj->clj source))
-  ([source opts] (m2clj->clj source opts)))
+  "CLI-dispatch adapter: m2clj source → Clojure text, laid out by canon at
+   `:width` (default 80). With `:style \"flat\"` each top-level form is one
+   line, as `m2clj->clj` writes it. Library callers should use
+   `m2clj->clj`; both are lossless."
+  ([source] (to-clj source nil))
+  ([source opts]
+   (if (= "flat" (:style opts))
+     (m2clj->clj source opts)
+     (fmt-canon/format-forms (ast-root->children-with-trailing (m2clj->ast source opts))
+                             (assoc (canon-opts opts) :mode :clj)))))
 
 #?(:clj
    (defn ^:no-doc to-m2clj
-     "CLI-dispatch adapter: Clojure source → m2clj. JVM only.
-      Library callers should use `clj->m2clj` directly."
-     ([source] (clj->m2clj source))
-     ([source opts] (clj->m2clj source opts))))
+     "CLI-dispatch adapter: Clojure source → m2clj, laid out by canon at
+      `:width` (default 80). With `:style \"flat\"` each top-level form is
+      one line, as `clj->m2clj` writes it. JVM only. Library callers should
+      use `clj->m2clj`; both are lossless."
+     ([source] (to-m2clj source nil))
+     ([source opts]
+      (if (= "flat" (:style opts))
+        (clj->m2clj source opts)
+        (fmt-canon/format-forms (ast-root->children-with-trailing (clj->ast source opts))
+                                (canon-opts opts))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Entry points, resolved late

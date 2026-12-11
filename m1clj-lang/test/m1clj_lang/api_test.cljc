@@ -66,13 +66,20 @@
 #?(:clj
    (deftest to-m1clj-forwards-opts
      ;; Scar: 2-arity previously called (to-m1clj source), discarding opts.
-     (testing "2-arity forwards opts to clj->m1clj"
+     ;; Canon reads through `clj->ast`; `:style "flat"` is `clj->m1clj`.
+     (testing "2-arity forwards opts to the reader"
+       (let [received (atom :unset)
+             read lang/clj->ast]
+         (with-redefs [lang/clj->ast (fn [s opts] (reset! received opts) (read s opts))]
+           (lang/to-m1clj "x" {:probe :forwarded})
+           (is (= {:probe :forwarded} @received)))))
+     (testing "2-arity forwards opts to clj->m1clj under :style \"flat\""
        (let [received (atom :unset)]
          (with-redefs [lang/clj->m1clj (fn
                                          ([_] (reset! received :one-arity))
                                          ([_ opts] (reset! received opts)))]
-           (lang/to-m1clj "x" {:probe :forwarded})
-           (is (= {:probe :forwarded} @received)))))))
+           (lang/to-m1clj "x" {:style "flat" :probe :forwarded})
+           (is (= {:style "flat" :probe :forwarded} @received)))))))
 
 
 ;; ---------------------------------------------------------------------------

@@ -949,3 +949,42 @@
       (finally
         (remove-ns 'meme.cli-test.d10)
         (doseq [d [src-dir out-dir] f (reverse (file-seq d))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
+;; W16 (decision D-14): `to-m1clj`, `to-m2clj` and `to-clj` wrote each
+;; top-level form on one line, whatever its length. They lay it out as canon
+;; does, at --width; --style flat keeps the one-line output.
+;; ---------------------------------------------------------------------------
+
+(deftest the-converters-write-canon-and-flat-on-request
+  (let [clj-src "(defn greet [first-name last-name] (let [full (str first-name \" \" last-name)] (println full)))\n"
+        m1-src  "defn(greet [first-name last-name] let([full str(first-name \" \" last-name)] println(full)))\n"
+        run (fn [cmd ext src extra]
+              (let [f (File/createTempFile "meme-w16" ext)
+                    out (java.io.StringWriter.)
+                    err (java.io.StringWriter.)
+                    exit (atom nil)]
+                (.deleteOnExit f)
+                (spit f src)
+                (with-redefs [cli/cli-exit! (fn [c] (reset! exit c) (throw (ex-info "exit" {})))]
+                  (binding [*out* out *err* err]
+                    (try (cmd (merge {:file (.getAbsolutePath f) :stdout true} extra))
+                         (catch clojure.lang.ExceptionInfo _ nil))))
+                {:out (str out) :err (str err) :exit @exit}))
+        lines #(count (str/split-lines %))]
+    (doseq [[id cmd ext src] [[:to-m1clj cli/to-m1clj ".clj" clj-src]
+                              [:to-m2clj cli/to-m2clj ".clj" clj-src]
+                              [:to-clj cli/to-clj ".m1clj" m1-src]]]
+      (testing id
+        (let [canon  (:out (run cmd ext src {}))
+              named  (:out (run cmd ext src {:style "canon"}))
+              flat   (:out (run cmd ext src {:style "flat"}))
+              narrow (:out (run cmd ext src {:width 40}))]
+          (is (< 1 (lines canon)) canon)
+          (is (every? #(<= (count %) 80) (str/split-lines canon)) canon)
+          (is (= canon named))
+          (is (= 1 (lines flat)) flat)
+          (is (< (lines canon) (lines narrow)) narrow)
+          (let [{:keys [exit err]} (run cmd ext src {:style "clj"})]
+            (is (= 1 exit))
+            (is (str/includes? err "unknown --style") err)))))))

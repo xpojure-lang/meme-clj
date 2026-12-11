@@ -530,6 +530,20 @@
   [opts]
   ((repl-starter opts)))
 
+(defn- check-style!
+  "Refuse a `--style` outside `valid` before any file is touched."
+  [style valid]
+  (when (and (some? style) (not (valid style)))
+    (binding [*out* *err*]
+      (println (str "Error: unknown --style " (pr-str style)
+                    " (expected: " (str/join ", " (sort valid)) ")")))
+    (cli-exit! 1)))
+
+(def ^:private converter-styles
+  "Accepted --style values of the converters. Canon at --width is the
+   default; `flat` writes each top-level form on one line."
+  #{"canon" "flat"})
+
 (defn to-clj
   "Convert guest files of the resolved lang to Clojure and print to stdout
    or write to .clj files. The source lang is resolved from `--lang`,
@@ -537,25 +551,31 @@
    files matching that lang's extensions are processed. Mixed-guest
    directories require separate invocations."
   [opts]
+  (check-style! (:style opts) converter-styles)
   (file-command opts
     {:cmd :to-clj, :pred-from-lang? true, :output-fn registry/host-path
-     :verb "converted", :usage "Usage: meme to-clj <file|dir> [--lang name] [--stdout]"}))
+     :verb "converted"
+     :usage "Usage: meme to-clj <file|dir> [--lang name] [--width N] [--style canon|flat] [--stdout]"}))
 
 (defn to-m1clj
   "Convert Clojure files to m1clj and print to stdout or write to .m1clj files."
   [opts]
+  (check-style! (:style opts) converter-styles)
   (file-command opts
     {:cmd :to-m1clj, :pred clj-file?, :output-fn registry/guest-path
      :lang-override :m1clj
-     :verb "converted", :usage "Usage: meme to-m1clj <file|dir> [--stdout]"}))
+     :verb "converted"
+     :usage "Usage: meme to-m1clj <file|dir> [--width N] [--style canon|flat] [--stdout]"}))
 
 (defn to-m2clj
   "Convert Clojure files to m2clj and print to stdout or write to .m2clj files."
   [opts]
+  (check-style! (:style opts) converter-styles)
   (file-command opts
     {:cmd :to-m2clj, :pred clj-file?, :output-fn registry/guest-path
      :lang-override :m2clj
-     :verb "converted", :usage "Usage: meme to-m2clj <file|dir> [--stdout]"}))
+     :verb "converted"
+     :usage "Usage: meme to-m2clj <file|dir> [--width N] [--style canon|flat] [--stdout]"}))
 
 (def ^:private valid-styles
   "Accepted --style values. nil (unset) defaults to canon."
@@ -567,11 +587,7 @@
    the registry default; only files matching that lang's extensions are
    processed. Pass --width, --style, --stdout, --check as needed."
   [{:keys [style stdout] :as opts}]
-  (when (and (some? style) (not (valid-styles style)))
-    (binding [*out* *err*]
-      (println (str "Error: unknown --style " (pr-str style)
-                    " (expected: " (str/join ", " (sort valid-styles)) ")")))
-    (cli-exit! 1))
+  (check-style! style valid-styles)
   (file-command opts
     {:cmd :format, :pred-from-lang? true, :output-fn nil
      ;; `format` keeps each file's identity, so a file it skipped is one it
@@ -838,10 +854,10 @@
     (println "Commands:")
     (when (has? :run)     (println "  meme run [--lang name] <file> [args...]"))
     (when (has? :repl)    (println "  meme repl [--lang name]"))
-    (when (has? :to-clj)  (println "  meme to-clj   <file|dir> [--lang name] [--stdout]  (alias: from-meme)"))
-    (when (has? :to-m1clj) (println "  meme to-m1clj  <file|dir> [--lang name] [--stdout]  (alias: from-clj)"))
+    (when (has? :to-clj)  (println "  meme to-clj   <file|dir> [--lang name] [--width N] [--style canon|flat] [--stdout]  (alias: from-meme)"))
+    (when (has? :to-m1clj) (println "  meme to-m1clj  <file|dir> [--width N] [--style canon|flat] [--stdout]  (alias: from-clj)"))
     (when (some #(get (registry/resolve-lang %) :to-m2clj) (registry/available-langs))
-      (println "  meme to-m2clj  <file|dir> [--stdout]"))
+      (println "  meme to-m2clj  <file|dir> [--width N] [--style canon|flat] [--stdout]"))
     (when (has? :format)  (println "  meme format <file|dir> [--style canon|flat|clj] [--stdout] [--check]"))
     (when (has? :to-clj)  (println "  meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]  (alias: compile)"))
     (when (has? :to-clj)  (println "  meme build     <src-dir|file...> [--out target/classes] [--lang name]"))
@@ -926,8 +942,11 @@
   ;; :org.babashka/cli error branch in -main instead of silently dropping them.
   ;; :file is declared in :spec so :restrict accepts the positional value that
   ;; :args->opts maps onto it (otherwise :restrict rejects :file itself).
+  ;; The converters' spec: they lay their output out as canon does, so they
+  ;; take --width and --style (canon or flat) as `format` does.
   {:args->opts all-positionals :restrict true
-   :spec {:file positional-file :stdout {:coerce :boolean} :lang {:coerce :string}}})
+   :spec {:file positional-file :stdout {:coerce :boolean} :lang {:coerce :string}
+          :style {:coerce :string} :width {:coerce :long}}})
 
 (defn -main
   "CLI entry point. Parses args and dispatches to subcommands."
