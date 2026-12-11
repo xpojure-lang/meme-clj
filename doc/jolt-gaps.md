@@ -26,7 +26,8 @@ Jolt lists the differences it keeps on purpose in its
 radix rows, JR-6, JR-12, JR-14 and JR-16 are there, so they are "no".
 The "yes" rows were looked up in Jolt's issues and its pull requests since
 v0.8.34 the same day: none is reported, and two rows are fixed on Jolt's
-main, so they are "no" as well.
+main, so they are "no" as well. The 18 left are drafted in
+`jolt-issue-drafts.md`.
 Nothing has been sent (the plan's rule 9).
 
 ## The reader
@@ -47,7 +48,7 @@ Nothing has been sent (the plan's rule 9).
 | JR-8 | `` (read-string "`foo.bar") `` | `(quote foo.bar)`: a dotted name is a class's | `(quote user/foo.bar)` | yes | syntax-quote |
 | JR-9 | `(read-string "#java.util.Date[0]")` | a `Date` | error: `java.util/->Date` is unbound | yes | constructor literal |
 | JR-10 | `(read-string "#user.R{\"a\" 1}")` | error: a record's key must be a keyword | `#user.R{:a nil, "a" 1}` | yes | constructor literal |
-| JR-11 | `#probe.rec-ns.Plain{:a 1}`, the namespace's own spelling | error: no such class | the record | yes | record tag |
+| JR-11 | `#probe.rec-ns.Plain{:a 1}`, the namespace's own spelling | error: no such class | the record | no: #2161 makes both spellings of a record's class name resolve, on purpose | record tag |
 | JR-12 | `` (load-string "`(a `(b))") `` | `(user/a (clojure.core/seq (clojure.core/concat (clojure.core/list (quote user/b)))))` | `(user/a (clojure.core/__sqcat (clojure.core/__sq1 (quote user/b))))`: the load path expands with helpers of its own, where `read-string` expands as Clojure does | no: Jolt documents it | m1clj run (left out) |
 | JR-13 | `(load-string "(meta (#(identity ^{:k %} []) 5))")`, `"(#(vector %1 #_%&) 1 2 3)"` | `{:k 5}`, `[1]`: `#()` counts a `%` in metadata and under `#_` | error: `%` unresolved; an `ArityException` | yes | m1clj run (left out) |
 | JR-14 | `(load-string "#?(:clj 1 :cljs 2)")` | error: `Conditional read not allowed` | `1` | no: Jolt documents it | m1clj run (left out) |
@@ -94,4 +95,4 @@ READ-13, in tooling forms.
 | JH-6 | `clojure.asm.ClassWriter` | a class | none: Jolt defines no JVM classes | no | class initialisation |
 | JH-7 | `(defn f [] (f)) (f)` | `StackOverflowError` | never returns: Chez makes the tail call a loop | no | m1clj run (left out) |
 | JH-8 | `(set! *warn-on-reflection* true) (fn [x] (.length x))` | `Reflection warning …` | nothing: no reflection | no | m1clj run (left out) |
-| JH-9 | `(binding [*file* "/x/y.clj"] (eval '(defn f [])) (:file (meta #'f)))` | `"/x/y.clj"` | the path of the file Jolt is loading | yes | m1clj run (left out) |
+| JH-9 | in a file being loaded, `(binding [*file* "/x/y.clj"] (eval '(defn f [])))`, then `(:file (meta #'f))` | `"/x/y.clj"` | the path of the file Jolt is loading; through `load-string`, `"/x/y.clj"` | yes | m1clj run (left out) |
