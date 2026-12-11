@@ -134,9 +134,9 @@
   (testing "successful format reads source exactly once"
     (let [f       (write-temp-meme! "println(\"ok\")")
           counter (atom 0)
-          real-slurp slurp
+          real-read @#'cli/read-utf8
           out-buf (java.io.StringWriter.)]
-      (with-redefs [slurp (fn [arg] (swap! counter inc) (real-slurp arg))
+      (with-redefs [cli/read-utf8 (fn [arg] (swap! counter inc) (real-read arg))
                     cli/cli-exit! (fn [_] nil)]
         (binding [*out* out-buf]
           (cli/format-files {:file (.getAbsolutePath f) :stdout true})))
@@ -144,9 +144,9 @@
   (testing "format error path reads source exactly once"
     (let [f       (write-temp-meme! "(broken")
           counter (atom 0)
-          real-slurp slurp
+          real-read @#'cli/read-utf8
           err-buf (java.io.StringWriter.)]
-      (with-redefs [slurp (fn [arg] (swap! counter inc) (real-slurp arg))
+      (with-redefs [cli/read-utf8 (fn [arg] (swap! counter inc) (real-read arg))
                     cli/cli-exit! (fn [_] nil)]
         (binding [*err* err-buf]
           (cli/format-files {:file (.getAbsolutePath f) :stdout true})))
@@ -201,9 +201,9 @@
                       (.delete)
                       (.mkdirs)))
           counter (atom 0)
-          real-slurp slurp
+          real-read @#'cli/read-utf8
           out-buf (java.io.StringWriter.)]
-      (with-redefs [slurp (fn [arg] (swap! counter inc) (real-slurp arg))
+      (with-redefs [cli/read-utf8 (fn [arg] (swap! counter inc) (real-read arg))
                     cli/cli-exit! (fn [_] nil)]
         (binding [*out* out-buf]
           (cli/transpile-m1clj {:file (.getAbsolutePath f) :out out-dir})))
@@ -215,9 +215,9 @@
                       (.delete)
                       (.mkdirs)))
           counter (atom 0)
-          real-slurp slurp
+          real-read @#'cli/read-utf8
           err-buf (java.io.StringWriter.)]
-      (with-redefs [slurp (fn [arg] (swap! counter inc) (real-slurp arg))
+      (with-redefs [cli/read-utf8 (fn [arg] (swap! counter inc) (real-read arg))
                     cli/cli-exit! (fn [_] nil)]
         (binding [*err* err-buf]
           (cli/transpile-m1clj {:file (.getAbsolutePath f) :out out-dir})))
@@ -1170,3 +1170,40 @@
       (finally
         (.delete a-file)
         (.delete empty-dir)))))
+
+;; ---------------------------------------------------------------------------
+;; W42: `format` rewrote every file it read, changed or not, and read with a
+;; decoder that replaces what is not UTF-8: a Latin-1 comment became U+FFFD
+;; on disk, and every canonical file got a new mtime. It writes only what
+;; changed now, and refuses, by name, a file that is not UTF-8.
+;; ---------------------------------------------------------------------------
+
+(deftest format-writes-only-what-changed-and-only-utf-8
+  (let [d (temp-dir "m1clj-w42")
+        canonical (io/file d "a.m1clj")
+        messy (io/file d "b.m1clj")
+        latin1 (io/file d "c.m1clj")
+        latin1-bytes (.getBytes ";; café\ndef(x 1)\n" "ISO-8859-1")]
+    (try
+      (spit canonical "def( x 1)\n")
+      (.setLastModified canonical 1000000)
+      (spit messy "def(  y   2)\n")
+      (testing "a canonical file is left alone, and counted as unchanged"
+        (let [{:keys [out exit]} (cli-run cli/format-files {:files [(str canonical) (str messy)]})]
+          (is (nil? exit) out)
+          (is (= 1000000 (.lastModified canonical)) "the canonical file was rewritten")
+          (is (= "def( y 2)\n" (slurp messy)))
+          (is (str/includes? out (str "unchanged " canonical)) out)
+          (is (str/includes? out "2 file(s), 1 formatted, 1 unchanged") out)))
+      (testing "a file that is not UTF-8 is refused by name and left as it is"
+        (with-open [o (java.io.FileOutputStream. latin1)] (.write o latin1-bytes))
+        (let [{:keys [out err exit]} (cli-run cli/format-files {:file (str latin1)})]
+          (is (= 1 exit))
+          (is (str/includes? err (str latin1)) err)
+          (is (str/includes? err "not UTF-8") err)
+          (is (java.util.Arrays/equals latin1-bytes
+                                       (java.nio.file.Files/readAllBytes (.toPath latin1)))
+              "the file's bytes changed")
+          (is (str/includes? out "1 failed") out)))
+      (finally
+        (doseq [f (reverse (file-seq d))] (.delete ^File f))))))

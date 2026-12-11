@@ -257,6 +257,20 @@
 (defn- unreadable-note [n]
   (when (pos? n) (str ", " n " unreadable director" (if (= 1 n) "y" "ies"))))
 
+(defn- read-utf8
+  "The text of `path`, decoded strictly. `slurp` replaces what is not UTF-8
+   with U+FFFD, and a command that writes the file back then destroys it:
+   `format` turned a Latin-1 comment into replacement characters on disk.
+   A file that is not UTF-8 is an error naming it, and is left alone."
+  [path]
+  (let [bytes (java.nio.file.Files/readAllBytes (.toPath (io/file path)))
+        decoder (doto (.newDecoder java.nio.charset.StandardCharsets/UTF_8)
+                  (.onMalformedInput java.nio.charset.CodingErrorAction/REPORT)
+                  (.onUnmappableCharacter java.nio.charset.CodingErrorAction/REPORT))]
+    (try (str (.decode decoder (java.nio.ByteBuffer/wrap bytes)))
+         (catch java.nio.charset.CharacterCodingException _
+           (throw (ex-info (str path " is not UTF-8; it is left as it is") {:path path}))))))
+
 (defn- process-files
   "The one loop of every file command. Walk `inputs` for the files `pred`
    keeps, make each file's output with `transform` (fn [src path] → text),
@@ -277,9 +291,16 @@
       (binding [*out* *err*] (println (or empty-message "No matching files found.")))
       (cli-exit! 1))
     (let [made (mapv (fn [path]
-                       (let [src (try (slurp path) (catch Exception _ nil))]
-                         (if (nil? src)
+                       (let [src (try (read-utf8 path)
+                                      (catch clojure.lang.ExceptionInfo e e)
+                                      (catch Exception _ nil))]
+                         (cond
+                           (nil? src)
                            {:path path :error (ex-info (str "Cannot read file: " path) {})}
+
+                           (instance? Throwable src) {:path path :error src}
+
+                           :else
                            ;; Throwable so a StackOverflowError / AssertionError
                            ;; on a pathological file is formatted, not dumped.
                            (try (let [text (transform src path)
@@ -327,6 +348,19 @@
                   check  (if (= src output)
                            :ok
                            (do (println (str "would reformat: " path)) :dirty))
+                  ;; Only what changed is written: a file `format` leaves
+                  ;; canonical keeps its mtime, so a build or an editor
+                  ;; watching it sees nothing happen.
+                  (if (= path out)
+                    (= src output)
+                    (let [f (io/file out)]
+                      (and (.isFile f)
+                           (= output (try (read-utf8 out) (catch Exception _ nil))))))
+                  (do (println (if (= path out)
+                                 (str "unchanged " path)
+                                 (str path " → " out " (unchanged)")))
+                      :unchanged)
+
                   :else  (do (some-> (.getParentFile (io/file out)) .mkdirs)
                              (spit out output)
                              (println (if (= path out)
@@ -337,7 +371,8 @@
           results (doall (map process-one made))
           total   (count results)
           failed  (count (filter #{:fail} results))
-          dirty   (count (filter #{:dirty} results))]
+          dirty   (count (filter #{:dirty} results))
+          unchanged (count (filter #{:unchanged} results))]
       (when-not stdout
         (println)
         ;; `--check` wrote nothing, so reporting "N formatted" made the
@@ -349,7 +384,8 @@
                           ", all canonical")
                         (when (pos? failed) (str ", " failed " failed"))
                         (unreadable-note unreadable))
-                   (str total " file(s), " (- total failed) " " verb
+                   (str total " file(s), " (- total failed unchanged) " " verb
+                        (when (pos? unchanged) (str ", " unchanged " unchanged"))
                         (when (pos? failed) (str ", " failed " failed"))
                         (unreadable-note unreadable)))))
       (when (pos? (+ failed dirty unreadable)) (cli-exit! 1)))))
