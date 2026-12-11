@@ -1,7 +1,7 @@
-{:paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources"]
+{:paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src" "resources"]
  :deps {}
  :aliases
- {:test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "test/resources"
+ {:test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "jolt-lang/test" "test/resources"
                        ;; The fuzz targets, so `meme.fuzz-seed-replay-test` can
                        ;; run every seed through them without Jazzer (W54).
                        "fuzz"]
@@ -18,18 +18,19 @@
                       {:mvn/version "0.30.0"}}
          :main-opts ["-m" "cognitect.test-runner"]
          :exec-fn cognitect.test-runner.api/test
-         :exec-args {:dirs ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"]
+         :exec-args {:dirs ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "jolt-lang/test"]
                      :patterns ["meme\\..*-test"
                                 "m1clj-lang\\..*-test"
                                 "m2clj-lang\\..*-test"
-                                "clj-lang\\..*-test"]}}
+                                "clj-lang\\..*-test"
+                                "jolt-lang\\..*-test"]}}
   ;; Alias name kept as :meme — it tracks the CLI binary name, not the
   ;; lang registry key (which is :m1clj). Renaming would break downstream
   ;; `clojure -T:meme ...` invocations in scripts and CI.
-  :meme {:replace-paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"]
+  :meme {:replace-paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src"]
          :replace-deps {}
          :ns-default meme.cli}
-  :cljs-test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"]
+  :cljs-test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "jolt-lang/test"]
               :extra-deps {org.clojure/clojurescript {:mvn/version "1.12.134"}
                            olical/cljs-test-runner {:mvn/version "3.8.1"}
                            org.clojure/test.check {:mvn/version "1.1.1"}}
@@ -38,11 +39,12 @@
                           "-d" "m1clj-lang/test/m1clj_lang"
                           "-d" "m2clj-lang/test/m2clj_lang"
                           "-d" "clj-lang/test/clj_lang"
+                          "-d" "jolt-lang/test/jolt_lang"
                           "-r" ".*-test$"
                           "-x" "node"]}
   ;; The Jolt tier (doc/jolt-plan-2026-12-11.md, J2): `jolt -M:jolt-test`,
   ;; through `bb test-jolt`. The JVM runs the same alias too.
-  :jolt-test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"
+  :jolt-test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "jolt-lang/test"
                             "test/resources" "jolt-host/src" "jolt-host/test"]
               :extra-deps {org.clojure/test.check {:mvn/version "1.1.1"}}
               :main-opts ["-m" "meme.jolt-tier"]}

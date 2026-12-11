@@ -17,6 +17,7 @@
             [m1clj-lang.api]
             [m2clj-lang.api]
             [clj-lang.api]
+            [jolt-lang.api]
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]))

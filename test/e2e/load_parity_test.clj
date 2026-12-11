@@ -215,7 +215,7 @@
         paths-edn (str "{:paths ["
                        (str/join " " (map pr-str (cons "." (map #(str root "/" %)
                                                                 ["src" "m1clj-lang/src" "m2clj-lang/src"
-                                                                 "clj-lang/src" "resources"]))))
+                                                                 "clj-lang/src" "jolt-lang/src" "resources"]))))
                        "]}")
         pb (ProcessBuilder. ^java.util.List
             ["clojure" "-Sdeps" paths-edn "-M" "driver.clj"])
@@ -406,7 +406,7 @@
         m1clj (str (str/join "\n" (map second repl-session)) "\n")
         paths-edn (str "{:paths ["
                        (str/join " " (map #(pr-str (str root "/" %))
-                                          ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources"]))
+                                          ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src" "resources"]))
                        "]}")
         dir (temp-dir)]
     (try
@@ -447,7 +447,7 @@
   (let [root (.getCanonicalPath (io/file "."))
         paths-edn (str "{:paths ["
                        (str/join " " (map #(pr-str (str root "/" %))
-                                          ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources"]))
+                                          ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src" "resources"]))
                        "]}")
         dir (temp-dir)
         hosts {"Clojure" ["clojure" "-Sdeps" paths-edn "-M" "-e" "(require 'meme.cli) (meme.cli/repl {})"]
@@ -485,7 +485,7 @@
                        (str/join " " (map pr-str (concat paths
                                                          (map #(str root "/" %)
                                                               ["src" "m1clj-lang/src" "m2clj-lang/src"
-                                                               "clj-lang/src" "resources"]))))
+                                                               "clj-lang/src" "jolt-lang/src" "resources"]))))
                        "]}")
         pb (ProcessBuilder. ^java.util.List ["clojure" "-Sdeps" paths-edn "-M" "-e" code])
         _  (.directory pb dir)

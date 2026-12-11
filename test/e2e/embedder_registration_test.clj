@@ -22,7 +22,7 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private src-paths
-  ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources"])
+  ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src" "resources"])
 
 (defn- fresh-jvm
   "Evaluate `code` in a brand-new JVM with the project's source paths plus

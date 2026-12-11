@@ -16,7 +16,8 @@
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.host :as host]))
 
-(def ^:private source-roots ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"])
+(def ^:private source-roots
+  ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src"])
 
 (def ^:private host-file "src/meme/tools/host.cljc")
 

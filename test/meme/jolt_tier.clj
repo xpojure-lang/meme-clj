@@ -14,7 +14,7 @@
             [clojure.test :as t]
             [meme.tools.host :as host]))
 
-(def ^:private test-roots ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"])
+(def ^:private test-roots ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "jolt-lang/test"])
 
 (def clj-namespaces
   "The `.clj` test namespaces the tier runs:

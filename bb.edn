@@ -1,4 +1,4 @@
-{:paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources" "test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"]
+{:paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src" "resources" "test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test" "jolt-lang/test"]
  :tasks {:init
          (defn fuzz-all!
            "Run every fuzz target for `budget` (libFuzzer flags), each judged on
@@ -53,6 +53,7 @@
                         :task (do
                                 (require '[clojure.test]
                                          'meme.read-one-test
+                                         'jolt-lang.api-test
                                          'meme.tools.clj.resolve-test
                                          'meme.tools.clj.ast.lower-test
                                          'meme.tools.clj.forms-test
@@ -62,6 +63,7 @@
                                 (let [{:keys [fail error]}
                                       (clojure.test/run-tests
                                        'meme.read-one-test
+                                       'jolt-lang.api-test
                                        'meme.tools.clj.resolve-test
                                        'meme.tools.clj.ast.lower-test
                                        'meme.tools.clj.forms-test

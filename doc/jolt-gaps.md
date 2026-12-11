@@ -12,7 +12,8 @@ behaviours, even on Jolt. Jolt's own additions to the syntax (JX) are read
 only by the Jolt guest (J7).
 
 Each repro is the Input column, evaluated in `user` by `jolt` and by
-`clojure`. JR-8 needs `(require '[clojure.string :as s])` first. JR-10
+`clojure`. A JX row compares Jolt with its own documented rule, which the
+Jolt guest follows. JR-8 needs `(require '[clojure.string :as s])` first. JR-10
 and JH-4 need `(defrecord R [a])` and `(defrecord Dashed-Name [a])`.
 JR-11 needs a record defined in the namespace `probe.rec-ns`.
 
@@ -70,7 +71,8 @@ READ-13, in tooling forms.
 
 | Id | Input | Clojure | Jolt | To file | Rows |
 |---|---|---|---|---|---|
-| JX-1 | `(read-string "1_000")` | error | `1000`: digit separators | no | number tokens |
+| JX-1 | `(read-string "1_000")` | error | `1000`: digit separators | no | number tokens; the Jolt guest reads them |
+| JX-2 | `(read-string "0_x52")` | error | `82`, though Jolt's CHANGELOG says a separator never touches the `0x` marker | yes | the Jolt guest (`jolt-lang.api-test`) |
 
 ## The runtime
 

@@ -513,6 +513,30 @@ By default runs the file as m1clj and installs `meme.loader` so `require`/`load-
 ```
 
 
+## jolt-lang.api
+
+The surface of Jolt (Clojure on Chez Scheme), as a tooling-only guest: registry key `:jolt`, extension `.jolt`, no `:run`. It reads Clojure plus Jolt's documented additions: digit separators, `#$"…"` interpolation, and the `#<char>` dispatch macros the caller declares. See `jolt-lang/CLAUDE.md`.
+
+```clojure
+(jolt-lang.api/jolt->forms s)       (jolt-lang.api/jolt->forms s opts)
+(jolt-lang.api/jolt->ast s opts)
+(jolt-lang.api/read-jolt s pos opts)
+(jolt-lang.api/format-jolt s opts)
+(jolt-lang.api/jolt->clj s opts)
+```
+
+- **`jolt->forms`.** Tooling forms keep what is Jolt's as written: `1_000` is a `CljRaw` of `1000` with its spelling, and `#$"a ~{x}"` is a tagged literal `$`. With `{:mode :eval}`, the forms Jolt's reader gives: `1000` and `(clojure.core/str "a " x)`. Forms in an interpolation carry no position, as on Jolt.
+- **`:dispatch-macros`.** `{char tier}` for the reader macros a program registers beyond Jolt's `#$`. `:default` reads `#<char>` before a form, as a tag of that character. `:raw` is refused, since only its function knows where its text ends. A character Jolt does not open is refused.
+- **`format-jolt`.** Lossless. A dispatch character is written against a form that begins with a delimiter (`#$"…"`), and with a space before anything else.
+- **`jolt->clj`.** Clojure text, comments kept. `#$` is expanded, separators are taken out in the same notation (`0xFF_FF` becomes `0xFFFF`), and a declared macro is refused.
+- **`read-jolt`.** One form from an offset, as `read-m1clj` reads one.
+
+```clojure
+(jolt->forms "(def n 1_000) #$\"n=~{n}\"" {:mode :eval})
+;=> [(def n 1000) (clojure.core/str "n=" n)]
+(jolt->clj "#$\"n=~{n}\"")   ;=> "(clojure.core/str \"n=\" n)"
+```
+
 ## meme.tools.clj.stages
 
 Explicit pipeline composition. Each stage is a `ctx → ctx` function operating on a shared context map with keys `:source`, `:opts`, `:cst`, `:forms`.

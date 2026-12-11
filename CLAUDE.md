@@ -16,7 +16,7 @@ Clojure, in the spirit of McCarthy (1960). One rule:
 
 Everything else (data literals, reader syntax, destructuring, commas-as-whitespace) is unchanged from Clojure. The CLI (`meme.cli`) is plain Clojure. Programs run on Babashka, Clojure JVM, or ClojureScript without modification.
 
-Two more guests are bundled today:
+Three more guests are bundled today:
 
 - **`m2clj`** — m1clj plus one rule: bare-paren forms with no head adjacency
   (e.g. `(x y z)`) lower to `(quote (x y z))` instead of being parse errors.
@@ -26,13 +26,17 @@ Two more guests are bundled today:
   same toolkit. Demonstrates that the parser, AST, stages, and printer are
   language-agnostic; only the grammar and the few syntax-specific parselets
   differ between guests.
+- **`jolt`** — the surface of Jolt (Clojure on Chez Scheme): Clojure's plus
+  digit separators, `#$"…"` interpolation and declared `#<char>` dispatch
+  macros. Tooling only: it formats `.jolt` files and converts them to
+  Clojure, and registers no `:run`. See `jolt-lang/CLAUDE.md`.
 
-> **Naming.** "meme-clj" is the toolkit / programme; "m1clj", "m2clj", and
-> "clj" are languages (each is its own bundled guest). The `meme` binary is
+> **Naming.** "meme-clj" is the toolkit / programme; "m1clj", "m2clj",
+> "clj" and "jolt" are languages (each is its own bundled guest). The `meme` binary is
 > the toolkit's CLI. Toolkit namespaces (`meme.tools.*`, `meme.registry`,
 > `meme.loader`, `meme.cli`) keep the historic `meme` prefix. Each guest
 > lives under its own `<lang>-lang.*` namespace tree (`m1clj-lang.*`,
-> `m2clj-lang.*`, `clj-lang.*`). See the **Glossary** section at the end
+> `m2clj-lang.*`, `clj-lang.*`, `jolt-lang.*`). See the **Glossary** section at the end
 > of this file for the full vocabulary.
 
 > **Direction.** Each guest is sovereign and lives in its own top-level
@@ -176,7 +180,7 @@ All four extension axes compose via `assoc`/`merge` on plain maps: swap a style,
 - `meme.tools.clj.parser.grammar` (.cljc) — Native Clojure grammar spec for the Pratt parser. Defines the S-expression `(...)` list parselet and the shared dispatch behaviors. Portable.
 - `meme.tools.clj.parser.parselets` (.cljc) — Shared compound parselets reused by every Clojure-surface guest: `#` sub-routing (reader macros), tilde dispatch (unquote/unquote-splicing), syntax-quote expansion entry. Portable.
 - `meme.tools.clj.ast.nodes` (.cljc) — The lossless `Clj*` AST record types — position, leading/trailing trivia, and notation as record fields (so they survive walkers). Includes `CljRoot`, `CljList`, `CljVector`, `CljMap`, `CljSet`, `CljQuote`, `CljSyntaxQuote`, `CljMeta`, `CljAnonFn`, `CljNamespacedMap`, `CljReaderCond`, `CljTagged`, `CljDiscard`, etc. Portable.
-- `meme.tools.clj.ast.build` (.cljc) — CST → AST: lifts the lossless CST into `Clj*` records, attaching position and trivia as fields. A trivia census (every comment, shebang, BOM and `#_` marker, CST against AST) runs on every read when the `meme.trivia-census` system property is set, which the `:test` alias does. Lang-agnostic — the `:bare-list` CST node lifts to `CljQuote{form: CljList, notation: :bare}` for any guest that produces it. Portable.
+- `meme.tools.clj.ast.build` (.cljc) — CST → AST: lifts the lossless CST into `Clj*` records, attaching position and trivia as fields. A number token is read by `resolve/resolve-number` unless the opts carry a guest's own `:resolve-number` (the Jolt guest's digit separators); lowering reads the spelling with the same one. A trivia census (every comment, shebang, BOM and `#_` marker, CST against AST) runs on every read when the `meme.trivia-census` system property is set, which the `:test` alias does. Lang-agnostic — the `:bare-list` CST node lifts to `CljQuote{form: CljList, notation: :bare}` for any guest that produces it. Portable.
 - `meme.tools.clj.ast.lower` (.cljc) — AST → forms: lowers `Clj*` records to plain Clojure values for eval. The structural exit point of the pipeline; tooling consumers stop at the AST. With `ast.build`, the one reader: `stages/step-read` is build → lower. Owns `find-duplicate` / `canonical-key`, which the reader-conditional stage reuses. Portable.
 - `meme.tools.clj.run` (.clj) — Clojure-surface eval pipeline: source → split into top-level units (a BOM and a shebang line are trivia, so positions index the text as written) → per unit, `step-read` with `:mode :eval` → eval. Incremental, so a source's own `ns`/`require`/`alias` reach the forms below them. Grammar-agnostic (caller passes `:grammar`). `default-resolve-symbol` matches Clojure's `SyntaxQuoteReader` and `default-resolve-keyword` its `LispReader`; both are injected on every eval path. Installs `meme.loader` unless `:install-loader? false`. JVM/Babashka only.
 - `meme.tools.clj.repl` (.clj) — Clojure-surface REPL harness: `input-state` (complete/incomplete/invalid detection), `start`. Uses `meme.tools.clj.run/default-resolve-keyword` for `::kw`. Grammar-agnostic. JVM/Babashka only.
@@ -186,6 +190,7 @@ All four extension axes compose via `assoc`/`merge` on plain maps: swap a style,
 - `m1clj-lang/CLAUDE.md` — m1clj (M-expressions for Clojure). Includes the syntax quick reference for writing `.m1clj` code.
 - `m2clj-lang/CLAUDE.md` — m2clj (m1clj plus bare-paren-as-list-literal). The surgical diff from m1clj is concentrated in three files; do not lift the rest into shared modules.
 - `clj-lang/CLAUDE.md` — clj-lang (native S-expression Clojure surface as a sibling guest; owns its own printer and form-shape).
+- `jolt-lang/CLAUDE.md` — jolt-lang (Jolt's surface, tooling only; clj-lang's printer copied, plus Jolt's reader additions).
 
 When working in a single lang's tree, treat that lang's `CLAUDE.md` as the local source of truth — it covers the per-guest invariants and divergence points without dragging the others into context.
 
@@ -207,7 +212,7 @@ When working in a single lang's tree, treat that lang's `CLAUDE.md` as the local
 |------|---------|-----------|
 | Generic tools | meme.tools.{parser, lexer, render} | JVM, Babashka, ClojureScript |
 | Clojure-surface commons | meme.tools.clj.{lex, errors, forms, resolve, expander, stages, values}, meme.tools.clj.parser.{api, grammar, parselets}, meme.tools.clj.ast.{nodes, build, lower} | JVM, Babashka, ClojureScript |
-| Core translation (per guest) | m1clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, m2clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, clj-lang.{api, form-shape, printer, formatter.flat, formatter.canon} | JVM, Babashka, ClojureScript |
+| Core translation (per guest) | m1clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, m2clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, clj-lang.{api, form-shape, printer, formatter.flat, formatter.canon}, jolt-lang.{api, grammar, numbers, interpolate, walk, form-shape, printer, formatter.flat, formatter.canon} | JVM, Babashka, ClojureScript, Jolt |
 | Runtime infra | meme.tools.{run, repl}, meme.tools.clj.{run, repl}, m1clj-lang.{run, repl}, m2clj-lang.{run, repl}, meme.{registry, loader} | JVM, Babashka |
 | App | meme.cli | JVM, Babashka |
 | Jolt host | meme.jolt.inline (`.jolt` files under `jolt-host/`) | Jolt only |
@@ -262,6 +267,8 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/host_boundary_test` | The host boundary: no source looks for its host by system property, every `#?(:bb …)`/`#?(:jolt …)` is listed in `meme.tools.host`, no source calls `jolt.*` or names `meme.jolt.*`, `.jolt` files only under `jolt-host/`. JVM only. |
 | `meme/jolt_tier` | Not a test: the Jolt tier's runner (`bb test-jolt`, `jolt -M:jolt-test`). Runs every `.cljc` test namespace, the `.clj` ones it lists, and `jolt-host/`'s tests. Differences that stay are `#?(:jolt …)` rows naming an id in `doc/jolt-gaps.md`. |
 | `jolt-host/test/meme/jolt/inline_test` | `#~` registered, read, and taken off, for m1clj and m2clj. Jolt only. |
+| `jolt_lang/api_test` | The Jolt guest: digit separators, `#$`, declared dispatch macros, format, `jolt->clj`, `read-jolt`, tooling-only registration. Tables measured on Jolt; in the Jolt tier, Jolt's own reader is the oracle. |
+| `meme/jolt_guest_parity_test` | On Clojure text the Jolt guest is the clj guest: the repo's sources read to the same forms (both modes) and format to the same text in both. JVM only. |
 | `meme/read_one_test` | The one-form reader: `read-m1clj`, `read-m2clj`, `read-clj` from an offset, `[form end]`, one at a time equal to the whole source's forms. Every host, Babashka and Jolt included. |
 | `meme/guest_conformance_test` | Cross-guest conformance table: one shared input table, a per-guest expected column, asserted against m1clj, m2clj and clj. No guest code is merged — it is a test that reads three guests. Characterization tier. |
 | `meme/regression/scan_test` | Scar tissue: scanner bugs (bracket depth, char/string in syntax-quote, symbol parsing, EOF handling, keyword validation, unterminated literals) |
@@ -332,6 +339,7 @@ Each guest's syntax cheatsheet lives next to its source:
 - `m1clj-lang/CLAUDE.md` — m1clj M-expression syntax (the dominant surface; CLI default).
 - `m2clj-lang/CLAUDE.md` — m2clj's surgical diff from m1clj (bare-paren-as-list).
 - `clj-lang/CLAUDE.md` — clj-lang (native Clojure, no surface changes).
+- `jolt-lang/CLAUDE.md` — jolt-lang (Jolt's reader additions over Clojure).
 
 For the full m1clj language spec, see `doc/language-reference.md`.
 
@@ -350,6 +358,7 @@ The point is to fix the **programme / language / toolkit** distinction so the pr
 - **m1clj** — the **first** language of the programme. M-expressions for Clojure, in the spirit of McCarthy (1960). One rule: `f(x y)` → `(f x y)`. File extension: `.m1clj`. Registry key: `:m1clj`.
 - **m2clj** — m1clj plus one rule: a paren without head adjacency (`(x y z)`) is a list literal that lowers to `(quote (x y z))` instead of being a parse error. Calls still require head adjacency (`f(x y)`), so call-vs-data remains structural at the reader layer. File extension: `.m2clj`. Registry key: `:m2clj`.
 - **clj** (lang) — native Clojure surface (S-expressions) registered with the toolkit as a sibling guest. Proves the toolkit is genuinely language-agnostic. Registry key: `:clj`. File extensions: `.clj` / `.cljc`.
+- **jolt** (lang) — the surface of Jolt, a Clojure on Chez Scheme: Clojure's plus Jolt's documented reader additions. Tooling only (formats and converts; no `:run`). Registry key: `:jolt`. File extension: `.jolt`. Not Jolt itself, and not affiliated with it: Jolt-only code that runs on Jolt lives in `jolt-host/`.
 
 Future guests are expected. The plural is the whole point. Each guest is **sovereign**: even when two langs look temporally similar (m1clj and m2clj share most of their printer and form-shape today), the duplication is intentional — langs may diverge, and the architectural direction is one Clojars artifact per lang.
 
@@ -378,6 +387,7 @@ The CLI binary is called `meme` because it dispatches on behalf of the toolkit t
 | `m1clj-lang.*` | The m1clj language: grammar, parselets, printer, formatter, form-shape |
 | `m2clj-lang.*` | The m2clj language: same shape as m1clj-lang, sovereign tree |
 | `clj-lang/src/clj_lang/api.cljc` | The clj language registration shim (parser comes from `meme.tools.clj.parser.*`) |
+| `jolt-lang.*` | Jolt's surface: Clojure's grammar plus Jolt's additions; printer and formatters copied from clj-lang |
 
 Each `<lang>-lang.*` tree is the language's home and its public name in the source. The lang-specific parselets, printer, and form-shape live there; the shared backbone they sit on lives in `meme.tools.clj.*`.
 
