@@ -85,6 +85,21 @@
     (spit f src)
     f))
 
+(deftest a-script-chooses-its-exit-code-where-the-host-lets-it
+  ;; Babashka's `:babashka/exit`. J1 asked the host for the key and then
+  ;; looked the ex-data up in the key, `(some-> k (get data))`, so on
+  ;; Babashka every such script exited 1. The JVM has no key, so no JVM run
+  ;; saw it; `e2e.load-parity-test` runs it under `bb`. Here the host is
+  ;; given Babashka's facts.
+  (let [script-exit #'cli/script-exit
+        e (ex-info "bye" {:babashka/exit 3})]
+    (with-redefs [host/fact (fn [k] (get-in host/facts [:bb k]))]
+      (is (= 3 (script-exit e)))
+      (is (nil? (script-exit (ex-info "bye" {})))))
+    (testing "a host with no key: nil, whatever the ex-data holds"
+      (with-redefs [host/fact (fn [k] (get-in host/facts [:jvm k]))]
+        (is (nil? (script-exit e)))))))
+
 (deftest run-reads-source-once
   (testing "slurp is called exactly once when run succeeds"
     (let [f       (write-temp-meme! "println(\"ok\")")

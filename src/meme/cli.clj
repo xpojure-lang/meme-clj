@@ -589,6 +589,14 @@
   []
   (create-ns 'user))
 
+(defn- script-exit
+  "The exit code a script chose by its host's rule, or nil: the value under
+   the host's `:script-exit-key` in what the script threw (Babashka's
+   `:babashka/exit`)."
+  [e]
+  (when-let [k (host/fact :script-exit-key)]
+    (get (ex-data e) k)))
+
 (defn- compiler-exception?
   "Is `e` what a failed load throws on the JVM? By name: Babashka reads this
    file too, and has no such class."
@@ -679,7 +687,7 @@
            ;; What the script printed before it failed is still its output:
            ;; both hosts show it (P4-R9).
            (flush)
-           (let [exit (some-> (host/fact :script-exit-key) (get (ex-data e)))]
+           (let [exit (script-exit e)]
              (if (int? exit)
                ;; The host's way for a script to choose its exit code —
                ;; Babashka's `:babashka/exit` — the message alone on stderr,
