@@ -373,7 +373,7 @@
       (is (forms/syntax-quote? (first forms)) "read produces AST node")
       (let [expanded (expander/expand-forms forms)]
         (is (= 1 (count expanded)) "expands to one form")
-        (is (list? (first expanded)) "expands to a list (apply hash-map ...)"))))
+        (is (seq? (first expanded)) "expands to a form (apply hash-map ...)"))))
   (testing "~@ error points at ~@ token, not the backtick"
     ;; `~@xs — backtick at col 1, ~@ at col 2. Top-level ~@ (not in collection) errors.
     (let [forms (lang/m1clj->forms "`~@xs")]
@@ -1107,7 +1107,7 @@
   (testing "~@ in map value position expands correctly"
     (let [expanded (stages/expand-syntax-quotes (:forms (stages/run "`{:a ~@xs}" {:grammar grammar/grammar})) nil)]
       (is (= 1 (count expanded)))
-      (is (list? (first expanded)))
+      (is (seq? (first expanded)))
       ;; Should expand to (apply hash-map (concat (list :a) xs))
       (is (= 'clojure.core/apply (first (first expanded))))))
   (testing "bare ~@ still errors"
@@ -2590,3 +2590,41 @@
       (let [form (first (clj-parser/clj->forms "((f x) y)" {:mode :eval}))]
         (is (= [[1 1] [1 2]] [((juxt :line :column) (meta form))
                               ((juxt :line :column) (meta (first form)))]))))))
+
+;; W28. What a reader macro reads to was built with `list`, a
+;; `PersistentList`. Clojure's `LispReader` builds it with `RT.list`: a
+;; `Cons` chain ending in a one-element `PersistentList`. So `list?` told
+;; them apart — `(list? ''x)` is false in Clojure — for `'x`, `@x`, `#'x`,
+;; `#()` and every list of a syntax-quote's expansion, whose `concat` is a
+;; `PersistentList` when it has nothing to concatenate. ClojureScript's
+;; reader builds them with `list`, as the toolkit does there.
+#?(:clj
+   (deftest a-reader-macro-reads-to-the-list-clojure-builds
+     (let [cells (fn cells [v]
+                   (cond (seq? v) [(loop [s v acc []]
+                                     (if (and (seq? s) (seq s))
+                                       (recur (.next ^clojure.lang.ISeq s) (conj acc (class s)))
+                                       acc))
+                                   (mapv cells v)]
+                         (vector? v) (mapv cells v)
+                         :else nil))
+           host (fn [src mode]
+                  (binding [*ns* (the-ns 'user)]
+                    (read {:read-cond mode} (clojure.lang.LineNumberingPushbackReader.
+                                              (java.io.StringReader. src)))))
+           resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)]
+       (testing "read for evaluation"
+         (doseq [src ["'x" "@x" "#'x" "#(f %)" "#(f)" "`x" "`(a b)" "`()" "`[a]" "`[]" "`{:a 1}"
+                      "`#{a}" "`#{}" "`^:k (a)" "`(a ~@b)" "`(a ~b)" "``a" "`'a" "[@x #'y]"]]
+           (is (= (cells (host src :allow))
+                  (cells (binding [*ns* (the-ns 'user)]
+                           (first (clj-parser/clj->forms src {:mode :eval :read-cond :allow
+                                                              :resolve-symbol resolve-symbol})))))
+               src)))
+       (testing "tooling forms, and a syntax-quote expanded from them"
+         (doseq [src ["'x" "@x" "#'x" "#(f %)" "['x]"]]
+           (is (= (cells (host src :preserve)) (cells (first (clj-parser/clj->forms src)))) src))
+         (is (= (cells (host "`(a ~'b)" :preserve))
+                (cells (binding [*ns* (the-ns 'user)]
+                         (first (expander/expand-forms (clj-parser/clj->forms "`(a ~'b)")
+                                                       {:resolve-symbol resolve-symbol}))))))))))

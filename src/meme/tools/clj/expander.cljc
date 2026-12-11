@@ -182,17 +182,17 @@
   (when-let [m (let [m (dissoc (meta form) ::forms/position)]
                  (when (seq (dissoc m :line :column)) m))]
     (let [items (into [] (mapcat (fn [[k v]]
-                                   [(list 'clojure.core/list (expand-sq k opts loc))
-                                    (list 'clojure.core/list (expand-sq v opts loc))]))
+                                   [(forms/reader-list 'clojure.core/list (expand-sq k opts loc))
+                                    (forms/reader-list 'clojure.core/list (expand-sq v opts loc))]))
                       m)]
-      (list 'clojure.core/apply 'clojure.core/hash-map
-            (list 'clojure.core/seq (cons 'clojure.core/concat items))))))
+      (forms/reader-list 'clojure.core/apply 'clojure.core/hash-map
+            (forms/reader-list 'clojure.core/seq (cons 'clojure.core/concat (seq items)))))))
 
 (defn- maybe-with-meta
   "Wrap expansion in (with-meta expansion meta-expansion) when user metadata is present."
   [expansion form opts loc]
   (if-let [meta-expr (expand-sq-meta form opts loc)]
-    (list 'clojure.core/with-meta expansion meta-expr)
+    (forms/reader-list 'clojure.core/with-meta expansion meta-expr)
     expansion))
 
 (defn- expand-sq
@@ -238,7 +238,7 @@
           resolved (if (= gs form)
                      (sq-resolve-symbol gs opts)
                      gs)
-          quoted (list 'quote resolved)]
+          quoted (forms/reader-list 'quote resolved)]
       (maybe-with-meta quoted form opts loc))
 
     ;; List — expand to (seq (concat ...))
@@ -248,7 +248,7 @@
     (seq? form)
     (if (empty? form)
       ;; `()` carries metadata like any other collection (G6-5).
-      (maybe-with-meta (list 'clojure.core/list) form opts loc)
+      (maybe-with-meta (forms/reader-list 'clojure.core/list) form opts loc)
       ;; The anon-fn scope covers the ITEMS only. `maybe-with-meta` below
       ;; expands the form's own metadata — `^{:once true} (fn* [%1] …)` — which
       ;; is outside the parameters' scope, so it must not see them.
@@ -260,12 +260,12 @@
                               (forms/sq-unquote-splicing? item)
                               (expand-unquoted-form (forms/sq-unquote-target item) opts)
                               (forms/sq-unquote? item)
-                              (list 'clojure.core/list
+                              (forms/reader-list 'clojure.core/list
                                     (expand-unquoted-form (forms/sq-unquote-target item) opts))
                               :else
-                              (list 'clojure.core/list (expand-sq item opts loc))))
+                              (forms/reader-list 'clojure.core/list (expand-sq item opts loc))))
                           form))
-            expansion (list 'clojure.core/seq (cons 'clojure.core/concat items))]
+            expansion (forms/reader-list 'clojure.core/seq (cons 'clojure.core/concat (seq items)))]
         (maybe-with-meta expansion form opts loc)))
 
     ;; Vector — expand to (vec (concat ...))
@@ -276,13 +276,13 @@
                           (forms/sq-unquote-splicing? item)
                           (expand-unquoted-form (forms/sq-unquote-target item) opts)
                           (forms/sq-unquote? item)
-                          (list 'clojure.core/list
+                          (forms/reader-list 'clojure.core/list
                                 (expand-unquoted-form (forms/sq-unquote-target item) opts))
                           :else
-                          (list 'clojure.core/list (expand-sq item opts loc))))
+                          (forms/reader-list 'clojure.core/list (expand-sq item opts loc))))
                       form)
-          expansion (list 'clojure.core/apply 'clojure.core/vector
-                         (list 'clojure.core/seq (cons 'clojure.core/concat items)))]
+          expansion (forms/reader-list 'clojure.core/apply 'clojure.core/vector
+                         (forms/reader-list 'clojure.core/seq (cons 'clojure.core/concat (seq items))))]
       (maybe-with-meta expansion form opts loc))
 
     ;; CljRaw — unwrap to plain value for expansion
@@ -313,14 +313,14 @@
     ;; literal: emit `(quote <rc>)` (matches Clojure's SyntaxQuoteReader).
     ;; Must be before map? since CLJS defrecords satisfy map?.
     (forms/clj-reader-conditional? form)
-    (list 'quote form)
+    (forms/reader-list 'quote form)
 
     ;; CljDeferredMap — a map holding a `#?@`, in tooling mode, where no
     ;; platform has been chosen to splice it. It is quoted whole like the
     ;; conditional it holds; as a record it would reach the map branch below,
     ;; which expanded its fields, `:items` and `:qual-ns`, as entries (R2).
     (forms/deferred-map? form)
-    (list 'quote form)
+    (forms/reader-list 'quote form)
 
     ;; Map — expand to (apply hash-map (concat ...))
     ;; RT3-F3: wrap in with-meta when user metadata is present
@@ -358,17 +358,17 @@
                                      [(expand-unquoted-form (forms/sq-unquote-target k) opts)
                                       (expand-unquoted-form (forms/sq-unquote-target v) opts)]
                                      (forms/sq-unquote-splicing? v)
-                                     [(list 'clojure.core/list (expand-sq k opts loc))
+                                     [(forms/reader-list 'clojure.core/list (expand-sq k opts loc))
                                       (expand-unquoted-form (forms/sq-unquote-target v) opts)]
                                      (forms/sq-unquote-splicing? k)
                                      [(expand-unquoted-form (forms/sq-unquote-target k) opts)
-                                      (list 'clojure.core/list (expand-sq v opts loc))]
+                                      (forms/reader-list 'clojure.core/list (expand-sq v opts loc))]
                                      :else
-                                     [(list 'clojure.core/list (expand-sq k opts loc))
-                                      (list 'clojure.core/list (expand-sq v opts loc))])))
+                                     [(forms/reader-list 'clojure.core/list (expand-sq k opts loc))
+                                      (forms/reader-list 'clojure.core/list (expand-sq v opts loc))])))
                       form)
-          pairs (list 'clojure.core/apply 'clojure.core/hash-map
-                      (list 'clojure.core/seq (cons 'clojure.core/concat items)))
+          pairs (forms/reader-list 'clojure.core/apply 'clojure.core/hash-map
+                      (forms/reader-list 'clojure.core/seq (cons 'clojure.core/concat (seq items))))
           expansion (if record-template
                       (list 'clojure.core/into (list 'quote record-template) pairs)
                       pairs)]
@@ -383,10 +383,10 @@
                           (forms/sq-unquote-splicing? item)
                           (expand-unquoted-form (forms/sq-unquote-target item) opts)
                           :else
-                          (list 'clojure.core/list (expand-sq item opts loc))))
+                          (forms/reader-list 'clojure.core/list (expand-sq item opts loc))))
                       form)
-          expansion (list 'clojure.core/apply 'clojure.core/hash-set
-                         (list 'clojure.core/seq (cons 'clojure.core/concat items)))]
+          expansion (forms/reader-list 'clojure.core/apply 'clojure.core/hash-set
+                         (forms/reader-list 'clojure.core/seq (cons 'clojure.core/concat (seq items))))]
       (maybe-with-meta expansion form opts loc))
 
     ;; Keyword, number, string, char — as written. On ClojureScript a
@@ -397,7 +397,7 @@
     ;; Everything else is quoted, as in Clojure's SyntaxQuoteReader: nil, a
     ;; boolean, a regex, and whatever a tag read to — a Date, a UUID, a
     ;; TaggedLiteral (G6-8).
-    :else (list 'quote form)))
+    :else (forms/reader-list 'quote form)))
 
 ;; ---------------------------------------------------------------------------
 ;; Public API
@@ -455,7 +455,7 @@
        (forms/rc-splicing? form))
 
      (seq? form)
-     (with-meta (apply list (map #(expand % opts) form)) (meta form))
+     (with-meta (forms/rebuild-seq form (map #(expand % opts) form)) (meta form))
 
      (vector? form)
      (with-meta (mapv #(expand % opts) form) (meta form))

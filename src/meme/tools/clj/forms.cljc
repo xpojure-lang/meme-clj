@@ -169,6 +169,26 @@
   [kvs]
   (if (<= (count kvs) 16) (apply array-map kvs) (apply hash-map kvs)))
 
+(defn reader-list
+  "A list built as the host's reader builds what its reader macros read to:
+   `'x`, `@x`, `#'x`, `#()`, and every list in a syntax-quote's expansion.
+   Clojure's `LispReader` builds them with `RT.list` — a `Cons` chain ending
+   in a one-element `PersistentList` — so `(list? ''x)` is false, and a
+   macro can tell. ClojureScript's reader builds them with `list`. A list
+   the reader reads from `(…)` is a `PersistentList` on both."
+  [& xs]
+  #?(:cljs (apply list xs)
+     :default (if (next xs)
+                (reduce (fn [acc x] (cons x acc)) (list (last xs)) (rest (reverse xs)))
+                (apply list xs))))
+
+(defn rebuild-seq
+  "`items` as a seq of the kind `form` is: a `PersistentList` for a list,
+   `reader-list`'s shape for any other seq. A walker that rebuilt every seq
+   as a list turned the `Cons` `'x` reads to into a list."
+  [form items]
+  (if (list? form) (apply list items) (apply reader-list items)))
+
 ;; ---------------------------------------------------------------------------
 ;; Deferred map — a map literal whose entry count can't be known until a
 ;; splicing reader conditional (#?@) materializes.
@@ -398,7 +418,7 @@
   [form]
   (cond
     (raw? form) (:value form)
-    (seq? form) (with-meta (apply list (map unwrap-raw form)) (meta form))
+    (seq? form) (with-meta (rebuild-seq form (map unwrap-raw form)) (meta form))
     (vector? form) (with-meta (mapv unwrap-raw form) (meta form))
     ;; Records — below the CljRaw branch above, above the map? branch below,
     ;; which would flatten them. Same placement rule as every other walker.
@@ -482,7 +502,7 @@
     ;; a hand-built form may still hold.
     (and skip-fn? (seq? form) (contains? '#{fn fn*} (first form))) (f form)
     ;; Sequential containers
-    (seq? form) (with-meta (apply list (map #(walk-anon-fn-body* skip-fn? f %) form)) (meta form))
+    (seq? form) (with-meta (rebuild-seq form (map #(walk-anon-fn-body* skip-fn? f %) form)) (meta form))
     (vector? form) (with-meta (mapv #(walk-anon-fn-body* skip-fn? f %) form) (meta form))
     ;; AST nodes — before map? since defrecords satisfy map?
     (raw? form) (f form)

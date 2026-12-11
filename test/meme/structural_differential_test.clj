@@ -216,12 +216,6 @@
   [d]
   (walk/postwalk #(if (= Integer %) Long %) d))
 
-(defn- conses-as-lists
-  "W28: Clojure's reader macros build their forms with `RT.list`, a
-   `Cons`."
-  [d]
-  (walk/postwalk #(if (= "Cons" %) "PersistentList" %) d))
-
 (def ^:private known-bad
   "finding → [rows phase claims?]. First match wins, in this order."
   [[:unquote-outside-syntax-quote
@@ -250,8 +244,7 @@
     ;; two `#()` with the same text are one set element or map key and are
     ;; refused as a duplicate. Clojure reads two distinct functions.
     [2 :by-design #(and (has #"Duplicate key: \(fn\* \[" (toolkit-error %)) (not (host-error %)))]]
-   [:W28 [10253 :E (erasing conses-as-lists)]]
-   [:W74 [7934 :E (erasing conses-as-lists positions-as-longs)]]])
+   [:W74 [7934 :E (erasing positions-as-longs)]]])
 
 (defn- claim [row]
   (some (fn [[id [_ _ claims?]]] (when (claims? row) id)) known-bad))

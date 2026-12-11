@@ -394,10 +394,10 @@
     (set items)))
 
 (defn- lower-quote [n opts]
-  (list 'quote (ast->form (:form n) opts)))
+  (forms/reader-list 'quote (ast->form (:form n) opts)))
 
 (defn- lower-deref [n opts]
-  (list 'clojure.core/deref (ast->form (:form n) opts)))
+  (forms/reader-list 'clojure.core/deref (ast->form (:form n) opts)))
 
 (defn- lower-var
   "`#'x` is `(var x)` whatever `x` is, as in `LispReader`'s `VarReader`. That
@@ -405,7 +405,7 @@
    says so. Checked here, it also refused `` `#'~v `` — the operand is an
    unquote until the syntax-quote around it is expanded (DIFF-6)."
   [n opts]
-  (list 'var (ast->form (:form n) opts)))
+  (forms/reader-list 'var (ast->form (:form n) opts)))
 
 (defn- lower-syntax-quote [n opts]
   (if (eval-mode? opts)
@@ -565,7 +565,7 @@
         form (if (and (seq? form) (= {:line line :column col} (meta form)))
                (vary-meta form update :column inc)
                form)]
-    (list 'fn* params form)))
+    (forms/reader-list 'fn* params form)))
 
 (defn- lower-tagged [n opts]
   (let [tag (symbol (:tag n))

@@ -252,7 +252,7 @@
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
     (seq? form)
-    [(with-meta (apply list (mapcat #(walk-rc % features) form)) (meta form))]
+    [(with-meta (forms/rebuild-seq form (mapcat #(walk-rc % features) form)) (meta form))]
 
     (vector? form)
     [(with-meta (vec (mapcat #(walk-rc % features) form)) (meta form))]
