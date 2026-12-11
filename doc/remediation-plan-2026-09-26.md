@@ -29,6 +29,7 @@
 | 6 | Landed, ahead of Phase 5: the host's semantic is the host's (I7: H10, H13, M5's last part, M18, M23, SQ-7, DIFF-6); its adversarial review's five defects closed, the rest recorded (Phase 6 item 7 below, D-11) | `f68f880` DIFF-6, `5510ce9` M18/SQ-7, `558a9c8` H10, `e2fc9a7` M5, `94db92f` M23, `2437dee` H13, `49ec2a4` review |
 | D-8…D-11 | Decided by the owner 2026-12-08 and executed, with an adversarial review (eight findings, all fixed; H12 closed with them): ClojureScript reads every number its reader reads (D-8, closes G3-2); a failed load throws what `Compiler.load` throws (D-9, closes P4-R5); a reader conditional is read where Clojure reads one (D-10, closes P4-R10); syntax-quote on Babashka stays Clojure's (D-11, no change). "Decisions taken 2026-12-08" below | `4265b42` D-8, `71c909c` H13 follow-up, `d750650` D-9, `0c966dc` D-10, and the `P7-R#` commits after them |
 | 5, 7, 8 | Not started (H12 and G3-1, both Phase 5's, are closed) | — |
+| A–E, G | Planned 2026-12-11 for the 64 findings of `doc/review-2026-12-09.md` (W1–W64) and V4–V6: five new phases, and additions to 5, 7 and 8. The owner took the recommendations for D-12 to D-15, D-17 and D-20, and deferred D-16, D-18 and D-19. "The 2026-12-09 review" below | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
 plans. Each changes what a later phase has to do.
@@ -811,6 +812,7 @@ way than recommended, or further.
 3. [The uncommitted diff](#the-uncommitted-diff)
 4. [Phases and ordering](#phases-and-ordering)
 5. [Per-phase detail](#per-phase-detail)
+   - [The 2026-12-09 review](#the-2026-12-09-review): Phases A–E and G.
 6. [Traceability](#traceability): every finding mapped to a phase.
 7. [Open decisions](#open-decisions)
 8. [Not in scope](#not-in-scope)
@@ -1138,6 +1140,19 @@ live on `main` until Phase 2 lands. See decision D-1.
 | **7** | I4: lossless notation | M7, M9, M10, M11, M12 (C5 closed in Phase 2) | M | 2 |
 | **8** | Docs, tests, CI | D1, D2, D4, the DOC/TEST/CI lows, the RT lows | S | all |
 
+Added 2026-12-11 for `doc/review-2026-12-09.md`, executed in the order listed,
+ahead of Phases 5, 7 and 8, which also take the review's lexer, printer and
+docs findings:
+
+| Phase | Concern | Findings (primary) | Size | Depends on |
+|---|---|---|---|---|
+| **A** | Data safety and the hang | W1, W9, W2, W37 | S | — |
+| **B** | The fuzz gate | W3, W54 | S | — |
+| **C** | Formatter defects | W4, W5, W20, W16, W6 | M | B |
+| **D** | CLI and runtime | W41, W44, W8, W38, W7, W36, W39, W40, W42, W43, W45, W35, V5 | M–L | A |
+| **E** | Reader and AST parity | W10–W14, W21–W29, W32, W53 | M | B |
+| **G** | Release and ecosystem | W61, W62, W64 (W60 waits on D-18) | S | outward: each step needs the owner |
+
 Why this order:
 - **Gates go first.** They measure blast radius, and each later phase proves
   itself by flipping the rows tagged with its findings.
@@ -1387,6 +1402,24 @@ rows.
    - `##` followed by trivia
    - rejecting `#nil`/`#true` tags and `#<`
    - strict string escapes
+6. **From the 2026-12-09 review:**
+   - W15, with item 3: G3 first gains a column read the way a load reads
+     (`LineNumberingPushbackReader`). Then a raw `\r\n` or lone `\r` inside
+     a string or regex token becomes `\n` in `:mode :eval`, as Clojure's
+     load paths make it; tooling keeps it, as `read-string` does.
+   - W30: a token whose first character, after an optional sign, is a
+     non-ASCII digit (`Character/isDigit`) is `Invalid number`.
+   - W31 (decision D-12): U+2007, U+202F and U+00A0 read as Clojure reads
+     them, as symbol constituents. This ends the U+00A0 rejection and
+     flips the scar at `scan_test.cljc:817`. The rest of `invisible-char?`
+     is outside D-12 and is not changed.
+   - W33: a regex at EOF ending in an odd run of backslashes is
+     unterminated, `:incomplete`.
+   - W34, with item 4: the innermost unclosed opener is the one reported.
+   - W51: octal escapes are read by index, not by copying the rest of the
+     string.
+   - W52: one depth guard, with a position.
+   - W49's `resolve-number` branches and `saw-slash` go with item 2.
 
 ### Phase 6 — Host delegation
 
@@ -1416,6 +1449,15 @@ Implement I4 in each printer separately (sovereignty):
   `^{:file "a"}` because `strip-internal-meta` cannot tell the user's
   `:line` from the reader's (Phase 1 review). G2 excludes those keys from its
   generator; the fix includes them.
+- From the 2026-12-09 review:
+  - W17: a Var as a call head is spelled `var(ns/name)(…)`, in both
+    M-expression printers.
+  - W18: m2clj collapses `quote` to `'` only when the `quote` symbol carries
+    no user metadata.
+  - M10's sharper trigger: the printers bind `*print-length*` and
+    `*print-level*` to nil around their `pr-str` fallbacks; a REPL that set
+    `*print-length*` truncates small calls today.
+  - W19 waits on decision D-16 (display width).
 - **Verify:** G1 and G2 are fully green.
 
 ### Phase 8 — Docs, tests, CI
@@ -1436,6 +1478,195 @@ Implement I4 in each printer separately (sovereignty):
 5. **SQ-8:** the stage contract checks values, not only key presence.
 6. Retire this plan and the review to git history once complete, the pattern
    set at `7344ba2`, and repoint any reference to them at the commit.
+7. **From the 2026-12-09 review** (lands before item 6):
+   - Docs: W46 (the ClojureScript claim), W47 (the glossary's
+     `bb meme run foo.clj`), W48 (stale statements), `-X:meme` from W7,
+     the `--lang` trust model from W40, W63 (m2clj's space hazard, decision
+     D-15: documented, no reader warning), and V6 (a guide to building a
+     guest language; `api.md` for `m2clj-lang.api`, `meme.tools.parser`,
+     `meme.tools.render`).
+   - W58: `CLAUDE.md` keeps architecture, invariants, commands, glossary and
+     test placement; the per-namespace paraphrase that docstrings and
+     `api.md` hold goes (I6).
+   - W57 (decision D-17): source comments state the behaviour they protect,
+     without finding ids; test names keep their ids, and each test
+     namespace points at the commit that holds the retired plan and
+     reviews.
+   - W49 (decision D-20): delete `whole-record-data?`; the unused parser
+     factories step over transparent nodes (`parse-operand`) and get tests,
+     as toolkit surface; the `forms.cljc` `#()` family is deprecated.
+   - W50: the stale comments.
+   - W56: the deploy job checks the tag against `version.txt`.
+   - W59: `bb bench` (reader and canon format against `clojure.core/read` on
+     malli's `core.cljc`), its baseline in the PRD's known limits; no target.
+
+### The 2026-12-09 review
+
+`doc/review-2026-12-09.md` read every subsystem line by line and found 64
+findings, W1–W64: two high, fourteen medium, the rest low. None is in an
+invariant this plan already enforces; they sit where the tool meets the file
+system and other locks, in the printers' option plumbing and performance, and
+at a few seams a macro can observe. Phases A–E and G below take them, with
+V4–V6 of the 2026-12-07 review; the lexer, printer and docs findings join
+Phases 5, 7 and 8.
+
+The method is this plan's: each phase first closes the gate blind spot that
+let its findings through (I8, W55); every finding gets a scar measured
+failing first and a commit of its own; every phase ends with the five tiers
+green — and `bb fuzz-ci` from Phase B on — and an adversarial review of its
+diff. Each printer fix lands in every printer copy in one commit, its scar
+run against every guest.
+
+#### Phase A — Data safety and the hang
+
+1. **One directory walker for the CLI** (W1, W9). It recurses with
+   `.listFiles` and never descends a symbolic link (`Files/isSymbolicLink`,
+   available on Babashka); a link met during a walk is skipped with a note
+   on stderr, and a path named on the command line is taken as given.
+   `delete-tree!` unlinks a link instead of entering it. It replaces the
+   three `file-seq` walks: `find-files` (`cli.clj:37`), `delete-tree!`
+   (`:87`) and `build`'s scan of the stage directory. e2e scars: a link
+   inside `target/m1clj` leaves its target intact; a link out of a formatted
+   tree is not touched; two self-links terminate.
+2. **No lazy entry points** (W2). Both guests' `delay`s over
+   `requiring-resolve` go; `:run` and `:repl` call `requiring-resolve` per
+   call. It still yields the Var, so `with-redefs` holds, and it takes
+   `REQUIRE_LOCK` only while the namespace is unloaded: one lock, in the
+   host's order. The root `CLAUDE.md` paragraph on the delay changes with
+   it. e2e scar in a fresh JVM: the two-thread repro for both guests under a
+   timeout, with the `.clj` twin as its control.
+3. **Re-hooking keeps the original** (W37). `install!` captures
+   `original-load` only from the uninstalled state; going back in after a
+   `with-redefs` restores the loader and keeps the original it holds.
+4. Concurrency on `install!` leaves "Not in scope": W2 is a concurrency
+   defect, so the loader tests gain a two-thread `require` stress.
+
+#### Phase B — The fuzz gate
+
+1. **W3:** both sides of `cross-check` resolve `::kw` against one namespace,
+   passed explicitly, `user` by default.
+2. **W54:** a JVM test in `-X:test` runs every seed through every target's
+   function without Jazzer, so a broken harness fails the ordinary suite; a
+   CI job runs `fuzz-build` and `fuzz-ci` at about a minute per target. The
+   2026-05 deferral in "Not in scope" ends.
+
+#### Phase C — Formatter defects
+
+Gates first: a G1 seed with a `quote(…)` call head carrying a comment and a
+`#_` before its `)`, in every guest; and a guard that map keys nested 40 deep
+format in every guest well inside a generous budget (exponential would not
+finish).
+
+1. **W4:** each key's doc is built once and its last line measured from that
+   doc; if trivia cannot be split off, the width is memoized per key within
+   the call. All three printers. The `distinct` in `throw-head-refusals!`,
+   there because of the double build, goes.
+2. **W5:** each guest's `format-*` removes the CLI's style name from the opts
+   it hands canon; an unknown name is a CLI error, not canon. In clj-lang
+   `--style clj` is canon. Scar: `--check --style canon` agrees with the
+   default.
+3. **W20:** `--style clj` is canon with `:mode :clj`, so `--width` holds.
+4. **W16** (decision D-14): the CLI adapters `to-clj`, `to-m1clj` and
+   `to-m2clj` emit canon at the default width; `--style flat` keeps the old
+   output. The library's `clj->m1clj` and `m1clj->clj` are unchanged. G1
+   already covers conservation; the write-path snapshots follow.
+5. **W6:** `tick-quote-call-arg` declines when the head list has
+   close-trivia, so `quote(…)` stays explicit, as in m1clj.
+
+#### Phase D — CLI and runtime
+
+First, `transpile` and `process-files` share one loop (`cli.clj:617` names
+the second site); W41 and W44, and half of W38, close with it.
+
+1. **W41:** a write failure is a per-file error with the summary, as in
+   `process-files`.
+2. **W44:** the summary counts what was written and what failed.
+3. **W8:** `expand-inputs` yields each file with the input that produced it,
+   and the relative path comes from that input. Scar: three argument orders,
+   one output tree.
+4. **W38:** a file named on the command line picks its lang by extension,
+   as `run` and `format` do; a named file no lang claims is an error; the
+   empty-walk message names the lang's extensions.
+5. **W7:** the docs say `-X:meme`, and why `-T` cannot see the project.
+   `build` compiles with the project's basis (`clojure -Spath` in the
+   working directory, when it holds a `deps.edn`), the inherited classpath
+   and the stage directory, so `-T`, `-X` and bb all build. With V5,
+   `meme.cli` gains public `format`, `transpile` and `inspect`, so the `-X`
+   names are the `bb meme` names. e2e on a scratch project, one run per
+   route.
+6. **W36:** `meme-error` marks its ex-data as the reader's; the CLI shows an
+   error against the script only with that mark.
+7. **W39:** the string `:run` handler belongs to a lang, or is chosen by the
+   prelude's extension.
+8. **W40:** an EDN lang's paths resolve against the EDN file's directory; the
+   `..` guard goes; the docs say an EDN lang runs code.
+9. **W42:** `format` writes only what changed (V5's "formatted" for a
+   canonical file becomes "unchanged"); input is decoded strictly, and a file
+   that is not UTF-8 is refused by name.
+10. **W43:** usage and errors go to stderr.
+11. **W45:** registering an extension another lang holds throws, naming both.
+12. **W35:** the REPL does not prepare an unfinished last unit, and re-splits
+    only when the input is complete. The scar counts preparations for 500
+    lines; it does not time them.
+13. **V5:** `format -` reads stdin and writes stdout.
+14. V4 waits on decision D-19.
+
+#### Phase E — Reader and AST parity
+
+Gates first: G6 reads its oracle through a `LineNumberingPushbackReader` and
+compares `:line`/`:column` (W23), and its `describe` tells `list?` from
+`seq?` (W28); G4 gains two probes of what a macro is handed, a map of more
+than 8 entries (W11) and syntax-quoted metadata (W10).
+
+1. **W10:** the expander wraps when the metadata less `:line`/`:column` is
+   non-empty, and then quotes the user's whole map, the reader's position
+   included, as `SyntaxQuoteReader` does.
+2. **W11** (decision D-13): `RT.map`'s rule in both modes — past 8 entries a
+   hash map. `design-decisions.md:958` is corrected; P6-R8's quadratic
+   construction goes with it.
+3. **W12:** in tooling mode a reader conditional's branches lower under
+   `::suppress`, so tags stay tagged literals, as `:read-cond :preserve`
+   keeps them; the scope is measured against the oracle first.
+4. **W21:** discards lower without `::top-level`. One helper drops the
+   position-scoped flags (`::top-level`, `::suppress`, `::sq-depth`) as
+   lowering descends, so none can escape its scope again.
+5. **W22:** whether a list spells an unquote is decided on its lowered head,
+   whatever metadata or `#?` it carries, by one predicate shared with the
+   expander.
+6. **W23:** a call is at the start of its leftmost head.
+7. **W28:** each reader-macro form takes the class `read` gives it (`Cons`
+   for `'x`, `@x`, `#'x`, …), construct by construct, measured by G6's new
+   column.
+8. **W29:** `record-tag?` loses its `(nil? (namespace tag))`, as
+   `CtorReader`.
+9. **W32:** any `%`-initial symbol in `#()` is an argument literal,
+   validated as `ArgReader` does; `%21` reads; the error is at the token.
+10. **W13:** four hex digits are checked before parsing, on both platforms,
+    with Clojure's message and a position; G3 rows for `\u-123`, `\u+0041`,
+    `\u-000`.
+11. **W14:** an escape error is at the escape: the token's start advanced
+    through the raw text, newline-aware. Strings and regexes.
+12. **AST contract** for tooling consumers: W24 (a string's `:value` is a
+    string; `ast=` compares discards), W25 (`CljMeta` children in source
+    order), W26 (lowering reads `:value`; `CljRaw` only while `:raw` still
+    resolves to it), W27 (errors at the child), W53 (one key qualification,
+    one duplicate check).
+
+#### Phase G — Release and ecosystem
+
+Each step leaves the repository or changes another project, so each needs the
+owner's go.
+
+1. **W61:** `tree-sitter-meme` registers the `.m1clj*` and `.m2clj*`
+   extensions, m1clj and m2clj as two languages on one grammar (a bare list
+   is data in m2clj); `vscode-meme` and `zed-meme` register both; their
+   pending v1.0.0 commits are pushed.
+2. **W62:** `meme-template` and `meme-web-demo` move to `.m1clj` and
+   `-X:meme`; `meme-web-demo` gets a repository. Their version moves with
+   W60.
+3. **W64:** a private remote for `nova-clj`; repositories and remotes for
+   `rule-sketch` and `meme-web-demo`.
+4. **W60** waits on decision D-18.
 
 ---
 
@@ -1475,6 +1706,34 @@ Lows:
 | SQ-8, RT lows, DOC-5–12, TEST-2/3, CI-2/3, READ-15 | 8 |
 | The `no-match` docstring | 1 (the file is deleted) |
 
+`doc/review-2026-12-09.md`, and the open items of `doc/review-2026-12-07.md`:
+
+| Finding | Phase | Finding | Phase | Finding | Phase |
+|---|---|---|---|---|---|
+| W1 | A | W23 | E | W45 | D |
+| W2 | A | W24 | E | W46 | 8 |
+| W3 | B | W25 | E | W47 | 8 |
+| W4 | C | W26 | E | W48 | 8 |
+| W5 | C | W27 | E | W49 | 5 + 8 (D-20) |
+| W6 | C | W28 | E | W50 | 8 |
+| W7 | D (+8 docs) | W29 | E | W51 | 5 |
+| W8 | D | W30 | 5 | W52 | 5 |
+| W9 | A | W31 | 5 (D-12) | W53 | E |
+| W10 | E | W32 | E | W54 | B |
+| W11 | E (D-13) | W33 | 5 | W55 | the gate-first step of A–E, 5, 7 |
+| W12 | E | W34 | 5 | W56 | 8 |
+| W13 | E | W35 | D | W57 | 8 (D-17) |
+| W14 | E | W36 | D | W58 | 8 |
+| W15 | 5 | W37 | A | W59 | 8 |
+| W16 | C (D-14) | W38 | D | W60 | G, deferred (D-18) |
+| W17 | 7 | W39 | D | W61 | G |
+| W18 | 7 | W40 | D (+8 docs) | W62 | G |
+| W19 | 7, deferred (D-16) | W41 | D | W63 | 8 (D-15) |
+| W20 | C | W42 | D | W64 | G |
+| W21 | E | W43 | D | V4 | D, deferred (D-19) |
+| W22 | E | W44 | D | V5 | D |
+| | | | | V6 | 8 |
+
 ---
 
 ## Open decisions
@@ -1497,6 +1756,15 @@ status section says what executing them turned up.
 | D-9 | A failed load: wrap what a form throws in a `CompilerException` with phase, source and line, as `Compiler.load` does (P4-R5)? | **Decided 2026-12-08: wrap the same way.** Done, `d750650`, on the JVM | It was the one place a guest load differed from its twin on every path |
 | D-10 | `#?` in a `.m1clj`, whose host extension is `.clj`, where Clojure refuses a reader conditional (P4-R10) | **Decided 2026-12-08: maximal parity — the reader refuses it**, not only transpile. Done, `0c966dc` | A guest file is read as the host file it stands for. Breaks `.m1clj` files that hold one; they become `.m1cljc` |
 | D-11 | On Babashka, should syntax-quote resolve names as SCI's reader does, rather than as Clojure's (P6-R10)? | **Decided 2026-12-08: no.** Clojure files are not read by Babashka's rules. A separate Babashka language with its own processing rules, maybe later | One language, one rule. Nothing changes; P6-R10 stays as measured |
+| D-12 | Non-breaking spaces in a token (W31): U+2007 is a separator today, U+00A0 rejected, U+202F a symbol character | **Decided 2026-12-11: Clojure's reading for all three**, as symbol constituents; the U+00A0 rejection ends. The rest of `invisible-char?` (zero-width and bidi controls, variation selectors, `lex.cljc:43-53`), also refused where Clojure reads a symbol, is not covered by this decision and stays open | Parity (D-5); a separator Clojure does not have changes structure silently |
+| D-13 | A map literal past 8 entries (W11): hash map in eval mode only, or in tooling too? | **Decided 2026-12-11: both modes** | Tooling forms are compared to `read` as well; formatting works from the AST, so source order survives it |
+| D-14 | The CLI converters' output (W16) | **Decided 2026-12-11: canon in the CLI adapters**, `--style flat` for the old output; the library functions unchanged | The converters are the onboarding path |
+| D-15 | m2clj's space hazard (W63): warn? | **Decided 2026-12-11: document it; no reader warning** | The reader stays a pure function; a lint may come later |
+| D-16 | Layout width (W19): display columns, or document UTF-16 units? | **Deferred 2026-12-11.** Recommendation was display columns | — |
+| D-17 | Finding ids in comments (W57) when the plan retires | **Decided 2026-12-11: source comments state the behaviour; tests keep ids**, each test namespace pointing at the commit that holds the retired documents | A comment should make sense without the plan |
+| D-18 | When to release 6.0.0 (W60) | **Deferred 2026-12-11.** Recommendation was after Phases A–E and the doc corrections | — |
+| D-19 | Converters overwriting an existing file (V4) | **Deferred 2026-12-11.** Recommendation was to refuse without `--force` | — |
+| D-20 | Public toolkit vars with no caller (W49) | **Decided 2026-12-11: fix and keep the parser factories** (they step over transparent nodes, with tests); **deprecate the `forms.cljc` `#()` family** | Toolkit surface stands without a consumer (D-4); the `#()` helpers are superseded by lowering |
 
 ---
 
@@ -1504,8 +1772,8 @@ status section says what executing them turned up.
 
 - **CLJS eval.** The toolkit reads on ClojureScript; evaluation remains
   JVM/bb. The ClojureScript findings are reader findings.
-- **Windows paths**, and concurrency stress on `install!`. These were
-  unexamined in the review, not found clean.
+- **Windows paths.** Unexamined in the review, not found clean. (Concurrency
+  on `install!` was listed here too; W2 brought it into scope, Phase A.)
 - **Suspected but unreproduced items:**
   - `uninstall!` clobbering a later patch
   - the loader re-evaluating source when AOT classes exist
@@ -1513,8 +1781,9 @@ status section says what executing them turned up.
 
   Each gets a G4-style probe during Phase 4; if it reproduces, it gets a
   finding id.
-- **GraalVM native-image CI and a fuzz CI job.** These were deferred in
-  2026-05 and remain deferred.
+- **GraalVM native-image CI.** Deferred in 2026-05 and still deferred. The
+  fuzz CI job deferred with it is in scope since the 2026-12-09 review (W3,
+  W54; Phase B).
 
 ---
 
