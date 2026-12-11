@@ -6,6 +6,7 @@
             [m1clj-lang.api :as lang]
             [meme.tools.clj.ast.build :as ast-build]
             [meme.tools.clj.ast.nodes :as ast-nodes]
+            [meme.tools.clj.ast.lower :as ast-lower]
             [m1clj-lang.formatter.flat :as fmt-flat]
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.expander :as expander]
@@ -2737,3 +2738,31 @@
     (testing "the outer marker still wins a conflict, and the text prints back"
       (is (= {:k 1} (meta (first (clj-parser/clj->forms "^{:k 1} ^{:k 2} [x]")))))
       (is (= "^:a ;c\n^:b x" (lang/clj->m1clj "^:a ;c\n ^:b x"))))))
+
+;; W26. Tooling lowering of a number and a character resolved `:raw` again
+;; and ignored `:value`: a node built by hand, `(->CljNumber 42 nil nil [])`,
+;; threw, a `CljChar` with a raw NullPointerException, and a node whose
+;; `:value` was edited lowered to its old value in tooling forms and to its
+;; new one for evaluation. Lowering reads `:value`; the notation, a
+;; `CljRaw`, only while `:raw` still reads to it.
+(deftest a-literal-lowers-from-its-value
+  (let [ast1 #(first (:children (clj-parser/clj->ast %)))
+        lower (fn [n mode] (ast-lower/ast->form n {:mode mode}))
+        hex (ast1 "0xFF") ch (ast1 "\\u0041") st (ast1 "\"\\u0041\"")]
+    (testing "built by hand, with no spelling"
+      (doseq [mode [:tooling :eval]]
+        (is (= 42 (lower (ast-nodes/->CljNumber 42 nil nil []) mode)))
+        (is (= "s" (lower (ast-nodes/->CljString "s" nil nil []) mode)))
+        #?(:clj (is (= \a (lower (ast-nodes/->CljChar \a nil nil []) mode))))))
+    (testing "as read: the notation in tooling forms, the value for evaluation"
+      (is (forms/raw? (lower hex :tooling)))
+      (is (forms/raw? (lower st :tooling)))
+      (is (= 255 (lower hex :eval)))
+      (is (= "A" (lower st :eval)))
+      #?(:clj (is (forms/raw? (lower ch :tooling))))
+      #?(:clj (is (= \A (lower ch :eval)))))
+    (testing "edited: the new value in both modes"
+      (doseq [mode [:tooling :eval]]
+        (is (= 7 (lower (assoc hex :value 7) mode)))
+        (is (= "B" (lower (assoc st :value "B") mode)))
+        #?(:clj (is (= \b (lower (assoc ch :value \b) mode))))))))

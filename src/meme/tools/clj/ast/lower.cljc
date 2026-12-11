@@ -306,31 +306,35 @@
           k))
       (if ns (keyword ns name) (keyword name)))))
 
-(defn- lower-number
-  "The number; in a tooling form, with its notation when the value does not
-   show it (`0xFF`, `1e3`, and on ClojureScript `1N`, `1/2`…). Only that
-   reads the spelling again, so only tooling lowering needs the reader that
-   built the node: the guest's `:resolve-number`, if it has one. Eval forms
-   take the value."
-  [n opts]
-  (if (eval-mode? opts)
-    (:value n)
-    (let [v ((or (:resolve-number opts) resolve/resolve-number) (:raw n) (:pos n))]
-      (if (forms/raw? v) v (:value n)))))
+(defn- with-notation
+  "A literal node's value as a form. In a tooling form, written in a
+   notation the value does not show (`0xFF`, `1e3`, `\\u0041`, and on
+   ClojureScript `1N`, `1/2`…), the `CljRaw` carrying that spelling,
+   which reads it again — but only while it still reads to the node's
+   `:value` (W26). A node built by hand has no `:raw`; one whose `:value`
+   was edited has a `:raw` that names another value, or none at all:
+   either lowers to its `:value`, in both modes."
+  [n resolve-fn opts]
+  (let [value (:value n)
+        raw (:raw n)]
+    (if (or (eval-mode? opts) (nil? raw))
+      value
+      (let [v (try (resolve-fn raw (:pos n))
+                   (catch #?(:clj Exception :cljs :default) _ nil))]
+        (if (and (forms/raw? v) (= (:value v) value)) v value)))))
 
-(defn- lower-string
-  "The string; in a tooling form, written with a `\\u` or octal escape, a
-   `CljRaw` carrying its spelling, which `pr-str` would not write back. As
-   for a number, only that reads the spelling again."
+(defn- lower-number
+  "Only the notation reads the spelling again, so only tooling lowering
+   needs the reader that built the node: the guest's `:resolve-number`, if
+   it has one. Eval forms take the value."
   [n opts]
-  (if (or (eval-mode? opts) (nil? (:raw n)))
-    (:value n)
-    (let [v (resolve/resolve-string (:raw n) (:pos n))]
-      (if (forms/raw? v) v (:value n)))))
+  (with-notation n (or (:resolve-number opts) resolve/resolve-number) opts))
+
+(defn- lower-string [n opts]
+  (with-notation n resolve/resolve-string opts))
 
 (defn- lower-char [n opts]
-  (let [v (resolve/resolve-char (:raw n) (:pos n))]
-    (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
+  (with-notation n resolve/resolve-char opts))
 
 (defn- lower-regex [n]
   (let [raw (str "#\"" (:pattern n) "\"")]
