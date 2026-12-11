@@ -1335,3 +1335,20 @@
           (is (str/includes? out "1 failed") out)))
       (finally
         (doseq [f (reverse (file-seq d))] (.delete ^File f))))))
+
+;; W72, found by Phase D's review. `format --check --stdout` printed the
+;; formatted text and exited 0 on a file that was not canonical: `--stdout`
+;; won, and a CI gate written that way passed whatever it checked. On stdin
+;; `--check` already won (`format - --check --stdout` exits 1, writing no
+;; text). `--check` decides on files too: with it, `--stdout` changes
+;; nothing.
+(deftest check-decides-whatever-stdout-says
+  (doseq [[what src opts] [["not canonical" "defn(foo    [x]    +(x    1))\n" {}]
+                           ["canonical" "defn( foo [x] +(x 1))\n" {}]
+                           ["--style clj, refused by --check" "f(x)\n" {:style "clj"}]]]
+    (let [path (.getAbsolutePath ^File (write-temp-meme! src))
+          alone (cli-run cli/format-files (merge {:file path :check true} opts))
+          both  (cli-run cli/format-files (merge {:file path :check true :stdout true} opts))]
+      (testing what
+        (is (= alone both))
+        (is (= src (slurp path)) "--check writes nothing")))))

@@ -957,43 +957,51 @@
    is resolved from `--lang`, the (single) input file's extension, or
    the registry default; only files matching that lang's extensions are
    processed. Pass --width, --style, --stdout, --check as needed. The
-   input `-` alone formats stdin onto stdout."
+   input `-` alone formats stdin onto stdout. `--check` writes no formatted
+   text, so with it `--stdout` changes nothing."
   [opts]
   (as-command :format opts
-    (fn [{:keys [style stdout file files] :as opts}]
-      (check-style! style valid-styles)
-      (let [inputs (or files (when file [file]))]
-        (cond
-          (= ["-"] inputs) (format-stdin! opts)
+    (fn [given]
+      ;; `--check` decides, as it does on stdin (W72): `--stdout` won, and
+      ;; `format --check --stdout` printed the text and exited 0 on a file
+      ;; that was not canonical.
+      (let [{:keys [style stdout file files] :as opts}
+            (cond-> given (:check given) (dissoc :stdout))]
+        (check-style! style valid-styles)
+        (let [inputs (or files (when file [file]))]
+          (cond
+            (= ["-"] inputs) (format-stdin! opts)
 
-          (some #{"-"} inputs)
-          (do (binding [*out* *err*]
-                (println "Error: `-` reads stdin and takes no other input."))
-              (cli-exit! 1))
+            (some #{"-"} inputs)
+            (do (binding [*out* *err*]
+                  (println "Error: `-` reads stdin and takes no other input."))
+                (cli-exit! 1))
 
-          :else
-          (file-command opts
-            {:cmd :format, :pred-from-lang? true, :output-fn nil
-             ;; `format` keeps each file's identity, so a file it skipped is one it
-             ;; was asked about and did not answer for. A `--check` gate over a
-             ;; mixed tree otherwise reports success having checked half the files.
-             :warn-skipped? true
-             ;; `--style clj` renders Clojure S-expressions. `format` writes in
-             ;; place, so without --stdout that puts Clojure into a .m1clj file:
-             ;; the extension still claims m1clj, the guest's own reader rejects
-             ;; the bare parens, and the tool can no longer read the file it just
-             ;; wrote. It is an output mode and needs an output that is not the
-             ;; source file. Harmless — and allowed — for clj-lang, whose
-             ;; canonical output IS Clojure.
-             :validate! (fn [lang-name _]
-                          (when (and (= "clj" style) (not stdout) (not= :clj lang-name))
-                            (binding [*out* *err*]
-                              (println (str "Error: --style clj writes Clojure S-expressions, which "
-                                            (name lang-name) " cannot read back."))
-                              (println (str "  Add --stdout to print it, or use `meme to-clj` to"
-                                            " convert the file properly.")))
-                            (cli-exit! 1)))
-             :verb "formatted", :usage "Usage: meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))))))
+            :else
+            (file-command opts
+              {:cmd :format, :pred-from-lang? true, :output-fn nil
+               ;; `format` keeps each file's identity, so a file it skipped is one it
+               ;; was asked about and did not answer for. A `--check` gate over a
+               ;; mixed tree otherwise reports success having checked half the files.
+               :warn-skipped? true
+               ;; `--style clj` renders Clojure S-expressions. `format` writes in
+               ;; place, so without --stdout that puts Clojure into a .m1clj file:
+               ;; the extension still claims m1clj, the guest's own reader rejects
+               ;; the bare parens, and the tool can no longer read the file it just
+               ;; wrote. It is an output mode and needs an output that is not the
+               ;; source file. Harmless — and allowed — for clj-lang, whose
+               ;; canonical output IS Clojure.
+               :validate! (fn [lang-name _]
+                            (when (and (= "clj" style) (not stdout) (not= :clj lang-name))
+                              (binding [*out* *err*]
+                                (println (str "Error: --style clj writes Clojure S-expressions, which "
+                                              (name lang-name) " cannot read back."))
+                                (println (str (if (:check given)
+                                                "  Under --check the file is compared with Clojure, and never passes."
+                                                "  Add --stdout to print it.")
+                                              " Use `meme to-clj` to convert the file properly.")))
+                              (cli-exit! 1)))
+               :verb "formatted", :usage "Usage: meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"})))))))
 
 (defn- validate-out-dir!
   "Reject an explicit but blank --out value. Without this, `(str \"\" sep rel)`
