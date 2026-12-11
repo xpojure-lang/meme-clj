@@ -16,6 +16,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [meme.registry :as registry]
+            [meme.tools.host :as host]
             [meme.tools.run :as run]))
 
 (defonce ^:private original-load (atom nil))
@@ -218,7 +219,7 @@
    user's program. The JVM only: under Babashka `require` does not come
    through here, and its errors carry SCI's own location."
   [^Throwable t]
-  (when-not (System/getProperty "babashka.version")
+  (when (host/fact :require-calls-load?)
     (doseq [^Throwable e (take 32 (take-while some? (iterate #(.getCause ^Throwable %) t)))]
       (let [trace (.getStackTrace e)
             kept (remove #(str/starts-with? (.getClassName ^StackTraceElement %) "meme.loader$") trace)]
@@ -368,16 +369,6 @@
   (load-file-via @original-load-file path))
 
 ;; ---------------------------------------------------------------------------
-;; Platform detection
-;; ---------------------------------------------------------------------------
-
-(defn- babashka?
-  "True when running under Babashka (SCI). Babashka's require does not
-   dispatch through clojure.core/load, so alter-var-root is ineffective."
-  []
-  (some? (System/getProperty "babashka.version")))
-
-;; ---------------------------------------------------------------------------
 ;; Install / uninstall
 ;; ---------------------------------------------------------------------------
 
@@ -437,7 +428,10 @@
       (when-not (in-the-var? #'clojure.core/load-file lang-load-file)
         (hook! #'clojure.core/load-file installing? original-load-file lang-load-file
                (fn [held [path]] (load-file-via held path))))
-      (when-not (or (babashka?) (in-the-var? #'clojure.core/load lang-load))
+      ;; Where `require` does not come through `load` (Babashka's SCI,
+      ;; Jolt's own loader), there is nothing to take over.
+      (when (and (host/fact :require-calls-load?)
+                 (not (in-the-var? #'clojure.core/load lang-load)))
         (hook! #'clojure.core/load installing? original-load lang-load
                (fn [held paths] (load-via held paths))))))
   :installed)

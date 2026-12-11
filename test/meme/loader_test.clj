@@ -6,6 +6,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [meme.loader :as loader]
+            [meme.tools.host]
             ;; Required so m1clj-lang registers itself with the registry.
             ;; Without this, the loader installs but finds no `.m1clj` extension,
             ;; so require/load-file of `.m1clj` files falls through to Clojure's
@@ -287,9 +288,10 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest babashka-detection
-  (testing "babashka? returns false on JVM Clojure"
-    (is (not (#'meme.loader/babashka?))
-        "Should not detect Babashka on JVM")))
+  ;; The host is named in `meme.tools.host` now; the loader asks its facts.
+  (testing "on JVM Clojure, require comes through load, and the loader takes it"
+    (is (= :jvm meme.tools.host/id) "Should not detect Babashka on JVM")
+    (is (true? (meme.tools.host/fact :require-calls-load?)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Cross-require: .m1clj file that requires another m1clj-flavored file

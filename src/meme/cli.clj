@@ -12,6 +12,7 @@
             [meme.tools.clj.stages :as stages]
             [meme.registry :as registry]
             [meme.tools.run :as tools-run]
+            [meme.tools.host :as host]
             ;; Built-in lang registrations fire on ns-load:
             [m1clj-lang.api]
             [m2clj-lang.api]
@@ -588,8 +589,6 @@
   []
   (create-ns 'user))
 
-(defn- babashka? [] (some? (System/getProperty "babashka.version")))
-
 (defn- compiler-exception?
   "Is `e` what a failed load throws on the JVM? By name: Babashka reads this
    file too, and has no such class."
@@ -680,10 +679,11 @@
            ;; What the script printed before it failed is still its output:
            ;; both hosts show it (P4-R9).
            (flush)
-           (let [exit (:babashka/exit (ex-data e))]
-             (if (and (int? exit) (babashka?))
-               ;; Babashka's way for a script to choose its exit code: the
-               ;; message alone on stderr, and that code.
+           (let [exit (some-> (host/fact :script-exit-key) (get (ex-data e)))]
+             (if (int? exit)
+               ;; The host's way for a script to choose its exit code —
+               ;; Babashka's `:babashka/exit` — the message alone on stderr,
+               ;; and that code.
                (do (binding [*out* *err*] (println (ex-message e)))
                    (cli-exit! exit))
                (do (binding [*out* *err*]

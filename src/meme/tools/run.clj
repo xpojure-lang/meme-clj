@@ -16,13 +16,13 @@
    `with-load-context` is the one statement of what a load binds. Every path
    that evaluates a source goes through it: `run-string` and `run-file`
    here, and `meme.loader` for `require` and `load-file`."
-  (:require [clojure.java.io :as io]))
+  (:require [clojure.java.io :as io]
+            [meme.tools.host :as host]))
 
 ;; ---------------------------------------------------------------------------
 ;; The load context
 ;; ---------------------------------------------------------------------------
 
-(def ^:private babashka? (some? (System/getProperty "babashka.version")))
 
 (defn source-identity
   "`{:file :source-name}` for a file on disk, as `Compiler.loadFile` names
@@ -56,19 +56,18 @@
    leaves `*read-eval*` and `*source-path*` alone, and its `load-string`
    keeps the caller's `*file*`."
   [source f]
-  (with-bindings*
-    (cond-> {#'*ns* *ns*
-             #'*warn-on-reflection* *warn-on-reflection*
-             #'*unchecked-math* *unchecked-math*
-             #'*data-readers* *data-readers*}
-      (not babashka?)
-      (assoc #'*read-eval* true
-             #'*file* (:file source)
-             #'*source-path* (or (:source-name source) "NO_SOURCE_FILE"))
-
-      (and babashka? (:file source))
-      (assoc #'*file* (:file source)))
-    f))
+  (let [binds (host/fact :load-binds)]
+    (with-bindings*
+      (cond-> {#'*ns* *ns*
+               #'*warn-on-reflection* *warn-on-reflection*
+               #'*unchecked-math* *unchecked-math*
+               #'*data-readers* *data-readers*}
+        (binds :read-eval)   (assoc #'*read-eval* true)
+        (binds :file)        (assoc #'*file* (:file source))
+        (binds :source-path) (assoc #'*source-path* (or (:source-name source) "NO_SOURCE_FILE"))
+        (and (binds :given-file) (:file source))
+        (assoc #'*file* (:file source)))
+      f)))
 
 (defn- naming-the-source
   "Call `f`, the reading of a piece of this source. A reader's error —
@@ -85,8 +84,9 @@
          (let [d (ex-data e)]
            (throw (if (and (:meme.tools.clj.errors/reader-error d)
                            (:line d) (not (contains? d :file)))
-                    (doto (ex-info (ex-message e) (assoc d :file file) (ex-cause e))
-                      (.setStackTrace (.getStackTrace e)))
+                    (cond-> (ex-info (ex-message e) (assoc d :file file) (ex-cause e))
+                      (host/fact :set-stack-trace?)
+                      (doto (.setStackTrace (.getStackTrace e))))
                     e))))))
 
 ;; ---------------------------------------------------------------------------
@@ -104,7 +104,8 @@
 ;; The JVM only. Babashka's loads do not wrap, and SCI has no such class.
 
 (def ^:private compiler-exception-class
-  (when-not babashka? (Class/forName "clojure.lang.Compiler$CompilerException")))
+  (when (host/fact :compiler-exception?)
+    (Class/forName "clojure.lang.Compiler$CompilerException")))
 
 (def ^:private compiler-exception-ctor
   ;; Reached by reflection because this file is read by Babashka too, where
@@ -117,7 +118,8 @@
                                         Throwable]))))
 
 (def ^:private reader-exception-class
-  (when-not babashka? (Class/forName "clojure.lang.LispReader$ReaderException")))
+  (when (host/fact :compiler-exception?)
+    (Class/forName "clojure.lang.LispReader$ReaderException")))
 
 (defn- compiler-exception [file line col phase cause]
   (.newInstance ^java.lang.reflect.Constructor compiler-exception-ctor

@@ -6,7 +6,8 @@
    that the reader produces for forms that don't round-trip through plain
    Clojure data, plus anonymous-function helpers."
   (:require [clojure.string :as str]
-            [meme.tools.clj.errors :as errors]))
+            [meme.tools.clj.errors :as errors]
+            [meme.tools.host :as host]))
 
 ;; ---------------------------------------------------------------------------
 ;; Deferred auto-resolve keyword encoding
@@ -105,11 +106,11 @@
 
 (def host-features
   "The features a reader conditional is read for on this host when the caller
-   names none. Babashka's are `#{:bb :clj}`, as in its own reader: a file's
-   `:bb` branch is taken there, and a `:clj` branch where there is none or
-   where `:clj` is written first (H6)."
-  #?(:clj (if (System/getProperty "babashka.version") #{:bb :clj} #{:clj})
-     :cljs #{:cljs}))
+   names none: the host's own reader's (`meme.tools.host`). Babashka's are
+   `#{:bb :clj}`: a file's `:bb` branch is taken there, and a `:clj` branch
+   where there is none or where `:clj` is written first (H6). Jolt's are
+   `#{:jolt :clj}`."
+  (host/fact :features))
 
 (defn features-for
   "The features a reader conditional is read for under `opts`: `:features`, a
