@@ -1048,3 +1048,31 @@
         (is (str/includes? out "1 failed") out))
       (finally
         (doseq [d [src out] f (reverse (file-seq d))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
+;; W8: `transpile` placed a walked file by the first input root it matched, so
+;; the argument order changed the output tree. `transpile src/app/core.m1clj
+;; src` wrote `out/util.clj` for `src/app/util.m1clj`; loading `app.core`
+;; then failed, and the command exited 0. A walked file is placed relative to
+;; the outermost directory input holding it.
+;; ---------------------------------------------------------------------------
+
+(deftest transpile-places-files-the-same-in-every-argument-order
+  (let [src (temp-dir "m1clj-w8-src")
+        core (io/file src "app" "core.m1clj")
+        app (io/file src "app")]
+    (try
+      (.mkdirs app)
+      (spit core "ns(app.core :require([app.util]))\n")
+      (spit (io/file app "util.m1clj") "ns(app.util)\n")
+      (doseq [order [[core src] [src core] [src app] [app src]]]
+        (let [out (temp-dir "m1clj-w8-out")]
+          (try
+            (let [{:keys [exit] :as r} (transpile-run {:files (mapv str order) :out (.getPath out)})]
+              (is (nil? exit) (pr-str r))
+              (is (= #{"app/core.clj" "app/util.clj"}
+                     (set (for [^File f (file-seq out) :when (.isFile f)]
+                            (subs (.getPath f) (inc (count (.getPath out)))))))
+                  (pr-str (mapv #(.getName ^File %) order))))
+            (finally (doseq [f (reverse (file-seq out))] (.delete ^File f))))))
+      (finally (doseq [f (reverse (file-seq src))] (.delete ^File f))))))

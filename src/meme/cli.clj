@@ -721,8 +721,10 @@
           _ (registry/check-support l lang-name :to-clj)
           to-clj-fn (:to-clj l)
           sep java.io.File/separator
-          ;; Find the common root of all inputs to compute relative paths
-          roots (mapv input-root inputs)
+          ;; The directory inputs, from which a walked file keeps its path.
+          ;; A file input's own directory is no root for the others: `foo.m1clj
+          ;; src` would place everything under `src/` relative to `.`.
+          dir-roots (->> inputs (filter #(.isDirectory (io/file %))) (mapv input-root))
           file-inputs (into #{} (comp (remove #(.isDirectory (io/file %))) (map canonical)) inputs)
           out-path-for
           (fn [path text]
@@ -731,12 +733,19 @@
                   host-ext (subs host (str/last-index-of host "."))
                   ns-sym (when (contains? file-inputs abs)
                            (ns-declared-by text))
-                  ;; Find the matching root to strip. Use the platform
-                  ;; File separator — getCanonicalPath returns `\` on
-                  ;; Windows and `/` elsewhere; a hardcoded `/` would
-                  ;; never match on Windows and collapse every file to
-                  ;; its basename in the flat `out-dir` fallback.
-                  root (some #(when (str/starts-with? abs (str % sep)) %) roots)
+                  ;; The OUTERMOST directory input holding the file is the
+                  ;; root to strip, whatever the argument order: the first
+                  ;; to match placed `src/app/util.m1clj` at `util.clj`
+                  ;; under `src/app src` and at `app/util.clj` under
+                  ;; `src src/app` (W8). Use the platform File separator —
+                  ;; getCanonicalPath returns a backslash on Windows and `/`
+                  ;; elsewhere; a hardcoded `/` would never match on Windows
+                  ;; and collapse every file to its basename in the flat
+                  ;; `out-dir` fallback.
+                  root (->> dir-roots
+                            (filter #(str/starts-with? abs (str % sep)))
+                            (sort-by count)
+                            first)
                   rel (cond
                         ;; A file named on the command line lands on the
                         ;; classpath path of its namespace, not on its
