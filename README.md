@@ -77,7 +77,7 @@ Run a `.m1clj` file:
 
 ```bash
 $ bb meme run hello.m1clj                                # Babashka
-$ clojure -T:meme run :file '"hello.m1clj"'              # Clojure JVM
+$ clojure -X:meme run :file '"hello.m1clj"'              # Clojure JVM
 Hello, world!
 ```
 

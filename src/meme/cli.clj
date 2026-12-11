@@ -5,6 +5,8 @@
    which triggers its self-registration in meme.registry.  The registry
    itself imports no langs; adding a new built-in means a one-line
    require here plus the lang's own register-builtin! call."
+  ;; `format` is the command's name, under `-X:meme` as under `bb meme`.
+  (:refer-clojure :exclude [format])
   (:require [meme.tools.clj.errors :as errors]
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.stages :as stages]
@@ -974,18 +976,30 @@
       (.mkdirs (io/file aot-dir))
       (let [path-sep java.io.File/pathSeparator
             stage-abs (.getCanonicalPath (io/file stage-dir))
+            ;; The project's basis, as `clojure` computes it here: its
+            ;; `:paths` and `:deps`, or the default basis without a
+            ;; `deps.edn`. Neither `-T`, which drops the project, nor
+            ;; Babashka has it on its own classpath, and copying only the
+            ;; running classpath into `-Sdeps {:paths …}` replaced the
+            ;; project's paths: a guest namespace requiring the project's
+            ;; own code did not compile.
+            project-cp (let [{:keys [exit out]} (shell/sh "clojure" "-Spath")]
+                         (if (zero? exit) (str/trim out) ""))
             cur-cp (or (System/getProperty "java.class.path") "")
-            cp-paths (->> (conj (str/split cur-cp (re-pattern path-sep)) stage-abs)
-                          (remove str/blank?) distinct)
-            paths-edn (str "{:paths [" (str/join " " (map pr-str cp-paths)) "]}")
-            compile-form (format (str "(binding [*compile-path* %s]"
-                                      " (doseq [n '%s]"
-                                      "   (println (str \"  compile \" n))"
-                                      "   (compile n)))")
-                                 (pr-str aot-dir)
-                                 (pr-str (vec nses)))
+            ;; The stage first: what is compiled is what was transpiled.
+            cp (->> (concat [stage-abs]
+                            (str/split project-cp (re-pattern path-sep))
+                            (str/split cur-cp (re-pattern path-sep)))
+                    (remove str/blank?) distinct (str/join path-sep))
+            compile-form (clojure.core/format
+                           (str "(binding [*compile-path* %s]"
+                                " (doseq [n '%s]"
+                                "   (println (str \"  compile \" n))"
+                                "   (compile n)))")
+                           (pr-str aot-dir)
+                           (pr-str (vec nses)))
             {:keys [exit out err]}
-            (shell/sh "clojure" "-Sdeps" paths-edn "-M" "-e" compile-form)]
+            (shell/sh "clojure" "-Scp" cp "-M" "-e" compile-form)]
         (when (seq out) (print out) (flush))
         (when (seq err) (binding [*out* *err*] (print err) (flush)))
         (if (zero? exit)
@@ -1000,6 +1014,27 @@
   (let [[lang-name l] (get-lang lang nil)]
     (println (str "Lang: " (name lang-name)))
     (println (str "  Supported: " (str/join ", " (map name (registry/command-keys l)))))))
+
+;; The JVM names. `clojure -X:meme <command>` calls the function of that
+;; name, so the commands `bb meme` knows as `format`, `transpile` and
+;; `inspect` are public under those names too. `clojure -X:meme transpile`
+;; answered "function not found". The longer names stay for the callers
+;; that use them.
+
+(defn format
+  "`meme format`: see `format-files`."
+  [opts]
+  (format-files opts))
+
+(defn transpile
+  "`meme transpile`: see `transpile-m1clj`."
+  [opts]
+  (transpile-m1clj opts))
+
+(defn inspect
+  "`meme inspect`: see `inspect-lang`."
+  [opts]
+  (inspect-lang opts))
 
 (defn version
   "Print the meme version."
@@ -1118,7 +1153,7 @@
   ;; non-CLI consumers of meme.cli (programmatic embedders) don't pay
   ;; the dep cost. Babashka bundles it. On the JVM it is NOT on the :meme
   ;; alias's classpath (`:replace-deps {}`), so `-main` is the Babashka entry
-  ;; point; the JVM route is `clojure -T:meme <command>`, which calls the
+  ;; point; the JVM route is `clojure -X:meme <command>`, which calls the
   ;; command functions below directly and never reaches this require.
   (require 'babashka.cli)
   (let [dispatch (resolve 'babashka.cli/dispatch)

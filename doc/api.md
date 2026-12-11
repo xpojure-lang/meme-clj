@@ -616,7 +616,14 @@ All file commands accept directories (processed recursively) and multiple paths.
 
 `--lang` also takes the path of a lang's EDN file (`--lang lang/mine.edn`). **Loading one runs code**: each symbol in it is loaded with `requiring-resolve`, and a string `:run` is a prelude that runs before the program. Use only an EDN file you trust, as you would a `.clj` file. A relative path in it is resolved against the EDN file's directory, not the working directory.
 
-Entry point: `-main` dispatches via `babashka.cli`. For Clojure JVM, use `-T:meme` (e.g., `clojure -T:meme run :file '"hello.m1clj"'`).
+Entry point: `-main` dispatches via `babashka.cli`. For Clojure JVM, use `-X:meme` (e.g., `clojure -X:meme run :file '"hello.m1clj"'`), with an alias that adds meme-clj and sets `:ns-default meme.cli`:
+
+```clojure
+:aliases {:meme {:extra-deps {io.github.xpojure-lang/meme-clj {:git/sha "…"}}
+                 :ns-default meme.cli}}
+```
+
+Not `-T`: tool mode runs with the tool's classpath alone, without the project's `:paths` and `:deps`, so a program that requires the project's own namespaces fails there. `build` takes its classpath from the project (`clojure -Spath` in the working directory), so it works under `-X`, `-T` and `bb meme`. Each `bb meme` command has a function of the same name in `meme.cli` (`run`, `repl`, `to-clj`, `to-m1clj`, `to-m2clj`, `format`, `transpile`, `build`, `inspect`, `version`); the aliases `compile`, `from-meme` and `from-clj` are `bb meme`'s only. Options are EDN: `:file '"src"'`, `:width 60`, `:stdout true`.
 
 
 ## meme.tools.clj.resolve

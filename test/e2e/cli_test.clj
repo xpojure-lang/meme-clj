@@ -950,3 +950,71 @@
           {:keys [exit err]} (bb-meme-in "" "format" "-" (str f))]
       (is (= 1 exit))
       (is (str/includes? err "-") err))))
+
+;; ---------------------------------------------------------------------------
+;; W7: the documented JVM command was `clojure -T:meme run`, and tool mode
+;; drops the project's `:paths` — a guest script requiring the project's own
+;; Clojure could not find it. `build` copied the running classpath into
+;; `-Sdeps {:paths …}`, which replaced the project's, so `-T:meme build` and
+;; `bb meme build` failed the same way; and three commands had other names
+;; under `-X` than under `bb meme`. One scratch project, one run per route.
+;; ---------------------------------------------------------------------------
+
+(defn- sh-in
+  "Run `cmd` in `dir`: {:out :err :exit}."
+  [dir & cmd]
+  (let [p (-> (ProcessBuilder. ^java.util.List (vec cmd))
+              (.directory (io/file dir))
+              (.start))
+        out (future (slurp (.getInputStream p)))
+        err (future (slurp (.getErrorStream p)))]
+    {:exit (.waitFor p) :out @out :err @err}))
+
+(defn- scratch-project []
+  (let [repo (.getCanonicalPath (io/file "."))
+        dir (doto (File/createTempFile "m1clj-w7-project" "") (.delete) (.mkdirs))]
+    (spit (io/file dir "deps.edn")
+          (pr-str {:paths ["src"]
+                   :aliases {:meme {:extra-deps {'meme/meme-clj {:local/root repo}}
+                                    :deps {'meme/meme-clj {:local/root repo}}
+                                    :ns-default 'meme.cli}}}))
+    (.mkdirs (io/file dir "src" "app"))
+    (spit (io/file dir "src" "app" "helper.clj") "(ns app.helper)\n(defn greeting [] \"hello\")\n")
+    (spit (io/file dir "src" "app" "core.m1clj")
+          "ns(app.core :require([app.helper :as h]))\ndefn(run [] h/greeting())\n")
+    (spit (io/file dir "hello.m1clj") "require('[app.helper :as h])\nprintln(h/greeting())\n")
+    dir))
+
+(deftest every-jvm-route-sees-the-project
+  (let [dir (scratch-project)
+        repo (.getCanonicalPath (io/file "."))
+        built? #(.isFile (io/file dir "target" "classes" "app" "core__init.class"))
+        clean! #(doseq [f (reverse (file-seq (io/file dir "target")))] (.delete ^File f))]
+    (try
+      (testing "-X:meme run sees the project's code"
+        (let [{:keys [exit out err]} (sh-in dir "clojure" "-X:meme" "run" ":file" "\"hello.m1clj\"")]
+          (is (= 0 exit) err)
+          (is (= "hello\n" out))))
+      (testing "-T:meme does not: tool mode drops the project, as the docs say"
+        (let [{:keys [exit err]} (sh-in dir "clojure" "-T:meme" "run" ":file" "\"hello.m1clj\"")]
+          (is (not= 0 exit))
+          (is (str/includes? err "app/helper") err)))
+      (doseq [[route cmd] [["-X:meme" ["clojure" "-X:meme" "build" ":file" "\"src\""]]
+                           ["-T:meme" ["clojure" "-T:meme" "build" ":file" "\"src\""]]
+                           ["bb meme" ["bb" "--config" (str repo "/bb.edn") "meme" "build" "src"]]]]
+        (testing (str route " build compiles a guest namespace that requires the project's code")
+          (clean!)
+          (let [{:keys [exit out err]} (apply sh-in dir cmd)]
+            (is (= 0 exit) (str out err))
+            (is (built?) (str route " wrote no class")))))
+      (testing "-X:meme has the bb meme names"
+        (let [{:keys [exit err]} (sh-in dir "clojure" "-X:meme" "transpile" ":file" "\"src\"" ":out" "\"out\"")]
+          (is (= 0 exit) err)
+          (is (.isFile (io/file dir "out" "app" "core.clj"))))
+        (let [{:keys [exit out err]} (sh-in dir "clojure" "-X:meme" "inspect")]
+          (is (= 0 exit) err)
+          (is (str/includes? out "Lang: m1clj")))
+        (let [{:keys [exit err]} (sh-in dir "clojure" "-X:meme" "format" ":file" "\"hello.m1clj\"" ":stdout" "true")]
+          (is (= 0 exit) err)))
+      (finally
+        (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
