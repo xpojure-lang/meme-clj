@@ -1423,21 +1423,23 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest a-converters-output-is-canon
+  ;; `to-m1clj` and `to-m2clj` are the JVM's only; their rows are too.
   (doseq [[label w out fmt]
-          [["map key, to-m1clj" 10 (lang/to-m1clj "{#_d (g x) (h yyyy zzzz)}" {:width 10})
-            #(lang/format-m1clj % {:width 10})]
-           ["map key, to-m2clj" 10 (m2/to-m2clj "{#_d (g x) (h yyyy zzzz)}" {:width 10})
-            #(m2/format-m2clj % {:width 10})]
-           ["binding key, to-m1clj" 12 (lang/to-m1clj "(let [#_d (g x) (h yyyy zzzz)] a)" {:width 12})
-            #(lang/format-m1clj % {:width 12})]
-           ["binding key, to-m2clj" 12 (m2/to-m2clj "(let [#_d (g x) (h yyyy zzzz)] a)" {:width 12})
-            #(m2/format-m2clj % {:width 12})]
+          [#?@(:clj
+               [["map key, to-m1clj" 10 (lang/to-m1clj "{#_d (g x) (h yyyy zzzz)}" {:width 10})
+                 #(lang/format-m1clj % {:width 10})]
+                ["map key, to-m2clj" 10 (m2/to-m2clj "{#_d (g x) (h yyyy zzzz)}" {:width 10})
+                 #(m2/format-m2clj % {:width 10})]
+                ["binding key, to-m1clj" 12 (lang/to-m1clj "(let [#_d (g x) (h yyyy zzzz)] a)" {:width 12})
+                 #(lang/format-m1clj % {:width 12})]
+                ["binding key, to-m2clj" 12 (m2/to-m2clj "(let [#_d (g x) (h yyyy zzzz)] a)" {:width 12})
+                 #(m2/format-m2clj % {:width 12})]
+                ["a comment on a bare-paren quote head" 80 (m2/to-m2clj "(';; c\n(a b) x)" {})
+                 #(m2/format-m2clj % {})]])
            ["map key, --style clj" 10 (lang/format-m1clj "{#_d g(x) h(yyyy zzzz)}" {:width 10 :style "clj"})
             #(clj-lang/format-clj % {:width 10})]
            ["map key, m1clj to-clj" 10 (lang/to-clj "{#_d g(x) h(yyyy zzzz)}" {:width 10})
-            #(clj-lang/format-clj % {:width 10})]
-           ["a comment on a bare-paren quote head" 80 (m2/to-m2clj "(';; c\n(a b) x)" {})
-            #(m2/format-m2clj % {})]]]
+            #(clj-lang/format-clj % {:width 10})]]]
     (testing label
       (is (= out (fmt out)) (str label " wrote " (pr-str out))))))
 
@@ -1461,8 +1463,8 @@
       (is (= canon-defn (lang/format-m1clj m1-src {:width 30})) "the default")
       (is (= canon-defn (lang/format-m1clj m1-src {:width 30 :style nil})))
       (is (= canon-defn (m2/format-m2clj m1-src {:width 30 :style nil})))
-      (is (= canon-defn (lang/to-m1clj clj-src {:width 30 :style nil})))
-      (is (= canon-defn (m2/to-m2clj clj-src {:width 30 :style nil})))
+      #?(:clj (is (= canon-defn (lang/to-m1clj clj-src {:width 30 :style nil}))))
+      #?(:clj (is (= canon-defn (m2/to-m2clj clj-src {:width 30 :style nil}))))
       (is (= (clj-lang/format-clj clj-src {:width 30})
              (clj-lang/format-clj clj-src {:width 30 :style nil}))))
     (testing "the forms formatters take the same names as format"
@@ -1481,14 +1483,18 @@
                          ["format-m2clj" #(m2/format-m2clj m1-src {:style %})]
                          ["format-clj"   #(clj-lang/format-clj clj-src {:style %})]
                          ["m1 to-clj"    #(lang/to-clj m1-src {:style %})]
-                         ["to-m1clj"     #(lang/to-m1clj clj-src {:style %})]]
+                         #?(:clj ["to-m1clj" #(lang/to-m1clj clj-src {:style %})])]
               s [:canon :flat 'canon]]
         (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Unknown :style"
                               (f s))
             (str label " took " (pr-str s)))))
     (testing "the refusal names what the entry point takes"
-      (let [msg (try (lang/to-clj m1-src {:style "clj"}) nil
-                     (catch #?(:clj Exception :cljs js/Error) e (ex-message e)))]
+      ;; The exception comes out of the `try`, and its message is read
+      ;; outside it. ClojureScript types a `try` by its body alone, here
+      ;; nil, and `str` then folds the binding to "" unread.
+      (let [e (try (lang/to-clj m1-src {:style "clj"}) nil
+                   (catch #?(:clj Exception :cljs js/Error) e e))
+            msg (ex-message e)]
         (is (some? msg))
         (is (not (str/includes? (str msg) "\"clj\" or")) msg)
         (is (str/includes? (str msg) "\"flat\"") msg)))))
