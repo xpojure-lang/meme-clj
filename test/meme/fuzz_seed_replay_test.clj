@@ -7,8 +7,14 @@
    own seeds is broken, and that is a unit-test fact: this calls each target's
    `fuzzerTestOneInput` as Jazzer would, with the seed's text as the whole
    input. A seed that breaks a property, or a harness that breaks on a seed,
-   fails here. (Jazzer decodes raw bytes its own way; the seeds are text, and
-   this hands the text over as read.) JVM only."
+   fails here. JVM only.
+
+   Two ways this is not Jazzer. Jazzer decodes raw bytes its own way, which
+   differs from UTF-8 outside the BMP and on invalid UTF-8; the seeds are
+   text, every one decodes the same both ways, and this hands the text over
+   as read — a raw crash file may not. And the `:test` alias turns on the
+   trivia census, whose `ex-info` the targets swallow as a reader error; no
+   seed trips it."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [meme.fuzz.roundtrip :as fuzz])
@@ -48,6 +54,8 @@
   (doseq [[target-name target] targets
           ^java.io.File seed (seeds)]
     (testing (str target-name " ← " (.getName seed))
+      ;; The throwable itself, not its message: a throwable without one
+      ;; (`ExceptionInInitializerError`) made the message nil and passed.
       (is (nil? (binding [*ns* (the-ns 'clojure.core)]
                   (try (target (provider (slurp seed))) nil
-                       (catch Throwable t (.getMessage t)))))))))
+                       (catch Throwable t t))))))))

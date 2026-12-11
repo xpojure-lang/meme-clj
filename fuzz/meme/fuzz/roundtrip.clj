@@ -27,7 +27,8 @@
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.run :as clj-run]
-            [meme.test-util :as tu])
+            [meme.test-util :as tu]
+            [clojure.walk :as walk])
   (:import [com.code_intelligence.jazzer.api FuzzedDataProvider]))
 
 ;; ---------------------------------------------------------------------------
@@ -52,9 +53,10 @@
     ;; char → \uHHHH) are acceptable as long as the semantic value is preserved.
     (forms/raw? form) (deep-strip (:value form))
     (forms/deferred-auto-keyword? form) (:raw form)
-    ;; Normalize regex to pattern string — java.util.regex.Pattern doesn't
-    ;; implement .equals(), so two identical patterns are never =.
-    (instance? java.util.regex.Pattern form) (.pattern ^java.util.regex.Pattern form)
+    ;; A regex by its pattern — java.util.regex.Pattern doesn't implement
+    ;; .equals(), so two identical patterns are never =. Tagged, so that a
+    ;; printer writing `#"a"` as `"a"` is not equal to it.
+    (instance? java.util.regex.Pattern form) [::regex (.pattern ^java.util.regex.Pattern form)]
     ;; Normalize NaN — IEEE 754 NaN != NaN, use sentinel for comparison.
     (and (number? form) (Double/isNaN (double form))) ::NaN
     ;; Into tagged literals and reader conditionals too: a regex inside one
@@ -206,6 +208,38 @@
         (let [form (read {:read-cond :preserve :eof eof} rdr)]
           (if (identical? form eof) acc (recur (conj acc form))))))))
 
+(defn- host-round-trips?
+  "Can Clojure write `form` and read it back? A value the toolkit read where
+   Clojure refuses the text — `:a/1` and `a::b` (PARSE-9), a tag above U+00FF
+   (W65), `#true x` (Phase 5 item 5) — or one Clojure reads but cannot read
+   back (`::1` is `:user/1`) has no readable spelling for any printer to
+   find. The reading is what is wrong there, and this target checks the
+   printer, so such a form is left out, and only that form."
+  [form]
+  (try (read-clj-all (binding [*print-meta* false] (pr-str form))) true
+       (catch Throwable _ false)))
+
+(defn- canonical-gensyms
+  "`form` with each auto-gensym (`x__123__auto__`) renamed by its order of
+   first appearance. Two expansions of one form mint different numbers;
+   compared after this, they are equal up to one consistent, one-to-one
+   renaming. Collapsing every number instead also made `[a__1__auto__
+   a__2__auto__]` equal `[a__1__auto__ a__1__auto__]`. Expansion writes a
+   gensym only into ordered lists, so the walk order is the same on both
+   sides."
+  [form]
+  (let [names (atom {})]
+    (walk/postwalk
+      (fn [x]
+        (if-let [[_ base] (and (symbol? x) (nil? (namespace x))
+                               (re-matches #"(.*)__\d+__auto__" (name x)))]
+          (or (@names x)
+              (let [renamed (symbol (str base "__G" (count @names) "__auto__"))]
+                (swap! names assoc x renamed)
+                renamed))
+          x))
+      form)))
+
 (defn f2c-fuzzerTestOneInput
   [^FuzzedDataProvider data]
   (let [s (.consumeRemainingAsString data)]
@@ -213,48 +247,26 @@
       ;; Pass `:resolve-keyword` so deferred `CljAutoKeyword` records resolve at
       ;; lowering time — Clojure's reader resolves `::foo` eagerly under `*ns*
       ;; user`, so we must mirror that for the differential to make sense.
-      (let [forms (api/m1clj->forms s {:resolve-keyword tu/cross-check-resolve-keyword})]
-        (when (seq forms)
-          (let [clj-text (api/forms->clj forms)
-                ;; LHS: what forms->clj actually emitted (forms after expand).
-                ;; RHS: what Clojure's reader makes of that text. Should match.
-                ;; expand-forms with no :resolve-symbol mirrors what
-                ;; forms->clj does internally — symbols inside syntax-quote
-                ;; stay unresolved. Read-clj-all then sees the same unresolved
-                ;; text and produces matching forms.
-                expanded (vec (expander/expand-forms forms))
-                reparsed (try (vec (read-clj-all clj-text))
-                              (catch ArrayIndexOutOfBoundsException _
-                                ;; Known bad, W65: `#` then a character above
-                                ;; U+00FF is a tag to the toolkit, and Clojure's
-                                ;; dispatch table has 256 entries. Phase 5
-                                ;; refuses it; delete this rule with it.
-                                ::known-bad)
-                              (catch RuntimeException e
-                                ;; Known bad, PARSE-9: the toolkit reads a
-                                ;; symbol or keyword Clojure refuses as a
-                                ;; whole token (`a::b`, `:a/1`, `::a:`) and
-                                ;; writes it back as read. Phase 5 item 1
-                                ;; validates the whole token; delete this
-                                ;; rule with it.
-                                (if (some-> (.getMessage e) (.startsWith "Invalid token: "))
-                                  ::known-bad
-                                  (throw e))))]
-            ;; `forms->clj` and `expand-forms` each expand, so each mints its
-            ;; own auto-gensyms: `x__1__auto__` against `x__2__auto__` is the
-            ;; same program. The gensym rule of `tu/normalize-form` is the
-            ;; one the cross-check uses; without it every input with a `x#`
-            ;; inside a syntax-quote failed, a seed among them.
-            (when-not (or (= ::known-bad reparsed)
-                          (forms-equal? (mapv tu/normalize-form expanded)
-                                        (mapv tu/normalize-form reparsed)))
-              (throw (AssertionError.
-                       (str "forms->clj differential mismatch!\n"
-                            "  input:    " (pr-str s) "\n"
-                            "  forms:    " (pr-str forms) "\n"
-                            "  clj-text: " (pr-str clj-text) "\n"
-                            "  expanded: " (pr-str expanded) "\n"
-                            "  reparsed: " (pr-str reparsed))))))))
+      ;; Form by form, so a form left out leaves the others checked.
+      (doseq [form (api/m1clj->forms s {:resolve-keyword tu/cross-check-resolve-keyword})
+              ;; LHS: the form as forms->clj expands it. RHS: what Clojure's
+              ;; reader makes of the text forms->clj wrote. Should match.
+              ;; expand-forms with no :resolve-symbol mirrors what
+              ;; forms->clj does internally — symbols inside syntax-quote
+              ;; stay unresolved, in the text too.
+              :let [expanded (first (expander/expand-forms [form]))]
+              :when (host-round-trips? expanded)]
+        (let [clj-text (api/forms->clj [form])
+              reparsed (vec (read-clj-all clj-text))]
+          (when-not (forms-equal? [(canonical-gensyms expanded)]
+                                  (mapv canonical-gensyms reparsed))
+            (throw (AssertionError.
+                     (str "forms->clj differential mismatch!\n"
+                          "  input:    " (pr-str s) "\n"
+                          "  form:     " (pr-str form) "\n"
+                          "  clj-text: " (pr-str clj-text) "\n"
+                          "  expanded: " (pr-str expanded) "\n"
+                          "  reparsed: " (pr-str reparsed)))))))
       (catch clojure.lang.ExceptionInfo _ nil)
       (catch AssertionError e (throw e))
       (catch StackOverflowError _ nil)
@@ -338,6 +350,20 @@
             (if (identical? form eof) acc (recur (conj acc form)))))))
     (catch Exception _ nil)))
 
+(defn- syntax-quoted-keyword-key?
+  "Does `form` hold a map with a syntax-quoted keyword as a key? Known bad,
+   W69: Clojure reads a namespaced map's keys with `read`, which makes
+   `` `:a `` the keyword `:a` before the map qualifies it, so
+   `#:ns{`:a 1}` is `{:ns/a 1}`, as the eval path reads it too. Tooling
+   forms keep the syntax-quote, and expanding them afterwards gives `:a`.
+   Phase E; delete this rule with the fix."
+  [form]
+  (boolean
+    (some (fn [x]
+            (and (map? x) (not (record? x))
+                 (some #(and (forms/syntax-quote? %) (keyword? (:form %))) (keys x))))
+          (tree-seq coll? seq form))))
+
 (defn xc-fuzzerTestOneInput
   [^FuzzedDataProvider data]
   (let [s (.consumeRemainingAsString data)]
@@ -352,7 +378,11 @@
                                     {:resolve-symbol clj-run/default-resolve-symbol})))
                   rs-norm  (mapv tu/normalize-form rs-forms)
                   nat-norm (mapv tu/normalize-form expanded)]
-              (when-not (= rs-norm nat-norm)
+              ;; Form by form, so a known-bad form leaves the others checked.
+              (when-not (and (= (count rs-norm) (count nat-norm))
+                             (every? true? (map (fn [r n form]
+                                                  (or (= r n) (syntax-quoted-keyword-key? form)))
+                                                rs-norm nat-norm native)))
                 (throw (AssertionError.
                          (str "Cross-check parity break!\n"
                               "  input:           " (pr-str s) "\n"
