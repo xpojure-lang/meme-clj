@@ -238,6 +238,26 @@
       (is (true? @@(resolve 'meme.loader/installed?)))
       (is (some? @@(resolve 'meme.loader/extensions-fn))))))
 
+(deftest guest-loads-run-alongside-installs-and-a-held-require-lock
+  ;; Concurrency on `install!` was out of scope until W2, a lock-order hang
+  ;; between a guest's entry points and `RT/REQUIRE_LOCK` (its own scar is in
+  ;; `e2e.embedder-registration-test`, in a fresh JVM, because it needs
+  ;; `m1clj-lang.run` unloaded). This is the standing net in this JVM: three
+  ;; threads for a fixed number of rounds — one holding `REQUIRE_LOCK`, as
+  ;; `requiring-resolve` does, while it reloads a guest namespace that
+  ;; requires another; one reloading an independent guest namespace; one
+  ;; re-running `install!` through `run-string`. Every round finishes and
+  ;; none throws.
+  (let [rounds 40
+        run-string (requiring-resolve 'm1clj-lang.run/run-string)
+        go (fn [f] (future (dotimes [_ rounds] (f)) :done))
+        held (go #(locking clojure.lang.RT/REQUIRE_LOCK
+                    (require 'test-meme-ns.caller :reload-all)))
+        free (go #(require 'test-meme-ns.file-identity :reload))
+        installs (go #(run-string "inc(1)"))]
+    (is (= [:done :done :done]
+           (mapv #(deref % 60000 :timeout) [held free installs])))))
+
 ;; ---------------------------------------------------------------------------
 ;; Scar tissue: Bug #1 — requiring-resolve infinite recursion
 ;; find-lang-resource used to call (requiring-resolve 'meme.registry/...)
