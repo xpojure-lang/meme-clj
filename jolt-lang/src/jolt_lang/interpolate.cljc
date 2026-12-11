@@ -102,17 +102,23 @@
                           (mapv (fn [[kind x]]
                                   (if (= :text kind)
                                     (nodes/->CljString x (pr-str x) nil [])
-                                    ;; A form in it is read as any is:
-                                    ;; a `#$` there expands too.
-                                    (without-positions
-                                     (expand (first (:children (ast-build/cst->ast [x] opts)))
-                                             spec opts))))))
+                                    ;; A form in it is read as any is: a
+                                    ;; `#$` there expands too, and it is
+                                    ;; lowered, in the caller's mode, for
+                                    ;; the errors reading raises there (a
+                                    ;; duplicate key), as out of a `#$`.
+                                    (let [piece (expand (first (:children (ast-build/cst->ast [x] opts)))
+                                                        spec opts)]
+                                      (ast-lower/ast->form piece opts)
+                                      (without-positions piece))))))
                  (catch #?(:clj Exception :cljs :default) e
-                   (errors/meme-error
-                    (if (::interpolation (ex-data e))
-                      (ex-message e)
-                      (str (without-location (ex-message e)) ", in an interpolated string"))
-                    (:pos node))))]
+                   ;; At this `#$`: a piece's own position is in the
+                   ;; string's value, not the file. An inner `#$`'s error
+                   ;; already names the string.
+                   (let [msg (without-location (ex-message e))]
+                     (errors/meme-error
+                      (if (::interpolation (ex-data e)) msg (str msg ", in an interpolated string"))
+                      (assoc (:pos node) ::interpolation true)))))]
       ;; What was written before the `#$`, and between it and the string,
       ;; stays in front of what it reads as.
       (let [trivia (into (vec (:trivia node)) (:trivia form))]

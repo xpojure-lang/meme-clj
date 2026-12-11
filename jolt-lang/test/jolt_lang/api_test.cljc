@@ -141,7 +141,23 @@
   (testing "a form's own error too"
     (is (re-find #"\(line 2, col 3\)$" (str (failure #(eval-read "\n  #$\"~{(f x}\"")))))
     (is (re-find #"in an interpolated string \(line 2, col 3\)$"
-                 (str (failure #(eval-read "\n  #$\"~{1_}\"")))))))
+                 (str (failure #(eval-read "\n  #$\"~{1_}\""))))))
+  (testing "an error the form's reading raises, as Jolt's reader raises it"
+    ;; Lowering refuses a duplicate key. The pieces were lowered only after
+    ;; their positions were taken, so in eval forms the error had none, and
+    ;; tooling, which lowers the `#$` unexpanded, never raised it.
+    (let [src "\n  #$\"~{{:a 1 :a 2}}\""]
+      (doseq [[what f] [["tooling forms" #(j/jolt->forms src)]
+                        ["eval forms" #(eval-read src)]
+                        ["format" #(j/format-jolt src)]
+                        ["conversion to Clojure" #(j/jolt->clj src)]]]
+        (is (= "Duplicate key: :a, in an interpolated string (line 2, col 3)" (failure f)) what)))
+    (testing "and in the same mode only: tooling forms keep an alias unresolved"
+      (is (some? (j/jolt->forms "#$\"~{::a/b}\"")))
+      (is (re-find #"\(line 1, col 1\)$" (str (failure #(eval-read "#$\"~{::a/b}\"")))))))
+  (testing "a `#$` in a `#$` names the string once, at the outer `#$`"
+    (is (= "unterminated ~{…} in an interpolated string: ~{x (line 2, col 3)"
+           (failure #(eval-read "\n  #$\"~{#$\\\"~{x\\\"}\""))))))
 
 (deftest interpolation-in-tooling-forms-is-as-written
   (let [[t] (j/jolt->forms "#$\"a ~{x}\"")]
