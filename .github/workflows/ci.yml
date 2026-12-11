@@ -96,6 +96,39 @@ jobs:
           restore-keys: clj-
       - run: clojure -X:e2e
 
+  # A short coverage-guided run of all seven Jazzer targets, in process: every
+  # seed, then about 30 s of mutation each. A crash reproducer, or a target
+  # that exits without running, fails the job; the reproducers are uploaded.
+  fuzz:
+    name: Fuzz (short)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: DeLaGuardo/setup-clojure@13.3
+        with:
+          cli: '1.12.4.1618'
+          bb: '1.12.217'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+            ~/.clojure/.cpcache
+          key: fuzz-${{ hashFiles('deps.edn') }}
+          restore-keys: fuzz-
+      - run: bb fuzz-build
+      - run: bb fuzz-ci
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: fuzz/corpus/crashes/
+          if-no-files-found: ignore
+
   deploy:
     name: Deploy to Clojars
     needs: [test-jvm, test-babashka, test-cljs, test-e2e]

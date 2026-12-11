@@ -39,14 +39,18 @@
                              (shell "clojure" "-X:e2e"))}
          fuzz-build {:doc "Build fuzzer uberjar (AOT-compiled fuzz targets for Jazzer)"
                      :task (shell "clojure" "-T:build" "fuzzer-jar")}
-         fuzz-quick {:doc "Run all 7 fuzz targets, 50K runs each (~7 min total)"
-                     :task (do (shell "bb" "fuzz" "roundtrip"      "--" "-runs=50000" "-max_total_time=60" "-fork=1")
-                               (shell "bb" "fuzz" "format"         "--" "-runs=50000" "-max_total_time=60" "-fork=1")
-                               (shell "bb" "fuzz" "idempotent"     "--" "-runs=50000" "-max_total_time=60" "-fork=1")
-                               (shell "bb" "fuzz" "forms-to-clj"   "--" "-runs=50000" "-max_total_time=60" "-fork=1")
-                               (shell "bb" "fuzz" "native-clj"     "--" "-runs=50000" "-max_total_time=60" "-fork=1")
-                               (shell "bb" "fuzz" "cross-check"    "--" "-runs=50000" "-max_total_time=60" "-fork=1")
-                               (shell "bb" "fuzz" "clj-idempotent" "--" "-runs=50000" "-max_total_time=60" "-fork=1"))}
+         ;; In process (`-fork=0`, over `bb fuzz`'s default): a forked job is a
+         ;; fresh JVM, and at a minute or less one ran 9 to 18 inputs, the seeds
+         ;; mostly not among them. In process a target runs every seed and
+         ;; about 60 inputs a second after.
+         fuzz-quick {:doc "Run all 7 fuzz targets for up to 60 s each, in process (~8 min total)"
+                     :task (do (shell "bb" "fuzz" "roundtrip"      "--" "-runs=50000" "-max_total_time=60" "-fork=0")
+                               (shell "bb" "fuzz" "format"         "--" "-runs=50000" "-max_total_time=60" "-fork=0")
+                               (shell "bb" "fuzz" "idempotent"     "--" "-runs=50000" "-max_total_time=60" "-fork=0")
+                               (shell "bb" "fuzz" "forms-to-clj"   "--" "-runs=50000" "-max_total_time=60" "-fork=0")
+                               (shell "bb" "fuzz" "native-clj"     "--" "-runs=50000" "-max_total_time=60" "-fork=0")
+                               (shell "bb" "fuzz" "cross-check"    "--" "-runs=50000" "-max_total_time=60" "-fork=0")
+                               (shell "bb" "fuzz" "clj-idempotent" "--" "-runs=50000" "-max_total_time=60" "-fork=0"))}
          fuzz-ci {:doc "Short fuzz budget over all 7 targets; fail if a target finds a crash or does not run"
                   :task (let [jar "target/fuzzer.jar"
                               crashes "fuzz/corpus/crashes"
@@ -69,7 +73,7 @@
                                            :let [before (n-crashes)
                                                  exit (:exit (shell {:continue true}
                                                                     "bb" "fuzz" t "--"
-                                                                    "-max_total_time=30" "-runs=20000" "-fork=1"))
+                                                                    "-max_total_time=30" "-runs=20000" "-fork=0"))
                                                  found (- (n-crashes) before)]
                                            :when (or (pos? found) (not (zero? exit)))]
                                        (if (pos? found)

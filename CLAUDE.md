@@ -62,7 +62,8 @@ bb test-all
 
 # Coverage-guided fuzzing (requires Jazzer — see deps.edn :fuzzer alias)
 bb fuzz-build          # Build fuzzer uberjar
-bb fuzz-quick          # 50K runs per target (~3 min)
+bb fuzz-quick          # up to 60 s per target, in process (~8 min)
+bb fuzz-ci             # 30 s per target; fails on a crash or a target that did not run (CI)
 
 # Run a .m1clj file
 bb meme run file.m1clj
