@@ -2403,13 +2403,24 @@
            (is (= (some? err) (string? r)) src))))))
 
 (def ^:private metadata-on-a-syntax-quote
-  "[source refused?]: metadata on what a syntax-quote expands to, as
-   Clojure 1.12 reads it. A keyword, number, character or string expands
-   to itself, which takes none; anything else to a list."
+  "[source refused? jolt-gap]: metadata on what a syntax-quote expands to,
+   as Clojure 1.12 reads it. A keyword, number, character or string
+   expands to itself, which takes none; anything else to a list. Jolt's
+   syntax-quote leaves `nil` and `true` as they are (JR-16), so it refuses
+   those two."
   [["^:k `1" true] ["^:k `0xFF" true] ["^:k `\"s\"" true] ["^:k `:a" true]
-   ["^:k `::a" true] ["^:k `\\c" true] ["^:k ``1" true] ["^:k `~1" true]
-   ["^:k `nil" false] ["^:k `true" false] ["^:k `x" false] ["^:k `[1]" false]
-   ["^:k `~x" false]])
+   ["^:k `\\c" true] ["^:k ``1" true] ["^:k `~1" true]
+   ["^:k `nil" false "JR-16"] ["^:k `true" false "JR-16"] ["^:k `x" false]
+   ["^:k `[1]" false] ["^:k `~x" false]])
+
+(defn- metadata-outcome
+  "The message `src` is refused with, read in `mode` and, tooling forms,
+   expanded; or the forms."
+  [src mode]
+  (try (cond-> (clj-parser/clj->forms src {:mode mode})
+         (= :tooling mode) expander/expand-forms)
+       (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+         (ex-message e))))
 
 (deftest metadata-on-a-syntax-quote-that-takes-none-is-refused-when-read
   ;; Eval forms refused `^:k `1` as Clojure does. Tooling forms put the
@@ -2418,15 +2429,26 @@
   ;; ``^:dynami9999999999999998 `99999999999999999999``.
   (doseq [[src refused?] metadata-on-a-syntax-quote
           mode [:tooling :eval]]
-    (let [r (try (cond-> (clj-parser/clj->forms src {:mode mode})
-                   (= :tooling mode) expander/expand-forms)
-                 (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
-                   (ex-message e)))]
+    (let [r (metadata-outcome src mode)]
       (if refused?
         (is (and (string? r) (str/starts-with? r "Metadata cannot be applied to"))
             (str src " in " mode ": " (pr-str r)))
         (is (not (string? r)) (str src " in " mode ": " r)))))
-  #?(:clj
+  (testing "a `::kw` is checked as the keyword is, alone"
+    ;; Refused, but on ClojureScript, whose eval forms have no resolver and
+    ;; defer it to a `read-string` call, which takes metadata.
+    (doseq [mode [:tooling :eval]]
+      (is (= (string? (metadata-outcome "^:k ::a" mode))
+             (string? (metadata-outcome "^:k `::a" mode)))
+          (str mode))))
+  #?(:jolt
+     (testing "Jolt's reader agrees, but where a row names its gap"
+       (doseq [[src refused? gap] metadata-on-a-syntax-quote
+               :let [host (try (read-string src) false (catch Exception _ true))]]
+         (if gap
+           (is (not= refused? host) (str src ": " gap " is closed, delete the row's gap"))
+           (is (= refused? host) src))))
+     :clj
      (testing "Clojure's reader agrees"
        (doseq [[src refused?] metadata-on-a-syntax-quote]
          (is (= refused? (try (binding [*ns* (the-ns 'user)] (read-string src)) false

@@ -45,7 +45,7 @@ Nothing has been sent (the plan's rule 9).
 | JR-13 | `(load-string "(meta (#(identity ^{:k %} []) 5))")`, `"(#(vector %1 #_%&) 1 2 3)"` | `{:k 5}`, `[1]`: `#()` counts a `%` in metadata and under `#_` | error: `%` unresolved; an `ArityException` | yes | m1clj run (left out) |
 | JR-14 | `(load-string "#?(:clj 1 :cljs 2)")` | error: `Conditional read not allowed` | `1` | yes | m1clj run (left out) |
 | JR-15 | `(read-string "#(f %1 %&)")` | `(fn* [p1__3# & rest__4#] …)`: the position in the name | `(fn* [p__1# & p__2#] …)` | no | the corpus normalizer |
-| JR-16 | `` (read-string "`(a true nil)") `` | `… (clojure.core/list (quote true)) (clojure.core/list (quote nil))` | `… (clojure.core/list true) (clojure.core/list nil)` | yes | the corpus normalizer |
+| JR-16 | `` (read-string "`(a true nil)") `` | `… (clojure.core/list (quote true)) (clojure.core/list (quote nil))` | `… (clojure.core/list true) (clojure.core/list nil)` | yes | the corpus normalizer, metadata on a syntax-quote |
 | JR-17 | `` (read-string "`(^:once fn* [])") `` | `(clojure.core/with-meta (quote fn*) …)`: the metadata kept | `(quote fn*)`: dropped | yes | the corpus normalizer |
 | JR-18 | `` (read-string "`File") ``, `` "`Locale/getDefault" ``, no import | `(quote user/File)`, `(quote Locale/getDefault)` | `(quote java.io.File)`, `(quote java.util.Locale/getDefault)`, though `(resolve 'File)` is nil | yes | 14 corpus files |
 | JR-19 | `(read-string {:read-cond :preserve} "#(#?(:clj (f %)))")` | `(fn* [p1__3#] (#?(:clj (f p1__3#))))` | `(fn* [] (#?(:clj (f %))))`: a `%` in a preserved `#?` is not a parameter | yes | 1 corpus file |
