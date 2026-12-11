@@ -90,6 +90,26 @@
         (let [s (symbol raw)]
           (nodes/->CljSymbol (name s) (namespace s) pos trivia))))))
 
+(defn- namespaced-map-prefix-error
+  "Why `token`, written after `#:` or `#::`, names no namespace, or nil.
+   Clojure's `readNamespacedMap` reads it as a form and takes only a symbol
+   with no namespace: a keyword, a number, `nil`, `true` or `false` names
+   none, and neither does `a/b`. A token that is no symbol at all is an
+   invalid token, by `symbol-atom`'s rules and `::` within."
+  [token]
+  (let [invalid (str "Invalid token: " token)
+        none (str "Namespaced map must specify a valid namespace: " token)]
+    (cond
+      (= token ":") invalid
+      (or (str/starts-with? token ":")
+          (re-find #"^[+-]?\d" token)
+          (#{"nil" "true" "false"} token)) none
+      (or (and (str/starts-with? token "/") (not= token "/"))
+          (str/ends-with? token ":")
+          (str/includes? token "::")
+          (and (str/ends-with? token "/") (not= token "/"))) invalid
+      (and (str/includes? token "/") (not= token "/")) none)))
+
 (defn- keyword-atom
   "Parse a keyword token into a CljKeyword AST node.
 
@@ -391,6 +411,8 @@
                 ns-name (if auto-resolve? (subs ns-raw 3) (subs ns-raw 2))]
             (when (and (str/blank? ns-name) (not auto-resolve?))
               (errors/meme-error "Namespaced map must specify a namespace" pos))
+            (when-let [msg (and (seq ns-name) (namespaced-map-prefix-error ns-name))]
+              (errors/meme-error msg pos))
             (let [items (read-children (:children node) opts)]
               (when (odd-entries? items)
                 (errors/meme-error "Namespaced map must contain even number of forms" pos))

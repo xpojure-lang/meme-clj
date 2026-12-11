@@ -2,7 +2,7 @@
   "Scar tissue: parser/reader regression tests.
    Every test here prevents a specific bug from recurring."
   (:require [clojure.test :refer [deftest is testing]]
-
+            [clojure.string :as str]
             [m1clj-lang.api :as lang]
             [meme.tools.clj.ast.build :as ast-build]
             [m1clj-lang.formatter.flat :as fmt-flat]
@@ -2362,3 +2362,43 @@
                (is (= [[:default 'foo 1]] (lang/clj->forms "#foo 1" {:mode :eval})))
                (finally (reset! cljs.reader/*default-data-reader-fn* was)))))
          (finally (cljs.reader/register-tag-parser! 'inst parser))))))
+
+(def ^:private namespaced-map-prefixes
+  "[source error-or-nil]: a namespaced map's prefix, as Clojure 1.12 reads
+   it. The token after `#:` or `#::` is read as a form, and only a symbol
+   with no namespace names one."
+  [["#:a{:b 1}" nil] ["#:a.b{:c 1}" nil] ["#:/{:a 1}" nil] ["#:a:b{:x 1}" nil]
+   ["#:+{:x 1}" nil] ["#:a#{:x 1}" nil] ["#::{:x 1}" nil]
+   ["#:user/x{:a 1}" "Namespaced map must specify a valid namespace: user/x"]
+   ["#:a/b/c{:a 1}" "Namespaced map must specify a valid namespace: a/b/c"]
+   ["#::a/b{:x 1}" "Namespaced map must specify a valid namespace: a/b"]
+   ["#:::bar{:x 1}" "Namespaced map must specify a valid namespace: :bar"]
+   ["#:1{:a 1}" "Namespaced map must specify a valid namespace: 1"]
+   ["#:-1{:x 1}" "Namespaced map must specify a valid namespace: -1"]
+   ["#:nil{:a 1}" "Namespaced map must specify a valid namespace: nil"]
+   ["#:true{:a 1}" "Namespaced map must specify a valid namespace: true"]
+   ["#:user/{:a 1}" "Invalid token: user/"]
+   ["#:a/{:x 1}" "Invalid token: a/"]
+   ["#:a:{:x 1}" "Invalid token: a:"]
+   ["#:a::b{:x 1}" "Invalid token: a::b"]
+   ["#:::{:x 1}" "Invalid token: :"]])
+
+(deftest a-namespaced-map-prefix-is-a-symbol-with-no-namespace
+  ;; The prefix was checked only for being blank, so `#:user/{:a 1}`,
+  ;; `#:user/x{…}`, `#:1{…}` and, in tooling forms, `#:::bar{…}` read,
+  ;; and printed as text that reads otherwise: the fuzzer's roundtrip and
+  ;; format targets found `#:::bar{:x 1}` and `#:user/{:a 1}`.
+  (doseq [[src err] namespaced-map-prefixes
+          mode [:tooling :eval]]
+    (let [r (try (clj-parser/clj->forms src {:mode mode})
+                 (catch #?(:clj Exception :cljs :default) e (ex-message e)))]
+      (if err
+        (is (and (string? r) (str/starts-with? r err)) (str src " in " mode ": " (pr-str r)))
+        (is (vector? r) (str src " in " mode ": " (pr-str r))))))
+  #?(:clj
+     (testing "Clojure's reader agrees"
+       (doseq [[src err] namespaced-map-prefixes]
+         (let [r (try (binding [*ns* (the-ns 'user)] (read-string src))
+                      (catch Exception e (ex-message e)))]
+           (is (= (some? err) (string? r)) src))))))
+
