@@ -29,6 +29,8 @@
 | 6 | Landed, ahead of Phase 5: the host's semantic is the host's (I7: H10, H13, M5's last part, M18, M23, SQ-7, DIFF-6); its adversarial review's five defects closed, the rest recorded (Phase 6 item 7 below, D-11) | `f68f880` DIFF-6, `5510ce9` M18/SQ-7, `558a9c8` H10, `e2fc9a7` M5, `94db92f` M23, `2437dee` H13, `49ec2a4` review |
 | D-8…D-11 | Decided by the owner 2026-12-08 and executed, with an adversarial review (eight findings, all fixed; H12 closed with them): ClojureScript reads every number its reader reads (D-8, closes G3-2); a failed load throws what `Compiler.load` throws (D-9, closes P4-R5); a reader conditional is read where Clojure reads one (D-10, closes P4-R10); syntax-quote on Babashka stays Clojure's (D-11, no change). "Decisions taken 2026-12-08" below | `4265b42` D-8, `71c909c` H13 follow-up, `d750650` D-9, `0c966dc` D-10, and the `P7-R#` commits after them |
 | 5, 7, 8 | Not started (H12 and G3-1, both Phase 5's, are closed) | — |
+| A | Landed: W1, W9, W2, W37. Its adversarial review had eight findings: two defects fixed (the links note, unreadable directories), three tests repaired or deleted, W66 and W67 recorded, and the file-link rule recorded as a decision ("Phase A" below) | `d76f77b`, `a829044`, `585b220`, `ff1d1d8`, `dafdf97`, `3418296` |
+| B | Landed: W3, W54. Corrected: fork mode, the gensym and regex blind spots of the oracles. PARSE-9 and W65 (new) are known bad in the harness ("Phase B" below). Adversarial review pending | `ff93ecf`, `cbe95d5`, `33e0910` |
 | A–E, G | Planned 2026-12-11 for the 64 findings of `doc/review-2026-12-09.md` (W1–W64) and V4–V6: five new phases, and additions to 5, 7 and 8. The owner took the recommendations for D-12 to D-15, D-17 and D-20, and deferred D-16, D-18 and D-19. "The 2026-12-09 review" below | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -1419,6 +1421,10 @@ rows.
    - W51: octal escapes are read by index, not by copying the rest of the
      string.
    - W52: one depth guard, with a position.
+   - W65, found by the Phase B fuzzing: `#` followed by a character above
+     U+00FF. The JVM's `read` throws (`ArrayIndexOutOfBoundsException`, its
+     dispatch table has 256 entries); `cljs.tools.reader` reads a tag. Each
+     platform reads it as its host does, and the fuzz rule goes.
    - W49's `resolve-number` branches and `saw-slash` go with item 2.
 
 ### Phase 6 — Host delegation
@@ -1541,6 +1547,42 @@ run against every guest.
 4. Concurrency on `install!` leaves "Not in scope": W2 is a concurrency
    defect, so the loader tests gain a two-thread `require` stress.
 
+Corrections measured while executing Phase A, most from its adversarial
+review (eight findings, none a regression):
+
+- **Item 4's stress caught nothing.** It passed on the code before W2:
+  `m1clj-lang.run` is loaded in the test JVM, so `requiring-resolve` never
+  takes `REQUIRE_LOCK` there, and a deadlock would have left the lock held
+  and hung the suite. Deleted. W2's scar is the fresh-JVM one, which times
+  out on the old code.
+- **The links note** named a link to a directory the same run reads, and
+  links to files no command reads (`README.md` in a `.m1clj` run). It now
+  names a link only when it could hold input (a directory, or a file the
+  command's extension test keeps) and its target lies outside what the run
+  reads.
+- **An unreadable directory** was skipped without a word, before Phase A and
+  after: a `format --check` gate passed having checked none of it. It is now
+  an error on stderr, counted in the summary, and the run exits 1.
+- **A file link inside a walked directory is skipped**, as a directory link
+  is. Before Phase A it was read: a `format --check` gate over a tree holding
+  `src/s.m1clj -> ../shared/s.m1clj` failed and now passes, the link named
+  on stderr. Reading it would let `format` rewrite a file outside the tree,
+  the W9 case. `find -type f` agrees; `gofmt` reads such a file. Recorded
+  here so the owner can revisit it; `doc/api.md` states the rule.
+- **W66, recorded:** W37 closed the re-hook path only. `install!` from the
+  uninstalled state still takes whatever the var holds as the original, and
+  there a `with-redefs` stand-in cannot be told from a patch installed
+  before the loader. After `uninstall!` with a delegating patch over the
+  loader, or `uninstall!` then `install!` inside the scope, the stand-in
+  stays the loader's delegate once the scope ends. Phase D item 15.
+- **W67, recorded:** `transpile` writes through a link inside its output
+  directory: `target/m1clj/demo -> elsewhere` replaced `elsewhere/core.clj`.
+  `build` deletes its stage first and is not affected. It goes with V4,
+  under deferred decision D-19.
+- The W2 scar left two temporary directories per run; it removes them. The
+  self-link scar matched `1 file(s) checked` as a substring, which
+  `11 file(s) checked` satisfies; it matches the line.
+
 #### Phase B — The fuzz gate
 
 1. **W3:** both sides of `cross-check` resolve `::kw` against one namespace,
@@ -1549,6 +1591,28 @@ run against every guest.
    function without Jazzer, so a broken harness fails the ordinary suite; a
    CI job runs `fuzz-build` and `fuzz-ci` at about a minute per target. The
    2026-05 deferral in "Not in scope" ends.
+
+Corrections measured while executing Phase B:
+
+- **`forms-to-clj` compared auto-gensyms literally.** `forms->clj` and
+  `expand-forms` each mint their own, so every syntax-quote holding `x#`
+  failed the target, a seed among them. It uses the cross-check's gensym
+  rule (`tu/normalize-form`).
+- **Fork mode.** `fuzz-ci` and `fuzz-quick` ran libFuzzer with `-fork=1`,
+  which spends its budget starting a JVM per job: 9 to 18 inputs per target
+  in 30 s. In process, 4,000 to 12,000. Both run in process; the CI job is
+  `.github/workflows/ci.yml`'s `fuzz`: about four minutes of fuzzing after
+  the build.
+- **The first real fuzzing** found one more harness defect and two toolkit
+  ones. A regex inside a tagged literal or a reader conditional made two
+  equal forms unequal (a `Pattern` equals only itself): the harness's
+  `deep-strip` and `tu/normalize-form` now go inside both. The toolkit
+  defects are known bad, each a rule in the `forms-to-clj` target to delete
+  with its fix: PARSE-9 (`cloj::footring`, `:a/1`; Phase 5 item 1), and W65,
+  new: `#` followed by a character above U+00FF is a tag to the toolkit,
+  and the JVM reader indexes its 256-entry dispatch table with it and throws
+  `ArrayIndexOutOfBoundsException`. Phase 5 item 6. The three crash inputs
+  are seeds, so the seed replay pins each fix.
 
 #### Phase C — Formatter defects
 
@@ -1609,7 +1673,12 @@ the second site); W41 and W44, and half of W38, close with it.
     only when the input is complete. The scar counts preparations for 500
     lines; it does not time them.
 13. **V5:** `format -` reads stdin and writes stdout.
-14. V4 waits on decision D-19.
+14. V4 waits on decision D-19, and W67 with it.
+15. **W66**, found by Phase A's review: from the uninstalled state, `install!`
+    takes a `with-redefs` stand-in for the original (Phase A's corrections
+    give both repros). Measured first, then either the loader keeps the
+    `load` it first replaced and lets a later patch in only through the
+    re-hook path, or the limit goes into `doc/PRD.md`.
 
 #### Phase E — Reader and AST parity
 
@@ -1706,7 +1775,8 @@ Lows:
 | SQ-8, RT lows, DOC-5–12, TEST-2/3, CI-2/3, READ-15 | 8 |
 | The `no-match` docstring | 1 (the file is deleted) |
 
-`doc/review-2026-12-09.md`, and the open items of `doc/review-2026-12-07.md`:
+`doc/review-2026-12-09.md`, the open items of `doc/review-2026-12-07.md`, and
+W65–W67, found while executing Phases A and B:
 
 | Finding | Phase | Finding | Phase | Finding | Phase |
 |---|---|---|---|---|---|
@@ -1733,6 +1803,7 @@ Lows:
 | W21 | E | W43 | D | V4 | D, deferred (D-19) |
 | W22 | E | W44 | D | V5 | D |
 | | | | | V6 | 8 |
+| W65 | 5 | W66 | D | W67 | D, deferred (D-19) |
 
 ---
 
