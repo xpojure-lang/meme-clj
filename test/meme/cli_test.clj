@@ -247,7 +247,7 @@
           out-buf   (java.io.StringWriter.)
           exit-code (atom nil)]
       (with-redefs [cli/cli-exit! (fn [code] (reset! exit-code code))]
-        (binding [*out* out-buf]
+        (binding [*err* out-buf]
           (validate! "")
           (validate! "   ")))
       (is (= 1 @exit-code) "empty or whitespace-only --out must trigger exit code 1")
@@ -409,7 +409,7 @@
           exit      (atom nil)
           out       (java.io.StringWriter.)]
       (with-redefs [cli/cli-exit! (fn [c] (reset! exit c))]
-        (binding [*out* out]
+        (binding [*err* out]
           (validate! (.getAbsolutePath f))))
       (is (= 1 @exit))
       (is (str/includes? (str out) "must be a directory")))))
@@ -1134,10 +1134,39 @@
       (testing "an empty walk names the files it looked for"
         (let [r (cli-run cli/to-clj {:file (.getPath empty-dir)})]
           (is (= 1 (:exit r)))
-          (is (str/includes? (:out r) "No m1clj files found (.m1clj") (:out r)))
+          (is (str/includes? (:err r) "No m1clj files found (.m1clj") (:err r)))
         (let [r (cli-run cli/to-m1clj {:file (.getPath empty-dir)})]
-          (is (str/includes? (:out r) "No Clojure files found (.clj") (:out r)))
+          (is (str/includes? (:err r) "No Clojure files found (.clj") (:err r)))
         (let [r (transpile-run {:file (.getPath empty-dir) :out (.getPath empty-dir)})]
-          (is (str/includes? (:out r) "No m1clj files found (.m1clj") (:out r))))
+          (is (str/includes? (:err r) "No m1clj files found (.m1clj") (:err r))))
       (finally
         (doseq [x [d empty-dir] f (reverse (file-seq x))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
+;; W43: usage text and errors went to stdout, so `meme to-clj --stdout … >
+;; out.clj` could leave an error message where the output was expected, and a
+;; caller reading stdout took it for output. They go to stderr; stdout keeps
+;; what the command made.
+;; ---------------------------------------------------------------------------
+
+(deftest usage-and-errors-go-to-stderr
+  (let [empty-dir (temp-dir "m1clj-w43")
+        a-file (doto (File/createTempFile "m1clj-w43" ".txt") (spit "x\n"))]
+    (try
+      (doseq [[label cmd opts expected]
+              [["usage of a file command" cli/to-clj {} "Usage: meme to-clj"]
+               ["usage of transpile" cli/transpile-m1clj {} "Usage: meme transpile"]
+               ["an empty walk" cli/to-clj {:file (.getPath empty-dir)} "No m1clj files found"]
+               ["a blank --out" cli/transpile-m1clj {:file (.getPath empty-dir) :out " "}
+                "--out cannot be empty"]
+               ["an --out that is a file" cli/transpile-m1clj {:file (.getPath empty-dir)
+                                                               :out (.getPath a-file)}
+                "--out must be a directory"]]]
+        (testing label
+          (let [{:keys [out err exit]} (cli-run cmd opts)]
+            (is (= 1 exit))
+            (is (= "" out) (str label " wrote to stdout: " (pr-str out)))
+            (is (str/includes? err expected) err))))
+      (finally
+        (.delete a-file)
+        (.delete empty-dir)))))

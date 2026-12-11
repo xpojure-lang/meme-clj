@@ -274,7 +274,7 @@
         unreadable (report-walk! inputs pred scan)]
     (when warn-skipped? (warn-skipped-guest-files! inputs pred))
     (when (empty? expanded)
-      (println (or empty-message "No matching files found."))
+      (binding [*out* *err*] (println (or empty-message "No matching files found.")))
       (cli-exit! 1))
     (let [made (mapv (fn [path]
                        (let [src (try (slurp path) (catch Exception _ nil))]
@@ -485,7 +485,7 @@
    {:keys [cmd pred pred-from-lang? output-fn verb usage lang-override validate!
            warn-skipped?]}]
   (let [inputs (or files (when file [file]))]
-    (when (empty? inputs) (println usage) (cli-exit! 1))
+    (when (empty? inputs) (binding [*out* *err*] (println usage)) (cli-exit! 1))
     (let [[lang-name l :as run-lang] (if lang-override
                                        [lang-override (registry/resolve-lang lang-override)]
                                        (get-lang lang file))
@@ -721,10 +721,11 @@
    directory`) instead of one clear message up front."
   [out]
   (when (and (some? out) (str/blank? out))
-    (println "Error: --out cannot be empty")
+    (binding [*out* *err*] (println "Error: --out cannot be empty"))
     (cli-exit! 1))
   (when (and (some? out) (not (str/blank? out)) (.isFile (io/file out)))
-    (println (str "Error: --out must be a directory, but " out " is a file"))
+    (binding [*out* *err*]
+      (println (str "Error: --out must be a directory, but " out " is a file")))
     (cli-exit! 1)))
 
 (defn- ns-declared-by
@@ -786,7 +787,8 @@
   (let [inputs (or files (when file [file]))
         out-dir (or out "target/m1clj")]
     (when (empty? inputs)
-      (println "Usage: meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]")
+      (binding [*out* *err*]
+        (println "Usage: meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]"))
       (cli-exit! 1))
     (let [[lang-name l :as run-lang] (get-lang lang nil)
           walk-pred (lang-file-pred l)
@@ -884,7 +886,7 @@
                          (filter #(re-find #"\.cljc?$" (.getName ^java.io.File %))))
           nses (keep ns-of-clj-file clj-files)]
       (when (empty? nses)
-        (println "No compilable namespaces found in" stage-dir)
+        (binding [*out* *err*] (println "No compilable namespaces found in" stage-dir))
         (cli-exit! 1))
       (println (str "[2/2] AOT-compiling " (count nses) " namespace(s) to " aot-dir "..."))
       (.mkdirs (io/file aot-dir))
@@ -1073,11 +1075,16 @@
          {:cmds ["inspect"] :fn (comp inspect-lang :opts) :restrict true :spec {:lang {:coerce :string}}}
          {:cmds ["version"] :fn (fn [_] (version nil))}
          {:cmds [] :fn (fn [{:keys [args]}]
-                         (when (seq args)
-                           (binding [*out* *err*] (println (str "Unknown command: " (first args))))
-                           (println))
-                         (help nil)
-                         (when (seq args) (cli-exit! 1)))}]
+                         ;; An unknown command is an error, and the help after
+                         ;; it goes with it to stderr. `meme` alone asks for
+                         ;; the help: stdout.
+                         (if (seq args)
+                           (do (binding [*out* *err*]
+                                 (println (str "Unknown command: " (first args)))
+                                 (println)
+                                 (help nil))
+                               (cli-exit! 1))
+                           (help nil)))}]
         args)
       (catch Exception e
         (let [data (ex-data e)]

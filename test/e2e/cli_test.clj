@@ -87,9 +87,12 @@
     (is (str/includes? out "meme version"))))
 
 (deftest unknown-command-test
-  (let [{:keys [err exit]} (bb-meme "nonexistent")]
+  (let [{:keys [out err exit]} (bb-meme "nonexistent")]
     (is (= 1 exit))
-    (is (str/includes? err "Unknown command: nonexistent"))))
+    (is (str/includes? err "Unknown command: nonexistent"))
+    ;; W43: the help that follows the error goes with it, to stderr.
+    (is (= "" out))
+    (is (str/includes? err "Commands:"))))
 
 ;; ---------------------------------------------------------------------------
 ;; inspect
@@ -372,9 +375,9 @@
 
 (deftest compile-rejects-empty-out-dir
   (let [f (tmp-meme "def(x 1)")
-        {:keys [exit out]} (bb-meme "compile" (str f) "--out" "")]
+        {:keys [exit err]} (bb-meme "compile" (str f) "--out" "")]
     (is (= 1 exit) "empty --out should exit 1")
-    (is (str/includes? out "--out cannot be empty"))))
+    (is (str/includes? err "--out cannot be empty"))))
 
 (deftest transpile-is-canonical-name-for-compile
   (let [f (tmp-meme "defn(foo [x] +(x 1))")
