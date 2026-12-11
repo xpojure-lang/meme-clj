@@ -919,3 +919,34 @@
         (is (= 1 exit))
         (is (str/includes? err "foo(") err)
         (is (str/includes? err "^") err)))))
+
+;; ---------------------------------------------------------------------------
+;; V5: `format` had no stdin mode — `echo 'f(x)' | bb meme format -` printed
+;; the usage line, and an editor integration had to write a temporary file.
+;; `format -` reads stdin and writes stdout.
+;; ---------------------------------------------------------------------------
+
+(deftest format-dash-reads-stdin-and-writes-stdout
+  (testing "stdin is formatted onto stdout"
+    (let [{:keys [out exit err]} (bb-meme-in "def(  x   1)" "format" "-")]
+      (is (= 0 exit) err)
+      (is (= "def( x 1)\n" out))))
+  (testing "--lang chooses the reader"
+    (let [{:keys [out exit err]} (bb-meme-in "def(xs   (1 2))" "format" "-" "--lang" "m2clj")]
+      (is (= 0 exit) err)
+      (is (= "def( xs (1 2))\n" out))))
+  (testing "--check says whether stdin is canonical, and writes no output"
+    (let [r1 (bb-meme-in "def( x 1)\n" "format" "-" "--check")
+          r2 (bb-meme-in "def(  x 1)\n" "format" "-" "--check")]
+      (is (= 0 (:exit r1)) (pr-str r1))
+      (is (= 1 (:exit r2)) (pr-str r2))
+      (is (not (str/includes? (:out r2) "def(")) (:out r2))))
+  (testing "a read error is shown against stdin"
+    (let [{:keys [exit err]} (bb-meme-in "foo(\n" "format" "-")]
+      (is (= 1 exit))
+      (is (str/includes? err "<stdin>") err)))
+  (testing "`-` takes no other input"
+    (let [f (tmp-meme "def(x 1)")
+          {:keys [exit err]} (bb-meme-in "" "format" "-" (str f))]
+      (is (= 1 exit))
+      (is (str/includes? err "-") err))))

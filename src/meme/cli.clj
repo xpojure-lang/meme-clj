@@ -257,19 +257,24 @@
 (defn- unreadable-note [n]
   (when (pos? n) (str ", " n " unreadable director" (if (= 1 n) "y" "ies"))))
 
+(defn- decode-utf8
+  "`bytes` decoded as UTF-8, strictly: what is not UTF-8 is an error naming
+   `source`, not a U+FFFD."
+  [^bytes bytes source]
+  (let [decoder (doto (.newDecoder java.nio.charset.StandardCharsets/UTF_8)
+                  (.onMalformedInput java.nio.charset.CodingErrorAction/REPORT)
+                  (.onUnmappableCharacter java.nio.charset.CodingErrorAction/REPORT))]
+    (try (str (.decode decoder (java.nio.ByteBuffer/wrap bytes)))
+         (catch java.nio.charset.CharacterCodingException _
+           (throw (ex-info (str source " is not UTF-8; it is left as it is") {:source source}))))))
+
 (defn- read-utf8
   "The text of `path`, decoded strictly. `slurp` replaces what is not UTF-8
    with U+FFFD, and a command that writes the file back then destroys it:
    `format` turned a Latin-1 comment into replacement characters on disk.
    A file that is not UTF-8 is an error naming it, and is left alone."
   [path]
-  (let [bytes (java.nio.file.Files/readAllBytes (.toPath (io/file path)))
-        decoder (doto (.newDecoder java.nio.charset.StandardCharsets/UTF_8)
-                  (.onMalformedInput java.nio.charset.CodingErrorAction/REPORT)
-                  (.onUnmappableCharacter java.nio.charset.CodingErrorAction/REPORT))]
-    (try (str (.decode decoder (java.nio.ByteBuffer/wrap bytes)))
-         (catch java.nio.charset.CharacterCodingException _
-           (throw (ex-info (str path " is not UTF-8; it is left as it is") {:path path}))))))
+  (decode-utf8 (java.nio.file.Files/readAllBytes (.toPath (io/file path))) path))
 
 (defn- process-files
   "The one loop of every file command. Walk `inputs` for the files `pred`
@@ -725,35 +730,70 @@
   "Accepted --style values. nil (unset) defaults to canon."
   #{"canon" "flat" "clj"})
 
+(defn- format-stdin!
+  "`format -`: format stdin onto stdout, in `--lang`'s guest or the
+   default's. With `--check`, write nothing and exit 1 when stdin is not
+   canonical. An editor integration otherwise had to write a temporary
+   file to format a buffer."
+  [{:keys [lang check] :as opts}]
+  (let [[lang-name l] (get-lang lang nil)
+        _ (registry/check-support l lang-name :format)
+        src (try (decode-utf8 (.readAllBytes System/in) "<stdin>")
+                 (catch clojure.lang.ExceptionInfo e
+                   (binding [*out* *err*] (println (str "Error: " (ex-message e))))
+                   (cli-exit! 1)))]
+    (try
+      (let [output (finish-output ((:format l) src (lang-opts opts)) "-" "-")]
+        (cond
+          (not check)     (do (print output) (flush))
+          (not= src output) (do (println "would reformat: <stdin>") (cli-exit! 1))))
+      (catch Throwable e
+        (when (::exit (ex-data e)) (throw e))
+        (binding [*out* *err*]
+          (println "Error in <stdin>:")
+          (println (errors/format-error e src)))
+        (cli-exit! 1)))))
+
 (defn format-files
   "Format source files of the resolved lang in canonical style. The lang
    is resolved from `--lang`, the (single) input file's extension, or
    the registry default; only files matching that lang's extensions are
-   processed. Pass --width, --style, --stdout, --check as needed."
-  [{:keys [style stdout] :as opts}]
+   processed. Pass --width, --style, --stdout, --check as needed. The
+   input `-` alone formats stdin onto stdout."
+  [{:keys [style stdout file files] :as opts}]
   (check-style! style valid-styles)
-  (file-command opts
-    {:cmd :format, :pred-from-lang? true, :output-fn nil
-     ;; `format` keeps each file's identity, so a file it skipped is one it
-     ;; was asked about and did not answer for. A `--check` gate over a
-     ;; mixed tree otherwise reports success having checked half the files.
-     :warn-skipped? true
-     ;; `--style clj` renders Clojure S-expressions. `format` writes in
-     ;; place, so without --stdout that puts Clojure into a .m1clj file:
-     ;; the extension still claims m1clj, the guest's own reader rejects
-     ;; the bare parens, and the tool can no longer read the file it just
-     ;; wrote. It is an output mode and needs an output that is not the
-     ;; source file. Harmless — and allowed — for clj-lang, whose
-     ;; canonical output IS Clojure.
-     :validate! (fn [lang-name _]
-                  (when (and (= "clj" style) (not stdout) (not= :clj lang-name))
-                    (binding [*out* *err*]
-                      (println (str "Error: --style clj writes Clojure S-expressions, which "
-                                    (name lang-name) " cannot read back."))
-                      (println (str "  Add --stdout to print it, or use `meme to-clj` to"
-                                    " convert the file properly.")))
-                    (cli-exit! 1)))
-     :verb "formatted", :usage "Usage: meme format <file|dir> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))
+  (let [inputs (or files (when file [file]))]
+    (cond
+      (= ["-"] inputs) (format-stdin! opts)
+
+      (some #{"-"} inputs)
+      (do (binding [*out* *err*]
+            (println "Error: `-` reads stdin and takes no other input."))
+          (cli-exit! 1))
+
+      :else
+      (file-command opts
+        {:cmd :format, :pred-from-lang? true, :output-fn nil
+         ;; `format` keeps each file's identity, so a file it skipped is one it
+         ;; was asked about and did not answer for. A `--check` gate over a
+         ;; mixed tree otherwise reports success having checked half the files.
+         :warn-skipped? true
+         ;; `--style clj` renders Clojure S-expressions. `format` writes in
+         ;; place, so without --stdout that puts Clojure into a .m1clj file:
+         ;; the extension still claims m1clj, the guest's own reader rejects
+         ;; the bare parens, and the tool can no longer read the file it just
+         ;; wrote. It is an output mode and needs an output that is not the
+         ;; source file. Harmless — and allowed — for clj-lang, whose
+         ;; canonical output IS Clojure.
+         :validate! (fn [lang-name _]
+                      (when (and (= "clj" style) (not stdout) (not= :clj lang-name))
+                        (binding [*out* *err*]
+                          (println (str "Error: --style clj writes Clojure S-expressions, which "
+                                        (name lang-name) " cannot read back."))
+                          (println (str "  Add --stdout to print it, or use `meme to-clj` to"
+                                        " convert the file properly.")))
+                        (cli-exit! 1)))
+         :verb "formatted", :usage "Usage: meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))))
 
 (defn- validate-out-dir!
   "Reject an explicit but blank --out value. Without this, `(str \"\" sep rel)`
@@ -981,7 +1021,7 @@
     (when (has? :to-m1clj) (println "  meme to-m1clj  <file|dir> [--width N] [--style canon|flat] [--stdout]  (alias: from-clj)"))
     (when (some #(get (registry/resolve-lang %) :to-m2clj) (registry/available-langs))
       (println "  meme to-m2clj  <file|dir> [--width N] [--style canon|flat] [--stdout]"))
-    (when (has? :format)  (println "  meme format <file|dir> [--width N] [--style canon|flat|clj] [--stdout] [--check]"))
+    (when (has? :format)  (println "  meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"))
     (when (has? :to-clj)  (println "  meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]  (alias: compile)"))
     (when (has? :to-clj)  (println "  meme build     <src-dir|file...> [--out target/classes] [--lang name]"))
     (println "  meme inspect [--lang name]")
