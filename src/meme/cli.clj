@@ -387,6 +387,68 @@
     :else [registry/default-lang (registry/resolve-lang registry/default-lang)]))
 
 ;; ---------------------------------------------------------------------------
+;; Which lang reads which file
+;; ---------------------------------------------------------------------------
+
+(defn- lang-label [lang-name]
+  (if (keyword? lang-name) (name lang-name) (str lang-name)))
+
+(defn- lang-extensions [lang-map]
+  (filter some? (distinct (cons (:extension lang-map) (:extensions lang-map)))))
+
+(def ^:private clj-extensions [".clj" ".cljc" ".cljd" ".cljs" ".cljx"])
+
+(defn- named-file-langs
+  "{canonical path → [lang-name lang]} for the files named on the command
+   line. Each is read by the lang its extension names, as `run` reads one,
+   unless `forced` ([lang-name lang] — `--lang`, or a converter whose source
+   is Clojure) fixes it; then `forced-pred` must keep the file. A named file
+   no lang reads is an error naming it. The walk's filter used to
+   drop it silently: `transpile a.m2clj` said \"No .m1clj files found\", and
+   `to-clj a.m2clj b.m1clj` converted one of the two."
+  [named forced forced-pred]
+  (into {}
+        (for [f named]
+          (let [nl (or forced (registry/resolve-by-extension f))]
+            (if (and nl (or (not forced) (forced-pred f)))
+              [(canonical f) nl]
+              (do (binding [*out* *err*]
+                    (println
+                      (cond
+                        (nil? nl)
+                        (str "Error: no lang reads " f " — its extension is none a lang claims.")
+
+                        (= clj-file? forced-pred)
+                        (str "Error: " f " is not a Clojure file ("
+                             (str/join ", " clj-extensions) ").")
+
+                        :else
+                        (str "Error: " f " is not a " (lang-label (first nl)) " file ("
+                             (str/join ", " (lang-extensions (second nl))) ")."))))
+                  (cli-exit! 1)))))))
+
+(defn- no-files-message
+  "What an empty run says: which files it looked for."
+  [pred lang-name l]
+  (if (= clj-file? pred)
+    (str "No Clojure files found (" (str/join ", " clj-extensions) ").")
+    (str "No " (lang-label lang-name) " files found ("
+         (str/join ", " (lang-extensions l)) ").")))
+
+(defn- run-langs
+  "The langs one run uses: `lang-for` (fn [path] → [lang-name lang]) — a
+   named file's own, else the run's lang, which walks the directories — and
+   `pred`, which keeps every named file and the walked files the run's lang
+   reads."
+  [inputs [lang-name l] walk-pred forced]
+  (let [named   (remove #(.isDirectory (io/file %)) inputs)
+        by-path (named-file-langs named forced walk-pred)
+        named?  (set named)]
+    {:lang-for (fn [path] (get by-path (canonical path) [lang-name l]))
+     :langs    (distinct (cons [lang-name l] (vals by-path)))
+     :pred     (fn [path] (or (contains? named? path) (walk-pred path)))}))
+
+;; ---------------------------------------------------------------------------
 ;; Commands — all delegate to lang
 ;; ---------------------------------------------------------------------------
 
@@ -424,22 +486,31 @@
            warn-skipped?]}]
   (let [inputs (or files (when file [file]))]
     (when (empty? inputs) (println usage) (cli-exit! 1))
-    (let [[lang-name l] (if lang-override
-                          [lang-override (registry/resolve-lang lang-override)]
-                          (get-lang lang file))
+    (let [[lang-name l :as run-lang] (if lang-override
+                                       [lang-override (registry/resolve-lang lang-override)]
+                                       (get-lang lang file))
           lopts (lang-opts opts)
-          actual-pred (if pred-from-lang? (lang-file-pred l) pred)]
-      (registry/check-support l lang-name cmd)
-      (when validate! (validate! lang-name l))
+          walk-pred (if pred-from-lang? (lang-file-pred l) pred)
+          ;; A named file is read by its own lang, unless --lang or the
+          ;; command fixes the lang; then that lang must read it.
+          forced (when (or lang-override lang) run-lang)
+          {:keys [lang-for langs] run-pred :pred}
+          (run-langs inputs run-lang walk-pred forced)]
+      (doseq [[n lm] langs]
+        (registry/check-support lm n cmd)
+        (when validate! (validate! n lm)))
       (process-files
         {:inputs    inputs
-         :pred      actual-pred
-         :transform (fn [src _] ((cmd l) src lopts))
-         :out-path  (if output-fn (fn [path _] (output-fn l path)) (fn [path _] path))
+         :pred      run-pred
+         :transform (fn [src path] ((cmd (second (lang-for path))) src lopts))
+         :out-path  (if output-fn
+                      (fn [path _] (output-fn (second (lang-for path)) path))
+                      (fn [path _] path))
          :stdout    stdout
          :check     check
          :verb      verb
-         :warn-skipped? warn-skipped?}))))
+         :warn-skipped? warn-skipped?
+         :empty-message (no-files-message walk-pred lang-name l)}))))
 
 (defn- user-ns
   "The namespace a program starts in: `user`, as under `clojure -M x.clj`
@@ -717,9 +788,13 @@
     (when (empty? inputs)
       (println "Usage: meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]")
       (cli-exit! 1))
-    (let [[lang-name l] (get-lang lang nil)
-          _ (registry/check-support l lang-name :to-clj)
-          to-clj-fn (:to-clj l)
+    (let [[lang-name l :as run-lang] (get-lang lang nil)
+          walk-pred (lang-file-pred l)
+          ;; A named file is transpiled by the lang its extension names,
+          ;; unless --lang fixes it (W38).
+          {:keys [lang-for langs] run-pred :pred}
+          (run-langs inputs run-lang walk-pred (when lang run-lang))
+          _ (doseq [[n lm] langs] (registry/check-support lm n :to-clj))
           sep java.io.File/separator
           ;; The directory inputs, from which a walked file keeps its path.
           ;; A file input's own directory is no root for the others: `foo.m1clj
@@ -729,7 +804,7 @@
           out-path-for
           (fn [path text]
             (let [abs (canonical path)
-                  host (registry/host-path l (.getName (io/file path)))
+                  host (registry/host-path (second (lang-for path)) (.getName (io/file path)))
                   host-ext (subs host (str/last-index-of host "."))
                   ns-sym (when (contains? file-inputs abs)
                            (ns-declared-by text))
@@ -756,15 +831,16 @@
               (str out-dir sep rel)))]
       (process-files
         {:inputs inputs
-         :pred (lang-file-pred l)
+         :pred run-pred
          :transform (fn [src path]
-                      (let [text (to-clj-fn src)]
-                        (if-let [refusal (unloadable-output l path text)]
+                      (let [lm (second (lang-for path))
+                            text ((:to-clj lm) src)]
+                        (if-let [refusal (unloadable-output lm path text)]
                           (throw refusal)
                           text)))
          :out-path out-path-for
          :verb (str "transpiled to " out-dir)
-         :empty-message "No .m1clj files found."}))))
+         :empty-message (no-files-message walk-pred lang-name l)}))))
 
 (defn- ns-of-clj-file
   "Read the first `(ns ...)` form from a .clj or .cljc file, return its symbol."

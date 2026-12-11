@@ -1076,3 +1076,68 @@
                   (pr-str (mapv #(.getName ^File %) order))))
             (finally (doseq [f (reverse (file-seq out))] (.delete ^File f))))))
       (finally (doseq [f (reverse (file-seq src))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
+;; W38: a file named on the command line went through the run's one lang, and
+;; the walk's filter dropped it without a word when that lang did not read
+;; it: `transpile a.m2clj` said "No .m1clj files found", and `to-clj a.m2clj
+;; b.m1clj` converted one of the two.
+;; ---------------------------------------------------------------------------
+
+(defn- cli-run
+  "Run the command fn `cmd` on `opts`: {:out :err :exit}."
+  [cmd opts]
+  (let [out (java.io.StringWriter.)
+        err (java.io.StringWriter.)
+        exit (atom nil)]
+    (with-redefs [cli/cli-exit! (fn [c] (reset! exit c) (throw (ex-info "exit" {::exit c})))]
+      (binding [*out* out *err* err]
+        (try (cmd opts)
+             (catch clojure.lang.ExceptionInfo e
+               (when-not (::exit (ex-data e)) (throw e))))))
+    {:out (str out) :err (str err) :exit @exit}))
+
+(deftest a-named-file-is-read-by-its-own-lang
+  (let [d (temp-dir "m1clj-w38")
+        empty-dir (temp-dir "m1clj-w38-empty")
+        a (str (io/file d "a.m2clj"))
+        b (str (io/file d "b.m1clj"))
+        t (str (io/file d "notes.txt"))
+        forms (fn [text] (binding [*read-eval* false]
+                           (read-string (str "[" text "]"))))]
+    (try
+      (spit a "def(x (1 2))\n")
+      (spit b "def(y 2)\n")
+      (spit t "text\n")
+      (testing "transpile a.m2clj reads it as m2clj"
+        (let [out (temp-dir "m1clj-w38-out")
+              r (transpile-run {:file a :out (.getPath out)})]
+          (is (nil? (:exit r)) (pr-str r))
+          (is (= '[(def x (quote (1 2)))] (forms (slurp (io/file out "a.clj")))))
+          (doseq [f (reverse (file-seq out))] (.delete ^File f))))
+      (testing "to-clj converts two guests' named files, each by its own lang"
+        (let [r (cli-run cli/to-clj {:files [a b] :stdout true})]
+          (is (nil? (:exit r)) (pr-str r))
+          (is (= '[(def x (quote (1 2))) (def y 2)] (forms (:out r))))))
+      (testing "a --lang that does not read a named file is an error naming it"
+        (let [r (cli-run cli/to-clj {:files [a b] :lang "m1clj" :stdout true})]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (:err r) (str a " is not a m1clj file")) (:err r))))
+      (testing "a named file no lang reads is an error naming it"
+        (let [r (cli-run cli/format-files {:file t :check true})]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (:err r) (str "no lang reads " t)) (:err r))))
+      (testing "to-m1clj of a file that is not Clojure is an error"
+        (let [r (cli-run cli/to-m1clj {:file b :stdout true})]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (:err r) (str b " is not a Clojure file")) (:err r))))
+      (testing "an empty walk names the files it looked for"
+        (let [r (cli-run cli/to-clj {:file (.getPath empty-dir)})]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (:out r) "No m1clj files found (.m1clj") (:out r)))
+        (let [r (cli-run cli/to-m1clj {:file (.getPath empty-dir)})]
+          (is (str/includes? (:out r) "No Clojure files found (.clj") (:out r)))
+        (let [r (transpile-run {:file (.getPath empty-dir) :out (.getPath empty-dir)})]
+          (is (str/includes? (:out r) "No m1clj files found (.m1clj") (:out r))))
+      (finally
+        (doseq [x [d empty-dir] f (reverse (file-seq x))] (.delete ^File f))))))
