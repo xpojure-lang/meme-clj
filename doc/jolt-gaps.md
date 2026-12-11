@@ -24,6 +24,9 @@ The **To file** column marks a gap that is ready as an upstream issue. A
 Jolt lists the differences it keeps on purpose in its
 `test/conformance/known-divergences.edn`; checked on 2026-12-11, JR-4's
 radix rows, JR-6, JR-12, JR-14 and JR-16 are there, so they are "no".
+The "yes" rows were looked up in Jolt's issues and its pull requests since
+v0.8.34 the same day: none is reported, and two rows are fixed on Jolt's
+main, so they are "no" as well.
 Nothing has been sent (the plan's rule 9).
 
 ## The reader
@@ -86,7 +89,7 @@ READ-13, in tooling forms.
 | JH-1 | `(class 42N)` | `clojure.lang.BigInt` | `java.lang.Long`: one integer type | no | printer, values |
 | JH-2 | `(read-string "{##NaN 1 ##NaN 2}")` | error, `Duplicate key: NaN`: one box is one key | `{##NaN 1, ##NaN 2}` | no | NaN keys, `find-duplicate` |
 | JH-3 | `((default-data-readers 'inst) "2020-02-30")` | error, as `read-string` of `#inst "2020-02-30"` | `#inst "2020-03-01…"`, where Jolt's own `read-string` refuses it; `uuid` likewise takes `"x"` | yes | G3 |
-| JH-4 | `(.getName (class (->Dashed-Name 1)))` | `"user.Dashed-Name"` | `"user.Dashed_Name"`, and `pr-str` writes it so | yes | the printers' record tests |
+| JH-4 | `(.getName (class (->Dashed-Name 1)))` | `"user.Dashed-Name"` | `"user.Dashed_Name"`, and `pr-str` writes it so | no: Jolt's #2161, fixed after v0.8.34 | the printers' record tests |
 | JH-5 | `(eval (list 'quote (java.util.ArrayList. [1 2])))` | `[1 2]` | error, `emit-quoted: unsupported quoted form` | yes | constructor in a syntax-quote |
 | JH-6 | `clojure.asm.ClassWriter` | a class | none: Jolt defines no JVM classes | no | class initialisation |
 | JH-7 | `(defn f [] (f)) (f)` | `StackOverflowError` | never returns: Chez makes the tail call a loop | no | m1clj run (left out) |
