@@ -206,6 +206,11 @@
       (normalize-form (.form ^clojure.lang.ReaderConditional form))
       (.splicing ^clojure.lang.ReaderConditional form))
 
+    ;; Into a tagged literal too: a regex inside one made two equal literals
+    ;; unequal (the fuzz cross-check, on `#t #"a"`).
+    (tagged-literal? form)
+    (tagged-literal (:tag form) (normalize-form (:form form)))
+
     ;; Records other than ReaderConditional: leave intact (the type tag
     ;; is the semantic identity).
     (record? form) form
