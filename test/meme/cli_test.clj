@@ -1143,6 +1143,39 @@
         (doseq [x [d empty-dir] f (reverse (file-seq x))] (.delete ^File f))))))
 
 ;; ---------------------------------------------------------------------------
+;; Phase D review 1. A named file inside a directory input, read by another
+;; lang than the run's and declaring no namespace, was placed by the run's
+;; lang: `host-path` gave nil, and the output path was the output directory
+;; itself. `transpile src src/app/q.m2clj` failed with "(Is a directory)";
+;; the other order wrote a file where the directory goes, and every file
+;; after it failed with "(Not a directory)".
+;; ---------------------------------------------------------------------------
+
+(deftest a-named-file-of-another-lang-is-placed-by-its-own-lang
+  (let [src (temp-dir "m1clj-d1-src")
+        app (io/file src "app")
+        q (io/file app "q.m2clj")
+        plain (io/file app "plain.clj")]
+    (try
+      (.mkdirs app)
+      (spit (io/file app "core.m1clj") "ns(app.core)\n")
+      (spit q "defn(q [] (1 2))\n")
+      (spit plain "(defn p [] 1)\n")
+      (doseq [named [q plain]
+              order [[src named] [named src]]]
+        (let [out (temp-dir "m1clj-d1-out")]
+          (try
+            (let [r (transpile-run {:files (mapv str order) :out (.getPath out)})
+                  host (str "app/" (str/replace (.getName ^File named) #"\.m2clj$" ".clj"))]
+              (is (nil? (:exit r)) (pr-str r))
+              (is (= #{"app/core.clj" host}
+                     (set (for [^File f (file-seq out) :when (.isFile f)]
+                            (subs (.getPath f) (inc (count (.getPath out)))))))
+                  (pr-str (mapv #(.getName ^File %) order))))
+            (finally (doseq [f (reverse (file-seq out))] (.delete ^File f))))))
+      (finally (doseq [f (reverse (file-seq src))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
 ;; W43: usage text and errors went to stdout, so `meme to-clj --stdout … >
 ;; out.clj` could leave an error message where the output was expected, and a
 ;; caller reading stdout took it for output. They go to stderr; stdout keeps

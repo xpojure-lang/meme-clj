@@ -890,7 +890,12 @@
           out-path-for
           (fn [path text]
             (let [abs (canonical path)
-                  host (registry/host-path (second (lang-for path)) (.getName (io/file path)))
+                  ;; The file's own lang places it, as it reads it: a file
+                  ;; named on the command line may be another lang's than
+                  ;; the run's, and the run's lang gave its path no host
+                  ;; extension.
+                  lm (second (lang-for path))
+                  host (registry/host-path lm (.getName (io/file path)))
                   host-ext (subs host (str/last-index-of host "."))
                   ns-sym (when (contains? file-inputs abs)
                            (ns-declared-by text))
@@ -912,7 +917,7 @@
                         ;; classpath path of its namespace, not on its
                         ;; basename (M20).
                         ns-sym (str (ns->path ns-sym sep) host-ext)
-                        root   (registry/host-path l (subs abs (inc (count root))))
+                        root   (registry/host-path lm (subs abs (inc (count root))))
                         :else  host)]
               (str out-dir sep rel)))]
       (process-files
