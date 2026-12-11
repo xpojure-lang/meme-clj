@@ -27,6 +27,7 @@
             [meme.tools.clj.errors :as errors]
             [meme.tools.clj.ast.nodes #?@(:cljs [:refer [CljNumber CljTagged]])]
             [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.host :as host]
             [jolt-lang.grammar :as grammar]
             [jolt-lang.numbers :as numbers]
             [jolt-lang.interpolate :as interpolate]
@@ -41,14 +42,21 @@
 ;; Reading
 ;; ---------------------------------------------------------------------------
 
+(def ^:private features
+  "What a reader conditional in a `.jolt` file is read for: Jolt's
+   features, on whatever host the tool runs, since the file is Jolt code."
+  (get-in host/facts [:jolt :features]))
+
 (defn- reader-opts
-  "opts with the guest's grammar for its dispatch macros, and its numbers."
+  "opts with the guest's grammar for its dispatch macros, its numbers, and
+   Jolt's features unless the caller names others."
   [opts]
   (let [macros (grammar/dispatch-macros (:dispatch-macros opts))]
     (assoc opts
            ::macros macros
            :grammar (or (:grammar opts) (grammar/grammar-for macros))
-           :resolve-number (or (:resolve-number opts) numbers/resolve-number))))
+           :resolve-number (or (:resolve-number opts) numbers/resolve-number)
+           :features (or (:features opts) features))))
 
 (defn- eval-mode? [opts] (= :eval (:mode opts)))
 
@@ -83,10 +91,12 @@
    TOOLING forms by default, as for every guest: `#$\"…\"` is a tagged
    literal `$`, a separated number a `CljRaw` with its spelling. With
    `:mode :eval`, the forms Jolt's reader gives: `#$` expanded to its
-   string or a `clojure.core/str` call, numbers plain. A declared dispatch
-   macro other than `#$` is then a tag with no reader, since only its
-   function knows what it reads as. opts are `jolt->ast`'s and
-   `meme.tools.clj.parser.api/clj->forms`'s."
+   string or a `clojure.core/str` call, numbers plain, and a reader
+   conditional, with `:read-cond :allow`, read for Jolt's features
+   (`#{:jolt :clj}`) on any host unless `:features` names others. A
+   declared dispatch macro other than `#$` is then a tag with no reader,
+   since only its function knows what it reads as. opts are `jolt->ast`'s
+   and `meme.tools.clj.parser.api/clj->forms`'s."
   ([s] (jolt->forms s nil))
   ([s opts]
    {:pre [(string? s)]}

@@ -249,6 +249,25 @@
     (is (re-find #"#% is a Jolt reader macro"
                  (str (failure #(j/jolt->clj "#%[1]" {:dispatch-macros {\% :default}})))))))
 
+(def ^:private reader-conditionals
+  "A `.jolt` file is read for Jolt, whatever host reads it: `#{:jolt :clj}`
+   by Clojure's positional rule. Measured on Jolt v0.8.34."
+  [["#?(:jolt 1 :clj 2)" 1]
+   ["#?(:clj 1 :jolt 2)" 1]
+   ["#?(:cljs 1 :default 2)" 2]
+   ["#?(:bb 1 :default 2)" 2]
+   ["[#?@(:clj [1 2] :jolt [3])]" [1 2]]])
+
+(deftest a-reader-conditional-is-read-for-jolt
+  ;; It was read for the host the tool ran on: `#?(:jolt 1 :clj 2)` read 2
+  ;; on the JVM, and `#?(:bb 1 :default 2)` read 1 under Babashka.
+  (doseq [[s v] reader-conditionals]
+    (is (= [v] (j/jolt->forms s {:mode :eval :read-cond :allow})) s)
+    (is (= v (first (j/read-jolt s 0 {:mode :eval :read-cond :allow}))) s)
+    #?(:jolt (is (= v (read-string {:read-cond :allow} s)) "Jolt's reader")))
+  (testing "`:features` names others"
+    (is (= [2] (j/jolt->forms "#?(:jolt 1 :clj 2)" {:mode :eval :read-cond :allow :features #{:clj}})))))
+
 ;; ---------------------------------------------------------------------------
 ;; One form at a time (J3)
 ;; ---------------------------------------------------------------------------

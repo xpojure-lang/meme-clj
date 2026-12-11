@@ -55,7 +55,7 @@ jolt-lang/src/jolt_lang/
 
 `jolt-lang.api`:
 
-- `jolt->ast`, `jolt->forms`: read. Tooling forms keep `#$` as a tagged literal `$` and a separated number as a `CljRaw`. `:mode :eval` gives the forms Jolt's reader gives.
+- `jolt->ast`, `jolt->forms`: read. Tooling forms keep `#$` as a tagged literal `$` and a separated number as a `CljRaw`. `:mode :eval` gives the forms Jolt's reader gives, a reader conditional read for Jolt's features, `#{:jolt :clj}`, on any host.
 - `read-jolt`: one form from an offset, `[form end]` (J3's shape).
 - `format-jolt`: lossless format.
 - `jolt->clj`: Clojure text. `#$` is expanded, separators are taken out in the same notation (`0xFF_FF` becomes `0xFFFF`), and a declared macro is refused. Comments are kept.

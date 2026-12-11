@@ -40,7 +40,9 @@
        (catch Exception e [:error (ex-message e)])))
 
 (deftest clojure-reads-the-same-in-both-guests
-  (let [eval-opts {:mode :eval :read-cond :allow}]
+  ;; Jolt's features for both: the Jolt guest reads for Jolt by default,
+  ;; and the sources' `#?(:jolt …)` branches are then read too.
+  (let [eval-opts {:mode :eval :read-cond :allow :features #{:jolt :clj}}]
     (doseq [path (sources)
             :let [src (slurp path)]]
       (testing path
