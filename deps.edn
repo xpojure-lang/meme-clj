@@ -43,7 +43,7 @@
   ;; The Jolt tier (doc/jolt-plan-2026-12-11.md, J2): `jolt -M:jolt-test`,
   ;; through `bb test-jolt`. The JVM runs the same alias too.
   :jolt-test {:extra-paths ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"
-                            "test/resources"]
+                            "test/resources" "jolt-host/src" "jolt-host/test"]
               :extra-deps {org.clojure/test.check {:mvn/version "1.1.1"}}
               :main-opts ["-m" "meme.jolt-tier"]}
   :e2e {:extra-paths ["test"]

@@ -1,0 +1,57 @@
+(ns meme.jolt.inline
+  "Guest code inline in Jolt source (doc/jolt-plan-2026-12-11.md, J4).
+
+   `(register! \\~ :m1clj)` makes `#~` read one m1clj form, through Jolt's
+   raw reader-macro tier: `#~defn(sq [x] *(x x))` is `(defn sq [x] (* x
+   x))`, and Clojure goes on after it. The form is read by the guest's own
+   one-form reader (`read-m1clj`, J3), for evaluation: Jolt's features
+   (`#{:jolt :clj}`), `::kw` and syntax-quote resolved against `*ns*` as
+   Clojure resolves them, and positions the file's.
+
+   Nothing is registered by requiring this namespace or a guest's api. A
+   registration is process-wide: it changes how everything read afterwards
+   reads, in every namespace (`jolt.reader`). So the caller names the
+   character and the guest, and `unregister!` takes it off. Which character
+   each guest should have is not decided here.
+
+   Jolt only: this file is read by no other host (the plan's fourth
+   boundary)."
+  (:require [jolt.reader :as jolt-reader]
+            [m1clj-lang.api :as m1clj]
+            [m2clj-lang.api :as m2clj]
+            [meme.tools.clj.run :as clj-run]))
+
+(def readers
+  "The guests that can be written inline, and their one-form readers."
+  {:m1clj m1clj/read-m1clj
+   :m2clj m2clj/read-m2clj})
+
+(def ^:private read-opts
+  {:mode :eval
+   :read-cond :allow
+   :resolve-keyword clj-run/default-resolve-keyword
+   :resolve-symbol clj-run/default-resolve-symbol})
+
+(defn reader-fn
+  "The raw-tier reader macro for `lang`: `(fn [src i] [form end])`, as
+   `jolt.reader/set-dispatch-macro!` takes one with `{:raw true}`."
+  [lang]
+  (let [read (or (readers lang)
+                 (throw (ex-info (str "No inline reader for " (pr-str lang)
+                                      "; one of " (pr-str (sort (keys readers))))
+                                 {:lang lang})))]
+    (fn [src i]
+      (or (read src i read-opts)
+          (throw (ex-info (str "A " (name lang) " form was expected after the dispatch character")
+                          {:lang lang :offset i :incomplete true}))))))
+
+(defn register!
+  "Make `#<ch>` read one form of `lang` (`:m1clj` or `:m2clj`), process-wide.
+   `ch` is a punctuation character Jolt's reader does not claim already."
+  [ch lang]
+  (jolt-reader/set-dispatch-macro! ch (reader-fn lang) {:raw true}))
+
+(defn unregister!
+  "Take `#<ch>` off: it reads as it did before `register!`."
+  [ch]
+  (jolt-reader/remove-dispatch-macro! ch))

@@ -11,7 +11,8 @@
    toolkit's reading does not change by host (the plan's first boundary)."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :as t]))
+            [clojure.test :as t]
+            [meme.tools.host :as host]))
 
 (def ^:private test-roots ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"])
 
@@ -36,6 +37,11 @@
     m2clj-lang.run-test m1clj-lang.repl-test
     meme.vendor-cross-check-test])
 
+(def jolt-namespaces
+  "The tests of `jolt-host/`, in `.jolt` files: Jolt's own, which no other
+   host reads, so the JVM run of this alias leaves them out."
+  '[meme.jolt.inline-test])
+
 (defn- cljc-test-namespaces []
   (sort
     (for [root test-roots
@@ -53,7 +59,8 @@
 (defn -main [& args]
   (let [nses (if (seq args)
                (map symbol args)
-               (concat (cljc-test-namespaces) clj-namespaces))
+               (concat (cljc-test-namespaces) clj-namespaces
+                (when (= :jolt host/id) jolt-namespaces)))
         loaded (doall (for [n nses]
                         (try (require n) [n nil]
                              (catch Throwable e [n e]))))

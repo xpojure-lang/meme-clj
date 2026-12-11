@@ -5,7 +5,9 @@
    - every `#?` branch on a host (`:bb`, `:jolt`) is one `reader-branches`
      lists;
    - no source calls a `jolt.*` namespace, whose code lives in `.jolt` files
-     under `jolt-host/`, and nowhere else.
+     under `jolt-host/`, and nowhere else;
+   - no source names `jolt-host`'s own namespaces, `meme.jolt.*`: the
+     dependencies run `jolt-host` → guests → toolkit, one way.
    The sources are read with the toolkit's own reader, so a docstring or a
    comment that names a host is not code that does. JVM only."
   (:require [clojure.java.io :as io]
@@ -55,7 +57,9 @@
           :let [hits (filter (fn [x]
                                (and (symbol? x)
                                     (or (str/starts-with? (str x) "jolt.")
-                                        (some-> (namespace x) (str/starts-with? "jolt.")))))
+                                        (str/starts-with? (str x) "meme.jolt")
+                                        (some-> (namespace x) (str/starts-with? "jolt."))
+                                        (some-> (namespace x) (str/starts-with? "meme.jolt")))))
                              (nodes path))]]
     (is (empty? hits) (str path " calls Jolt: " (pr-str (vec (distinct hits)))))))
 

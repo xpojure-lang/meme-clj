@@ -196,6 +196,8 @@ When working in a single lang's tree, treat that lang's `CLAUDE.md` as the local
 
 **App tier** (`meme.*`):
 
+- `meme.tools.host` (.cljc) — The host meme-clj runs on (`:jvm`, `:bb`, `:jolt`, `:cljs`, picked by each host's reader) and what it does where the toolkit has to know: reader-conditional features, what a load binds, whether a failed load can be wrapped as `Compiler.load` wraps it, whether `require` comes through `load`. Every host branch asks it, or is a `#?(:bb …)`/`#?(:jolt …)` it lists; `meme.host-boundary-test` checks. Pure data.
+- `meme.jolt.inline` (`jolt-host/src`, a `.jolt` file: Jolt only) — Guest code inline in Jolt source: `(register! \~ :m1clj)` makes `#~f(x)` read one m1clj form through Jolt's raw reader-macro tier and `read-m1clj`. Process-wide, so nothing registers on require; the caller names the character and the guest. Nothing in the toolkit or the guests requires it. See `doc/jolt-plan-2026-12-11.md`.
 - `meme.cli` (.clj) — Unified CLI: `run`, `repl`, `to-clj`, `to-m1clj`, `format`, `transpile` (alias: `compile`), `build`, `inspect`, `version`. Generic dispatcher — commands delegate to lang map functions. Babashka entry point via `bb.edn`. `run` and `repl` start in `user`. On the JVM `run` words a failed load as `clojure.main` does for a `.clj` script (`Execution error (ExceptionInfo) at user/f (app.m1clj:3).`), except a guest reader's error, which is shown against the source with a caret. `run` is parsed by hand (`parse-run-args`): `--lang` before the file is the CLI's, the file and everything after it is the program's. `-main` starts the REPL after leaving its `try … catch` (a Babashka REPL started inside one never sets `*e`).
 - `meme.test-runner` (.clj) — Eval + fixture test runner. Lives in `test/`, not `src/`. JVM only.
 
@@ -208,6 +210,7 @@ When working in a single lang's tree, treat that lang's `CLAUDE.md` as the local
 | Core translation (per guest) | m1clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, m2clj-lang.{api, grammar, parselets, lexlets, form-shape, printer, formatter.flat, formatter.canon}, clj-lang.{api, form-shape, printer, formatter.flat, formatter.canon} | JVM, Babashka, ClojureScript |
 | Runtime infra | meme.tools.{run, repl}, meme.tools.clj.{run, repl}, m1clj-lang.{run, repl}, m2clj-lang.{run, repl}, meme.{registry, loader} | JVM, Babashka |
 | App | meme.cli | JVM, Babashka |
+| Jolt host | meme.jolt.inline (`.jolt` files under `jolt-host/`) | Jolt only |
 | Test infra | meme.test-runner, dogfood-test, vendor-roundtrip-test | JVM only |
 
 ## Documentation
@@ -256,6 +259,9 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/tools/clj/forms_test` | Form predicates and contracts: AST nodes, metadata, reader conditionals |
 | `meme/tools/clj/errors_test` | Error infrastructure: `source-context`, `meme-error`, `format-error` |
 | `meme/roundtrip_test` | Read → print → re-read identity. Structural invariant tests. |
+| `meme/host_boundary_test` | The host boundary: no source looks for its host by system property, every `#?(:bb …)`/`#?(:jolt …)` is listed in `meme.tools.host`, no source calls `jolt.*` or names `meme.jolt.*`, `.jolt` files only under `jolt-host/`. JVM only. |
+| `meme/jolt_tier` | Not a test: the Jolt tier's runner (`bb test-jolt`, `jolt -M:jolt-test`). Runs every `.cljc` test namespace, the `.clj` ones it lists, and `jolt-host/`'s tests. Differences that stay are `#?(:jolt …)` rows naming an id in `doc/jolt-gaps.md`. |
+| `jolt-host/test/meme/jolt/inline_test` | `#~` registered, read, and taken off, for m1clj and m2clj. Jolt only. |
 | `meme/read_one_test` | The one-form reader: `read-m1clj`, `read-m2clj`, `read-clj` from an offset, `[form end]`, one at a time equal to the whole source's forms. Every host, Babashka and Jolt included. |
 | `meme/guest_conformance_test` | Cross-guest conformance table: one shared input table, a per-guest expected column, asserted against m1clj, m2clj and clj. No guest code is merged — it is a test that reads three guests. Characterization tier. |
 | `meme/regression/scan_test` | Scar tissue: scanner bugs (bracket depth, char/string in syntax-quote, symbol parsing, EOF handling, keyword validation, unterminated literals) |

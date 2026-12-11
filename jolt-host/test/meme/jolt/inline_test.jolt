@@ -1,0 +1,52 @@
+(ns meme.jolt.inline-test
+  "J4: guest code inline in Jolt source, through `meme.jolt.inline`. Run by
+   the Jolt tier (`bb test-jolt`); no other host reads a `.jolt` file."
+  (:require [clojure.test :refer [deftest is testing]]
+            [jolt.reader :as jolt-reader]
+            [meme.jolt.inline :as inline]))
+
+(def ^:private ch \~)
+
+(defmacro ^:private with-inline [lang & body]
+  `(do (inline/register! ch ~lang)
+       (try ~@body (finally (inline/unregister! ch)))))
+
+(deftest requiring-registers-nothing
+  ;; The plan's seventh boundary: a process-wide effect is opt-in.
+  (is (not (contains? (jolt-reader/dispatch-macros) ch))))
+
+(deftest an-m1clj-form-reads-inline
+  (with-inline :m1clj
+    (is (= '(f x) (read-string "#~f(x)")))
+    (testing "and Clojure goes on where it ended"
+      (is (= '[(f x) (+ 1 2)] (read-string "[#~f(x) (+ 1 2)]")))
+      (is (= 9 (load-string "#~defn(sq [x] *(x x)) (sq 3)"))))
+    (testing "read for evaluation, as Jolt reads"
+      (is (= 2 (load-string "#~#?(:jolt 2 :default 1)")))
+      (is (= :user/k (binding [*ns* (the-ns 'user)] (read-string "#~::k"))))
+      (is (= '(clojure.core/seq (clojure.core/concat (clojure.core/list (quote clojure.core/inc))))
+             (binding [*ns* (the-ns 'user)] (read-string "#~`inc()")))))
+    (testing "at the file's position"
+      (is (= {:line 3 :column 5} (meta (read-string "\n\n  #~f(x)")))))
+    (testing "an unfinished form is the guest's error"
+      (is (thrown-with-msg? Exception #"Unclosed" (read-string "#~f(x")))
+      (is (thrown-with-msg? Exception #"form was expected" (read-string "#~"))))))
+
+(deftest an-m2clj-form-reads-inline
+  (with-inline :m2clj
+    (is (= ''(a b) (read-string "#~(a b)")))
+    (is (= '(f x) (read-string "#~f(x)")))))
+
+(deftest unregistered-it-reads-as-before
+  ;; Before, Jolt's reader takes `~f` for a tag, though it is no symbol;
+  ;; Clojure refuses it (doc/jolt-gaps.md, JR-6). Whatever it was, it is
+  ;; that again.
+  (let [reading #(try [:ok (pr-str (read-string "#~f(x)"))]
+                      (catch Exception e [:error (ex-message e)]))
+        before (reading)]
+    (with-inline :m1clj (is (= [:ok "(f x)"] (reading))))
+    (is (not (contains? (jolt-reader/dispatch-macros) ch)))
+    (is (= before (reading)))))
+
+(deftest a-lang-with-no-inline-reader-is-refused
+  (is (thrown-with-msg? Exception #"No inline reader" (inline/register! ch :clj))))
