@@ -120,14 +120,21 @@
 
 (def ^:private writers
   "[id from to widths write-fn]. `widths` nil means the writer is flat and
-   takes no width; a formatter is also checked for idempotence."
+   takes no width; a formatter (`from` = `to`) is also checked for
+   idempotence. The `:cli-` writers are the adapters the CLI's converters
+   call, which take the CLI's opts; the library converters are the rows
+   above them."
   [[:clj-fmt   :clj   :clj   [30 80] #(clj-lang/format-clj %1 {:width %2})]
    [:to-m1clj  :clj   :m1clj nil     (fn [s _] (m1/clj->m1clj s))]
    [:to-m2clj  :clj   :m2clj nil     (fn [s _] (m2/clj->m2clj s))]
    [:m1-fmt    :m1clj :m1clj [30 80] #(m1/format-m1clj %1 {:width %2})]
    [:m1-to-clj :m1clj :clj   nil     (fn [s _] (m1/m1clj->clj s))]
    [:m2-fmt    :m2clj :m2clj [30 80] #(m2/format-m2clj %1 {:width %2})]
-   [:m2-to-clj :m2clj :clj   nil     (fn [s _] (m2/m2clj->clj s))]])
+   [:m2-to-clj :m2clj :clj   nil     (fn [s _] (m2/m2clj->clj s))]
+   [:cli-to-m1clj  :clj   :m1clj [30 80] #(m1/to-m1clj %1 {:width %2})]
+   [:cli-to-m2clj  :clj   :m2clj [30 80] #(m2/to-m2clj %1 {:width %2})]
+   [:cli-m1-to-clj :m1clj :clj   [30 80] #(m1/to-clj %1 {:width %2})]
+   [:cli-m2-to-clj :m2clj :clj   [30 80] #(m2/to-clj %1 {:width %2})]])
 
 ;; ---------------------------------------------------------------------------
 ;; Corpus tier
@@ -192,7 +199,7 @@
   (let [files       (corpus-files)
         actual      (corpus-problems files)
         expected    (set (for [[f _] corpus-known-bad
-                               id [:clj-fmt :to-m1clj :to-m2clj]]
+                               id [:clj-fmt :to-m1clj :to-m2clj :cli-to-m1clj :cli-to-m2clj]]
                            [id f]))
         unexpected  (apply dissoc actual expected)
         fixed       (set/difference expected (set (keys actual)))]
@@ -258,13 +265,13 @@
   ;; with a list in head position.
   {;; m2clj rebuilds a `quote(…)` head without what was written before its
    ;; `)`.
-   :W6  [#{:m2-fmt :to-m2clj}
+   :W6  [#{:m2-fmt :to-m2clj :cli-to-m2clj}
          (fn [{:keys [base at]}]
            (or (and (= base "quote(x)(y)") (= at 7))
                (and (= base "((quote x) y)") (= at 9))))]
    ;; A comment or `#_` written before a list head is dropped by the
    ;; converters; before a symbol head it is kept.
-   :W68 [#{:to-m1clj :to-m2clj}
+   :W68 [#{:to-m1clj :to-m2clj :cli-to-m1clj :cli-to-m2clj}
          (fn [{:keys [base at]}] (and (= base "((quote x) y)") (= at 1)))]})
 
 (defn- claimed-by
@@ -324,7 +331,7 @@
           :let [src (str (subs base 0 at) ins (subs base at))]
           :when (= base-forms (try (forms from src) (catch Throwable _ ::unreadable)))
           w (or widths [nil])
-          :let [p (problem src from to #(write % w) (some? widths))]
+          :let [p (problem src from to #(write % w) (and (some? widths) (= from to)))]
           :when p]
       (assoc p :seed seed :writer id :base base :at at :ins ins :src src :width w))))
 
