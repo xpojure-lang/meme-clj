@@ -497,6 +497,15 @@ This prevents stack overflow from deeply nested or malicious input.
 512 is generous for any real program while staying well within JVM/CLJS
 default stack sizes.
 
+The reader bounds one more thing a few bytes can ask for: the parameters of
+a `#()`. Clojure's `ArgReader` takes any `%N` that fits an `int` and builds
+`N` parameters, so `#(f %2147483647)` asks for two billion symbols. Up to
+`forms/max-arg-literal` (1000) the toolkit reads a `%N` as Clojure does,
+`%21` included, though no function compiles with more than 20; past it the
+literal is refused at its token. A fuzzer found the heap exhausted by
+`%99999999999` when there was no bound. Until W32 the bound was 20, and was
+described as Clojure's.
+
 
 ## Source-position tracking
 

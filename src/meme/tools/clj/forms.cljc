@@ -439,30 +439,59 @@
 ;; % parameter symbols. Centralizing here prevents logic drift.
 ;; ---------------------------------------------------------------------------
 
+(def max-arg-literal
+  "The highest `%N` the reader takes in a `#()`. Clojure's `ArgReader` takes
+   any `int` and builds that many parameters: `#(f %2147483647)` asks for two
+   billion symbols, and a few bytes of input exhaust the heap (a fuzzer found
+   `%99999999999`). Past this bound the toolkit refuses the literal, at its
+   token. No function compiles with more than 20 positional parameters; the
+   reader takes `%21` and above, as Clojure's does, for tooling (W32)."
+  1000)
+
+(defn- arg-literal-text
+  "The text of a symbol written with a leading `%`, or nil. Inside a `#()`
+   Clojure's `ArgReader` reads every such token, a qualified one included
+   (`%a/b`), and only those: `user/%` does not start with `%`."
+  [sym]
+  (when (symbol? sym)
+    (let [s (str sym)]
+      (when (str/starts-with? s "%") s))))
+
 (defn percent-param-type
   "If sym is a % parameter symbol, return its type: :bare, :rest, or the integer N.
    Returns nil otherwise.
 
-   A QUALIFIED symbol is never a parameter marker, however it is spelled:
-   `#(identity user/%)` reads as a zero-argument function referring to the var
-   `user/%`, and `#(a/%1)` and `#(a/%&)` likewise. Clojure's reader tests the
-   whole symbol, not its name, so a namespace ends the question."
+   The rule is `ArgReader`'s: the whole token must match
+   `%(?:(&)|([1-9][0-9]*))?`, up to `max-arg-literal`. A qualified symbol is
+   never a parameter: `#(identity user/%)` reads as a zero-argument function
+   referring to the var `user/%`, and `#(a/%1)` and `#(a/%&)` likewise."
   [sym]
-  (when (and (symbol? sym) (nil? (namespace sym)))
-    (let [n (name sym)]
-      (cond
-        (= n "%") :bare
-        (= n "%&") :rest
-        (and (str/starts-with? n "%")
-             (> (count n) 1)
-             (<= (count n) 12)  ;; host platform limit: prevents Long/parseInt overflow
-             ;; No leading zeros: Clojure rejects %01/%020 ("arg literal must be
-             ;; %, %& or %integer").
-             (re-matches #"[1-9]\d*" (subs n 1)))
-        (let [v #?(:clj (Long/parseLong (subs n 1))
-                   :cljs (js/parseInt (subs n 1) 10))]
-          (when (<= v 20) v))  ;; Clojure limits anon fn params to %1..%20
-        :else nil))))
+  (when-let [s (arg-literal-text sym)]
+    (cond
+      (= s "%") :bare
+      (= s "%&") :rest
+      :else
+      (when-let [[_ digits] (re-matches #"%([1-9][0-9]*)" s)]
+        ;; The length first: no digit string reaches a parse that overflows.
+        (when (<= (count digits) (count (str max-arg-literal)))
+          (let [v #?(:clj (Long/parseLong digits)
+                     :cljs (js/parseInt digits 10))]
+            (when (<= v max-arg-literal) v)))))))
+
+(defn invalid-percent-symbol?
+  "Return true if sym is written with a leading `%` and is no parameter:
+   `%-1`, `%foo`, `%1a`, `%01`, `%a/b`, `%1001`. Clojure refuses each in a
+   `#()` (\"arg literal must be %, %& or %integer\"); `max-arg-literal` is
+   the toolkit's own bound."
+  [sym]
+  (boolean (and (arg-literal-text sym) (nil? (percent-param-type sym)))))
+
+(defn percent-problem
+  "Why `sym`, a symbol for which `invalid-percent-symbol?` holds, is refused."
+  [sym]
+  (if (re-matches #"%[1-9][0-9]*" (str sym))
+    (str "the reader takes at most %" max-arg-literal)
+    "arg literal must be %, %& or %integer"))
 
 ;; ---------------------------------------------------------------------------
 ;; Shared anonymous function parameter utilities
@@ -471,22 +500,6 @@
 ;; used by both the parser (#() → fn) and the rewrite engine (tree → forms).
 ;; Centralizing here prevents behavioral divergence between the two paths.
 ;; ---------------------------------------------------------------------------
-
-(defn invalid-percent-symbol?
-  "Return true if sym looks like a % param but isn't valid.
-   RT3-F13: catches %-1, %foo, %1a, etc. Clojure rejects these.
-
-   Namespace-blind in the same way as `percent-param-type`, and must stay in
-   step with it: guarding only that one turns the arity bug into a false
-   REJECTION of `#(user/%foo)` and `#(a/%-1)`, which Clojure reads as ordinary
-   qualified symbols. The two predicates move together."
-  [sym]
-  (when (and (symbol? sym) (nil? (namespace sym)))
-    (let [n (name sym)]
-      (and (str/starts-with? n "%")
-           (> (count n) 1)
-           (not= n "%&")
-           (nil? (percent-param-type sym))))))
 
 (defn- walk-anon-fn-body*
   "Core walker over anonymous-function body forms. When `skip-fn?` is true a

@@ -758,12 +758,17 @@
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
                           #"Invalid % parameter"
                           (lang/m1clj->forms "#(+(%0 %1))"))))
-  (testing "%20 is valid (Clojure's max)"
+  (testing "%20 is valid"
     (is (some? (lang/m1clj->forms "#(%20)"))))
-  (testing "%21 is rejected — exceeds Clojure's limit"
+  ;; The cap was 20, called Clojure's limit; it is the compiler's, and
+  ;; Clojure's reader takes `%21` (W32). The OOM guard is
+  ;; `forms/max-arg-literal`.
+  (testing "%21 reads, as Clojure's reader reads it"
+    (is (= 21 (count (second (first (lang/m1clj->forms "#(%21)")))))))
+  (testing "past the toolkit's bound, refused"
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
-                          #"Invalid % parameter"
-                          (lang/m1clj->forms "#(%21)"))))
+                          #"Invalid % parameter: %1001 — the reader takes at most %1000"
+                          (lang/m1clj->forms "#(%1001)"))))
   (testing "%99999999999 is rejected — was OOM before cap"
     (is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
                           #"Invalid % parameter"

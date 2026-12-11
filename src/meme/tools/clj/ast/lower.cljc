@@ -464,14 +464,14 @@
         (symbol (:name node))))))
 
 (defn- ast-invalid-percent
-  "If `node` is a CljSymbol whose name looks like a `%` param but isn't
-   a valid one (`%-1`, `%foo`, `%1a`, …), return the string. Otherwise nil."
+  "If `node` is a CljSymbol written with a leading `%` that is no parameter
+   (`%-1`, `%foo`, `%1a`, `%a/b`, …), return the node. Otherwise nil."
   [node]
   (when (instance? CljSymbol node)
     (let [s (if (:ns node)
               (symbol (:ns node) (:name node))
               (symbol (:name node)))]
-      (when (forms/invalid-percent-symbol? s) (:name node)))))
+      (when (forms/invalid-percent-symbol? s) node))))
 
 (defn- walk-anon-fn-body-ast
   "Recurse through the AST under an `#()` body, calling `visit` on every
@@ -511,7 +511,7 @@
 
 (defn- find-invalid-ast-percent
   "First invalid `%`-shaped symbol encountered in `body` (within the
-   outer `#()`'s scope). Returns the string name or nil."
+   outer `#()`'s scope). Returns its node or nil."
   [body]
   (let [result (volatile! nil)]
     (walk-anon-fn-body-ast
@@ -552,8 +552,12 @@
    `(fn* …)` builds the same function the reader does."
   [n]
   (let [close-discards (nodes/discards (:close-trivia n))
+        ;; At the token, as `ArgReader` refuses it when it reads it (W32).
         _ (when-let [bad (some find-invalid-ast-percent (cons (:body n) close-discards))]
-            (errors/meme-error (str "Invalid % parameter: " bad) (:pos n)))
+            (let [sym (if (:ns bad) (symbol (:ns bad) (:name bad)) (symbol (:name bad)))]
+              (errors/meme-error (str "Invalid % parameter: " sym " — "
+                                      (forms/percent-problem sym))
+                                 (or (:pos bad) (:pos n)))))
         normalized-body (normalize-bare-percent-ast (:body n))
         params (reduce into (collect-ast-percent-params normalized-body)
                        (map collect-ast-percent-params close-discards))]

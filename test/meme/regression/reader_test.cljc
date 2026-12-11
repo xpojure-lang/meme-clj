@@ -2669,3 +2669,29 @@
        (testing "a namespaced tag without a dot in its name is a data reader's"
          (binding [*data-readers* {'foo.bar/baz (fn [v] [:reader v])}]
            (is (= [:reader 1] (eval-read "#foo.bar/baz 1"))))))))
+
+;; W32. In a `#()` the toolkit asked about a symbol's NAME, so a `%`-initial
+;; qualified symbol (`%a/b`, `%/a`, `%1/2`) was an ordinary symbol, where
+;; Clojure's `ArgReader` reads every `%`-initial token and matches the whole
+;; of it against `%(?:(&)|([1-9][0-9]*))?`. `%21` was refused, a cap called
+;; Clojure's limit — it is the compiler's; the reader takes `%21`. And every
+;; refusal pointed at the `#(`, not at the token.
+(deftest an-arg-literal-is-read-as-argreader-reads-it
+  (let [arity (fn [read src]
+                (try (count (second (read src)))
+                     (catch #?(:clj Exception :cljs :default) _ :refused)))
+        toolkit #(first (clj-parser/clj->forms %))]
+    (doseq [[src expected] [["#(f %)" 1] ["#(f %&)" 2] ["#(f %1 %&)" 3] ["#(f %20)" 20]
+                            ["#(f %21)" 21] ["#(f %3 #_%5)" 5]
+                            ["#(f user/%)" 0] ["#(f a/%1)" 0] ["#(f a/%&)" 0]
+                            ["#(f %0)" :refused] ["#(f %01)" :refused] ["#(f %a)" :refused]
+                            ["#(f %1a)" :refused] ["#(f %-1)" :refused] ["#(f %&a)" :refused]
+                            ["#(f %%)" :refused] ["#(f %:a)" :refused] ["#(f %a/b)" :refused]
+                            ["#(f %/a)" :refused] ["#(f %1/2)" :refused] ["#(f %foo/bar)" :refused]]]
+      (is (= expected (arity toolkit src)) src)
+      #?(:clj (is (= expected (arity read-string src)) (str "Clojure: " src))))
+    (testing "a refusal is at the token"
+      (doseq [[src line col] [["#(f %a/b)" 1 5] ["#(f\n   %0)" 2 4] ["#(f #_%-1 %)" 1 7]]]
+        (let [e (try (toolkit src) nil (catch #?(:clj Exception :cljs :default) e e))]
+          (is (= [line col] [(:line (ex-data e)) (:col (ex-data e))]) src)
+          (is (re-find #"arg literal must be %, %& or %integer" (ex-message e)) src))))))
