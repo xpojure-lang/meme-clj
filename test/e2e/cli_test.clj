@@ -600,9 +600,19 @@
 ;; single file's output goes; a directory input mirrors the directory.
 ;; ---------------------------------------------------------------------------
 
-(defn- delete-tree [& dirs]
-  (doseq [d dirs :let [d (io/file d)] :when (.exists d)]
-    (doseq [f (reverse (file-seq d))] (.delete ^File f))))
+(defn- symlink? [^File f]
+  (java.nio.file.Files/isSymbolicLink (.toPath f)))
+
+(defn- delete-tree
+  "Delete each directory and what it holds, removing a symbolic link rather
+   than what it leads to — a fixture may hold links out of its own tree."
+  [& dirs]
+  (letfn [(del [^File f]
+            (when (and (.isDirectory f) (not (symlink? f)))
+              (run! del (.listFiles f)))
+            (.delete f))]
+    (doseq [d dirs :let [d (io/file d)] :when (or (.exists d) (symlink? d))]
+      (del d))))
 
 (deftest transpile-keeps-the-host-extension
   (let [dir (io/file (System/getProperty "java.io.tmpdir") (str "m1clj-e2e-ext-" (System/nanoTime)))
@@ -692,3 +702,88 @@
         (is (str/includes? out "Built 1 namespace") "the .cljs output is not AOT-compiled")
         (is (.exists (io/file aot-dir "demo" "port__init.class"))))
       (finally (delete-tree src-dir (io/file src-dir "target") aot-dir)))))
+
+;; ---------------------------------------------------------------------------
+;; Symbolic links (W1, W9): a directory walk does not follow one, and
+;; neither does a delete
+;; ---------------------------------------------------------------------------
+
+(defn- link!
+  "Create the symbolic link `link` → `target` (a path relative to the link's
+   directory, as `ln -s` takes it)."
+  [link target]
+  (java.nio.file.Files/createSymbolicLink
+    (.toPath (io/file link)) (.toPath (io/file target))
+    (make-array java.nio.file.attribute.FileAttribute 0)))
+
+(defn- bb-meme-at
+  "Run `bb --config <this project> meme <args>` in `dir`, killing it after
+   `secs` seconds. Returns {:out :err :exit}, :exit :timeout if killed."
+  [dir secs & args]
+  (let [pb (ProcessBuilder. ^java.util.List
+             (into ["bb" "--config" (.getAbsolutePath (io/file "bb.edn")) "meme"] args))
+        _  (.directory pb (io/file dir))
+        p  (.start pb)
+        out (future (slurp (.getInputStream p)))
+        err (future (slurp (.getErrorStream p)))]
+    (if (.waitFor p secs java.util.concurrent.TimeUnit/SECONDS)
+      {:out @out :err @err :exit (.exitValue p)}
+      (do (.destroyForcibly p) (.waitFor p)
+          {:out "" :err "" :exit :timeout}))))
+
+(defn- fixture-dir [tag]
+  (io/file (System/getProperty "java.io.tmpdir") (str "m1clj-e2e-" tag "-" (System/nanoTime))))
+
+(deftest build-does-not-delete-through-a-symlink
+  ;; `build` empties its staging directory first. A link inside it led the
+  ;; delete into the directory it points to: `precious/` lost both files
+  ;; and its subdirectory, and the build still said `Built 1 namespace(s)`.
+  (let [root (fixture-dir "build-link")
+        proj (io/file root "proj")
+        precious (io/file root "precious")]
+    (try
+      (.mkdirs (io/file proj "src" "demo"))
+      (.mkdirs (io/file proj "target" "m1clj"))
+      (.mkdirs (io/file precious "sub"))
+      (spit (io/file proj "src" "demo" "core.m1clj") "ns(demo.core)\ndefn(f [] 1)\n")
+      (spit (io/file precious "important.txt") "keep")
+      (spit (io/file precious "sub" "also.txt") "keep")
+      (link! (io/file proj "target" "m1clj" "vendor") "../../../precious")
+      (let [{:keys [exit out err]} (bb-meme-at proj 300 "build" "src" "--out" "classes")]
+        (is (zero? exit) (str out err)))
+      (is (= "keep" (slurp (io/file precious "important.txt"))))
+      (is (= "keep" (slurp (io/file precious "sub" "also.txt"))))
+      (finally (delete-tree root)))))
+
+(deftest format-does-not-follow-a-symlink-out-of-the-tree
+  ;; `format src` rewrote a file outside `src`, reached through a link.
+  (let [root (fixture-dir "fmt-link")
+        src (io/file root "proj" "src")
+        elsewhere (io/file root "elsewhere")]
+    (try
+      (.mkdirs src)
+      (.mkdirs elsewhere)
+      (spit (io/file src "a.m1clj") "def(  a 1)\n")
+      (spit (io/file elsewhere "other.m1clj") "def(  other 1)\n")
+      (link! (io/file src "vendor") "../../elsewhere")
+      (let [{:keys [exit out err]} (bb-meme-at root 120 "format" (str src))]
+        (is (zero? exit) (str out err))
+        (is (str/includes? err (str (io/file src "vendor"))) "the link is named on stderr"))
+      (is (= "def( a 1)\n" (slurp (io/file src "a.m1clj"))) "the named tree is formatted")
+      (is (= "def(  other 1)\n" (slurp (io/file elsewhere "other.m1clj")))
+          "a file reached only through a link is not touched")
+      (finally (delete-tree root)))))
+
+(deftest a-directory-walk-ends-with-self-links
+  ;; Two links to `.` made the walk exponential, up to the OS limit on link
+  ;; depth: still running after 60 s.
+  (let [src (fixture-dir "self-link")]
+    (try
+      (.mkdirs src)
+      (spit (io/file src "a.m1clj") "def( a 1)\n")
+      (link! (io/file src "self") ".")
+      (link! (io/file src "self2") ".")
+      (let [{:keys [exit out err]} (bb-meme-at src 30 "format" "--check" (str src))]
+        (is (= 0 exit) (str out err))
+        (is (str/includes? out "1 file(s) checked") "the file is checked once, through its own path"))
+      (finally (delete-tree src)))))

@@ -34,10 +34,28 @@
 ;; File utilities
 ;; ---------------------------------------------------------------------------
 
+(defn- symlink? [^java.io.File f]
+  (java.nio.file.Files/isSymbolicLink (.toPath f)))
+
+(defn- walk-tree
+  "The regular files under the directory `dir`, and the symbolic links met on
+   the way, which are not followed. A link can lead out of the tree — then
+   `format` rewrites a file nobody named — or back into it, and two links to
+   `.` made the walk exponential. `dir` itself is taken as given, link or
+   not: it was named. Returns {:files [path …] :links [path …]}."
+  [dir]
+  (letfn [(walk [^java.io.File d]
+            (reduce (fn [acc ^java.io.File f]
+                      (cond (symlink? f)     (update acc :links conj (str f))
+                            (.isDirectory f) (merge-with into acc (walk f))
+                            (.isFile f)      (update acc :files conj (str f))
+                            :else            acc))
+                    {:files [] :links []}
+                    (.listFiles d)))]
+    (walk (io/file dir))))
+
 (defn- find-files [dir pred]
-  (->> (file-seq (io/file dir))
-       (filter #(.isFile ^java.io.File %))
-       (map str)
+  (->> (:files (walk-tree dir))
        (filter pred)
        sort))
 
@@ -86,12 +104,18 @@
 
 (defn- delete-tree!
   "Recursively delete a directory and its contents (children-first so the
-   directory itself is removed last). No-op if it doesn't exist."
+   directory itself is removed last). A symbolic link is removed, never
+   entered: `build` empties its staging directory with this, and a link
+   inside it used to take the delete into the directory it pointed to. A
+   link at `dir` itself is removed the same way. No-op if nothing is there."
   [dir]
-  (let [f (io/file dir)]
-    (when (.exists f)
-      (doseq [child (reverse (file-seq f))]
-        (.delete ^java.io.File child)))))
+  (letfn [(del [^java.io.File f]
+            (when (and (.isDirectory f) (not (symlink? f)))
+              (run! del (.listFiles f)))
+            (.delete f))]
+    (let [f (io/file dir)]
+      (when (or (.exists f) (symlink? f))
+        (del f)))))
 
 (defn- lang-file-pred
   "Predicate matching files whose extension belongs to `lang-map`.
@@ -182,9 +206,26 @@
                       " (re-run with --lang, or one lang at a time):"))
         (doseq [p skipped] (println (str "  " p)))))))
 
+(defn- warn-skipped-links!
+  "Name the symbolic links a directory walk did not follow, so a file left
+   out that way is not left out silently. A link named on the command line
+   is not among them: it is taken as given."
+  [inputs]
+  (let [links (->> inputs
+                   (filter #(.isDirectory (io/file %)))
+                   (mapcat #(:links (walk-tree %)))
+                   distinct
+                   sort)]
+    (when (seq links)
+      (binding [*out* *err*]
+        (println (str "Note: did not follow " (count links) " symbolic link(s)"
+                      " (name a link's target to include it):"))
+        (doseq [p links] (println (str "  " p)))))))
+
 (defn- process-files [{:keys [inputs pred transform output-fn stdout check verb
                               warn-skipped?]}]
   (let [expanded (distinct-by-canonical-path (expand-inputs inputs pred))]
+    (warn-skipped-links! inputs)
     (when warn-skipped? (warn-skipped-guest-files! inputs pred))
     (when (empty? expanded)
       (println "No matching files found.")
@@ -607,6 +648,7 @@
           to-clj-fn (:to-clj l)
           expanded (distinct-by-canonical-path
                      (expand-inputs inputs (lang-file-pred l)))
+          _ (warn-skipped-links! inputs)
           ;; Find the common root of all inputs to compute relative paths
           roots (mapv input-root inputs)]
       (when (empty? expanded)
@@ -714,9 +756,9 @@
     (let [stage (io/file stage-dir)
           ;; What the JVM loads: `.clj` and `.cljc`. A `.cljs` output is
           ;; ClojureScript's to compile, not ours (H8).
-          clj-files (filter #(and (.isFile ^java.io.File %)
-                                  (re-find #"\.cljc?$" (.getName ^java.io.File %)))
-                            (file-seq stage))
+          clj-files (->> (:files (walk-tree stage))
+                         (map io/file)
+                         (filter #(re-find #"\.cljc?$" (.getName ^java.io.File %))))
           nses (keep ns-of-clj-file clj-files)]
       (when (empty? nses)
         (println "No compilable namespaces found in" stage-dir)
