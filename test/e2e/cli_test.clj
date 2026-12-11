@@ -1,6 +1,6 @@
 (ns e2e.cli-test
   "End-to-end CLI tests. Shells out to `bb meme` and asserts output."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [clojure.java.io :as io]
             [clojure.string :as str])
   (:import [java.io File]))
@@ -785,5 +785,58 @@
       (link! (io/file src "self2") ".")
       (let [{:keys [exit out err]} (bb-meme-at src 30 "format" "--check" (str src))]
         (is (= 0 exit) (str out err))
-        (is (str/includes? out "1 file(s) checked") "the file is checked once, through its own path"))
+        (is (re-find #"(?m)^1 file\(s\) checked" out) "the file is checked once, through its own path")
+        (is (not (str/includes? err "did not follow"))
+            "a link back into the tree leaves nothing out, so it is not named"))
       (finally (delete-tree src)))))
+
+(deftest the-links-note-names-only-what-the-run-left-out
+  ;; The note named a link to a directory the same run read, and links to
+  ;; files no command would have read (`README.md` in a `.m1clj` run).
+  (let [root (fixture-dir "link-note")
+        src (io/file root "src")
+        shared (io/file root "shared")]
+    (try
+      (.mkdirs (io/file src "sub"))
+      (.mkdirs shared)
+      (spit (io/file src "a.m1clj") "def( a 1)\n")
+      (spit (io/file shared "s.m1clj") "def( s 1)\n")
+      (spit (io/file root "README.md") "readme\n")
+      (link! (io/file src "dirlink") "../shared")
+      (link! (io/file src "s.m1clj") "../shared/s.m1clj")
+      (link! (io/file src "readme") "../README.md")
+      (link! (io/file src "inside") "sub")
+      (testing "a link out of the tree, to a directory or a matching file, is named"
+        (let [{:keys [exit out err]} (bb-meme-at root 120 "format" "--check" (str src))]
+          (is (zero? exit) (str out err))
+          (is (str/includes? err (str (io/file src "dirlink"))))
+          (is (str/includes? err (str (io/file src "s.m1clj"))))
+          (is (str/includes? err "2 symbolic link(s)") err)))
+      (testing "a link whose target the run reads is not"
+        ;; `src/dirlink` named reads `shared/`, which holds the target of
+        ;; the file link too: nothing is left out.
+        (let [{:keys [exit out err]} (bb-meme-at root 120 "format" "--check" (str src)
+                                                 (str (io/file src "dirlink")))]
+          (is (zero? exit) (str out err))
+          (is (re-find #"(?m)^2 file\(s\) checked" out) out)
+          (is (not (str/includes? err "did not follow")) err)))
+      (finally (delete-tree root)))))
+
+(deftest an-unreadable-directory-fails-the-run
+  ;; A directory the walk could not list was skipped without a word: a
+  ;; `format --check` gate passed having checked none of it.
+  (let [src (fixture-dir "locked")
+        locked (io/file src "locked")]
+    (try
+      (.mkdirs locked)
+      (spit (io/file src "a.m1clj") "def( a 1)\n")
+      (spit (io/file locked "b.m1clj") "def(  b 1)\n")
+      (.setReadable locked false false)
+      (when-not (.canRead locked) ; root reads everything; nothing to test then
+        (let [{:keys [exit out err]} (bb-meme-at src 120 "format" "--check" (str src))]
+          (is (= 1 exit) (str out err))
+          (is (str/includes? err (str "Cannot read directory: " locked)) err)
+          (is (str/includes? out "1 unreadable directory") out)))
+      (finally
+        (.setReadable locked true false)
+        (delete-tree src)))))

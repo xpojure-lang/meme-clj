@@ -42,29 +42,39 @@
    the way, which are not followed. A link can lead out of the tree — then
    `format` rewrites a file nobody named — or back into it, and two links to
    `.` made the walk exponential. `dir` itself is taken as given, link or
-   not: it was named. Returns {:files [path …] :links [path …]}."
+   not: it was named. A directory whose entries cannot be listed is
+   unreadable. Returns {:files [path …] :links [path …] :unreadable [path …]}."
   [dir]
   (letfn [(walk [^java.io.File d]
-            (reduce (fn [acc ^java.io.File f]
-                      (cond (symlink? f)     (update acc :links conj (str f))
-                            (.isDirectory f) (merge-with into acc (walk f))
-                            (.isFile f)      (update acc :files conj (str f))
-                            :else            acc))
-                    {:files [] :links []}
-                    (.listFiles d)))]
+            (if-let [entries (.listFiles d)]
+              (reduce (fn [acc ^java.io.File f]
+                        (cond (symlink? f)     (update acc :links conj (str f))
+                              (.isDirectory f) (merge-with into acc (walk f))
+                              (.isFile f)      (update acc :files conj (str f))
+                              :else            acc))
+                      {:files [] :links [] :unreadable []}
+                      entries)
+              {:files [] :links [] :unreadable [(str d)]}))]
     (walk (io/file dir))))
 
-(defn- find-files [dir pred]
-  (->> (:files (walk-tree dir))
-       (filter pred)
-       sort))
+(defn- scan-inputs
+  "What a run over `inputs` reads: {:files :links :unreadable}. A file named
+   on the command line is taken when `pred` keeps it; a directory is walked,
+   its files kept by `pred` and sorted."
+  [inputs pred]
+  (reduce (fn [acc path]
+            (if (.isDirectory (io/file path))
+              (let [{:keys [files links unreadable]} (walk-tree path)]
+                (-> acc
+                    (update :files into (sort (filter pred files)))
+                    (update :links into links)
+                    (update :unreadable into unreadable)))
+              (cond-> acc (pred path) (update :files conj path))))
+          {:files [] :links [] :unreadable []}
+          inputs))
 
 (defn- expand-inputs [inputs pred]
-  (mapcat (fn [path]
-            (if (.isDirectory (io/file path))
-              (find-files path pred)
-              (if (pred path) [path] [])))
-          inputs))
+  (:files (scan-inputs inputs pred)))
 
 (defn- clj-file? [path] (boolean (re-find #"\.clj[cdsx]?$" path)))
 
@@ -206,26 +216,41 @@
                       " (re-run with --lang, or one lang at a time):"))
         (doseq [p skipped] (println (str "  " p)))))))
 
-(defn- warn-skipped-links!
-  "Name the symbolic links a directory walk did not follow, so a file left
-   out that way is not left out silently. A link named on the command line
-   is not among them: it is taken as given."
-  [inputs]
-  (let [links (->> inputs
-                   (filter #(.isDirectory (io/file %)))
-                   (mapcat #(:links (walk-tree %)))
-                   distinct
-                   sort)]
-    (when (seq links)
-      (binding [*out* *err*]
+(defn- report-walk!
+  "Say on stderr what a directory walk left out, so nothing is left out
+   silently. A symbolic link the walk did not follow is named when it could
+   have held input — a directory, or a file `pred` keeps — and the run does
+   not read its target anyway: a link to a directory named on the command
+   line, or to one inside the tree, leaves nothing out. A directory that
+   cannot be listed is an error. Returns how many there were."
+  [inputs pred {:keys [links unreadable]}]
+  (let [sep     java.io.File/separator
+        read    (mapv canonical inputs)
+        covered? (fn [link]
+                   (let [c (canonical link)]
+                     (some #(or (= c %) (str/starts-with? c (str % sep))) read)))
+        links   (->> links
+                     distinct
+                     (remove covered?)
+                     (filter #(or (.isDirectory (io/file %)) (pred %)))
+                     sort)]
+    (binding [*out* *err*]
+      (when (seq links)
         (println (str "Note: did not follow " (count links) " symbolic link(s)"
                       " (name a link's target to include it):"))
-        (doseq [p links] (println (str "  " p)))))))
+        (doseq [p links] (println (str "  " p))))
+      (doseq [d (distinct unreadable)]
+        (println (str "Cannot read directory: " d))))
+    (count (distinct unreadable))))
+
+(defn- unreadable-note [n]
+  (when (pos? n) (str ", " n " unreadable director" (if (= 1 n) "y" "ies"))))
 
 (defn- process-files [{:keys [inputs pred transform output-fn stdout check verb
                               warn-skipped?]}]
-  (let [expanded (distinct-by-canonical-path (expand-inputs inputs pred))]
-    (warn-skipped-links! inputs)
+  (let [scan       (scan-inputs inputs pred)
+        expanded   (distinct-by-canonical-path (:files scan))
+        unreadable (report-walk! inputs pred scan)]
     (when warn-skipped? (warn-skipped-guest-files! inputs pred))
     (when (empty? expanded)
       (println "No matching files found.")
@@ -291,10 +316,12 @@
                         (if (pos? dirty)
                           (str ", " dirty " would be reformatted")
                           ", all canonical")
-                        (when (pos? failed) (str ", " failed " failed")))
+                        (when (pos? failed) (str ", " failed " failed"))
+                        (unreadable-note unreadable))
                    (str total " file(s), " (- total failed) " " verb
-                        (when (pos? failed) (str ", " failed " failed"))))))
-      (when (pos? (+ failed dirty)) (cli-exit! 1)))))
+                        (when (pos? failed) (str ", " failed " failed"))
+                        (unreadable-note unreadable)))))
+      (when (pos? (+ failed dirty unreadable)) (cli-exit! 1)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Lang resolution
@@ -646,9 +673,9 @@
     (let [[lang-name l] (get-lang lang nil)
           _ (registry/check-support l lang-name :to-clj)
           to-clj-fn (:to-clj l)
-          expanded (distinct-by-canonical-path
-                     (expand-inputs inputs (lang-file-pred l)))
-          _ (warn-skipped-links! inputs)
+          scan (scan-inputs inputs (lang-file-pred l))
+          expanded (distinct-by-canonical-path (:files scan))
+          unreadable (report-walk! inputs (lang-file-pred l) scan)
           ;; Find the common root of all inputs to compute relative paths
           roots (mapv input-root inputs)]
       (when (empty? expanded)
@@ -716,8 +743,9 @@
             failed (count (filter #{:fail} results))]
         (println)
         (println (str total " file(s) transpiled to " out-dir
-                      (when (pos? failed) (str ", " failed " failed"))))
-        (when (pos? failed) (cli-exit! 1))))))
+                      (when (pos? failed) (str ", " failed " failed"))
+                      (unreadable-note unreadable)))
+        (when (pos? (+ failed unreadable)) (cli-exit! 1))))))
 
 (defn- ns-of-clj-file
   "Read the first `(ns ...)` form from a .clj or .cljc file, return its symbol."
