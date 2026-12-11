@@ -50,6 +50,41 @@
 
 
 
+(defn- scan-step
+  "Carry `scan` — `{:depth :in}`, nil at the start — over `text`, by the
+   lexical rules every Clojure surface shares: `;` and `#!` comment to the
+   end of the line; a string or regex runs to an unescaped `\"`; a `\\`
+   outside them takes the next character as a char literal. `:depth` counts
+   open delimiters of any kind, so a mismatch reads as closed and the reader
+   decides."
+  [scan ^String text]
+  (let [n (count text)]
+    (loop [i 0, depth (:depth scan 0), in (:in scan)]
+      (if (>= i n)
+        {:depth depth :in in}
+        (let [c (.charAt text i)]
+          (case in
+            :comment (recur (inc i) depth (when-not (= c \newline) :comment))
+            :string  (recur (inc i) depth (case c \\ :escape \" nil :string))
+            :escape  (recur (inc i) depth :string)
+            :char    (recur (inc i) depth nil)
+            (case c
+              \; (recur (inc i) depth :comment)
+              \" (recur (inc i) depth :string)
+              \\ (recur (inc i) depth :char)
+              (\( \[ \{) (recur (inc i) (inc depth) nil)
+              (\) \] \}) (recur (inc i) (dec depth) nil)
+              \# (if (and (< (inc i) n) (= \! (.charAt text (inc i))))
+                   (recur (+ i 2) depth :comment)
+                   (recur (inc i) depth nil))
+              (recur (inc i) depth nil))))))))
+
+(defn- scan-open?
+  "Can the input scanned not be complete? Only an open delimiter or string
+   says so."
+  [{:keys [depth in]}]
+  (boolean (or (pos? depth) (#{:string :escape} in))))
+
 (defn start
   "Start a Clojure-surface REPL.
 
@@ -89,6 +124,8 @@
                                  clj-run/default-resolve-symbol)))]
     (repl/start {:split-units split-units
                  :prepare-unit prepare-unit
+                 :scan-step scan-step
+                 :scan-open? scan-open?
                  :expand-forms expand-fn
                  :format-error (fn [e input] (errors/format-error e input))
                  :eval (:eval opts)

@@ -537,3 +537,45 @@
   (let [{:keys [err]} (user-session ["+(1 1/)" "throw(*e)"])]
     (is (= 2 (count (re-seq #"1 \| \+\(1 1/\)" err))) err)
     (is (not (str/includes? err "1 | throw(*e)")))))
+
+;; ---------------------------------------------------------------------------
+;; W35: the REPL re-split the whole input and prepared its unfinished last
+;; unit again on every line, so a form of n lines cost n² — 500 lines took
+;; 28.7 s on Babashka, 0.27 s as a file. It tracks open delimiters and
+;; strings line by line now, and splits and prepares again only when the form
+;; may be complete. Counted, not timed.
+;; ---------------------------------------------------------------------------
+
+(deftest a-long-form-is-prepared-a-bounded-number-of-times
+  (let [splits (atom 0)
+        prepares (atom 0)
+        real-split clj-run/split-units
+        real-read clj-run/read-unit
+        lines (concat ["count([" ] (repeat 498 "1 \"a(\" \\( ;; ]")
+                      ["])"])]
+    (with-redefs [clj-run/split-units (fn [& args] (swap! splits inc) (apply real-split args))
+                  clj-run/read-unit (fn [& args] (swap! prepares inc) (apply real-read args))]
+      (let [{:keys [out err]} (session lines)]
+        (is (str/includes? out "1494") (str out err))
+        (is (= "" err))))
+    (is (<= @prepares 3) (str @prepares " preparations for 500 lines"))
+    (is (<= @splits 3) (str @splits " splits for 500 lines"))))
+
+(deftest an-error-in-the-first-line-of-a-form-is-still-shown-at-once
+  ;; The unfinished unit is prepared once, when it first appears, so an error
+  ;; on that line is reported before another line is read, as the host's
+  ;; REPL reports it.
+  (let [{:keys [out err]} (session ["[1 2 ::]" "+(1 2)"])]
+    (is (str/includes? err "Invalid") err)
+    (is (str/includes? out "3") out))
+  (let [read (atom 0)
+        lines ["[1 2 #<" "3]" "+(1 1)"]
+        rl (let [remaining (atom lines)]
+             (fn [] (swap! read inc) (let [x (first @remaining)] (swap! remaining rest) x)))
+        out (java.io.StringWriter.)
+        err (java.io.StringWriter.)]
+    (binding [*out* out *err* err]
+      (clj-repl/start {:grammar grammar/grammar :banner nil :install-loader? false
+                       :read-line rl}))
+    (is (not (str/blank? (str err))) "an error was reported")
+    (is (str/includes? (str out) "2") (str out))))

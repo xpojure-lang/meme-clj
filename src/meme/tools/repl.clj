@@ -68,15 +68,26 @@
 ;;   :prompted? the loop has printed a prompt nothing has answered yet
 ;;   :read-error the last error raised here, so `:caught` can tell it from
 ;;              an evaluation error; :error-input is the input it was in
+;;   :scan      what the guest's `:scan-step` has made of the input so far
+;;   :pending   the error the unfinished last unit gave when it was prepared
 ;;
 ;; A unit that was prepared is closed: appending a line cannot change where
 ;; it ends, only the last, unfinished unit can move. So `:i` survives a
 ;; re-split, and each unit is prepared exactly once however many lines the
 ;; input spans.
+;;
+;; The unfinished last unit is prepared once, when it first appears, so an
+;; error on that line is shown at once, as the host's REPL shows it. Then,
+;; while the guest's scan says something is still open — a delimiter, a
+;; string — a line is only appended: nothing before the last unit can
+;; change, and the last unit cannot be finished. Re-splitting and preparing
+;; it on every line made a form of n lines cost n² (500 lines: 28.7 s on
+;; Babashka). Without a scan the input is split, and the last unit
+;; prepared, on every line.
 
 (def ^:private fresh
   {:lines [] :input "" :units [] :i 0 :forms [] :prompted? false
-   :read-error nil :error-input nil})
+   :read-error nil :error-input nil :scan nil :pending nil})
 
 (defn- drained?
   "Nothing of the current input is left to read or to hand over."
@@ -84,9 +95,9 @@
   (and (empty? forms) (>= i (count units))))
 
 (defn- guest-read
-  [{:keys [read-line-fn split-units prepare-unit reader-opts]} state]
+  [{:keys [read-line-fn split-units prepare-unit reader-opts scan-step scan-open?]} state]
   (letfn [(abandon! []
-            (swap! state merge (select-keys fresh [:lines :units :i :forms])))
+            (swap! state merge (select-keys fresh [:lines :units :i :forms :scan :pending])))
           (fail! [e]
             ;; With the input it was read from: the error may be shown again
             ;; later — `throw(*e)` — when the input is another (P4-R11).
@@ -94,18 +105,24 @@
             (throw e))
           (add-line!
             ;; Append a line and re-split. Returns nil, or the error that says
-            ;; the text cannot be split yet; throws what the splitter refuses,
-            ;; abandoning the input.
+            ;; the text cannot be split yet, or is still unfinished; throws
+            ;; what the splitter refuses, abandoning the input.
             [line]
-            (let [lines (conj (:lines @state) line)
+            (let [{old-lines :lines old-scan :scan pending :pending} @state
+                  lines (conj old-lines line)
                   input (str/join "\n" lines)
-                  split (try {:units (vec (split-units input reader-opts))}
-                             (catch Throwable e {:error e}))]
-              (swap! state assoc :lines lines :input input)
-              (cond
-                (:units split) (do (swap! state assoc :units (:units split)) nil)
-                (incomplete? (:error split)) (:error split)
-                :else (do (abandon!) (fail! (:error split))))))
+                  scan (when scan-step
+                         (scan-step old-scan (if (seq old-lines) (str "\n" line) line)))]
+              (swap! state assoc :lines lines :input input :scan scan)
+              (if (and pending scan-step (scan-open? scan))
+                ;; Still open: the last unit is unfinished as it was.
+                pending
+                (let [split (try {:units (vec (split-units input reader-opts))}
+                                 (catch Throwable e {:error e}))]
+                  (cond
+                    (:units split) (do (swap! state assoc :units (:units split) :pending nil) nil)
+                    (incomplete? (:error split)) (:error split)
+                    :else (do (abandon!) (fail! (:error split))))))))
           (continue!
             ;; The input is unfinished — `e` says how: take lines until it
             ;; splits. When there are no more, the input ends inside a form,
@@ -133,7 +150,9 @@
                     (recur))
 
                 (incomplete? (:error r))
-                (do (continue! (:error r)) (recur))
+                (do (swap! state assoc :pending (:error r))
+                    (continue! (:error r))
+                    (recur))
 
                 ;; This unit is wrong; the ones after it are still read, as
                 ;; the host's REPL reads on after a reader error.
@@ -191,6 +210,13 @@
      :banner        — banner string
      :reader-opts   — opts passed to the injected operations
      :prelude       — forms to eval before the first prompt
+     :scan-step     — optional (fn [scan text] → scan), `scan` nil at the
+                      start of an input: what is open after `text`, the
+                      input so far being carried across lines
+     :scan-open?    — with :scan-step: (fn [scan] → bool), true only when
+                      the input cannot be complete — an unclosed delimiter
+                      or string. Never true when it could be: the loop then
+                      waits for a line it does not need
 
    From the host, as in any `clojure.main/repl`: `*1`, `*2`, `*3` and `*e`;
    a frame of thread bindings, so an `ns` or a `set!(*warn-on-reflection* …)`
@@ -220,7 +246,9 @@
                          :prepare-unit (or (:prepare-unit opts)
                                            (fn [unit ropts]
                                              (expand-fn (:forms (run-fn unit ropts)) ropts)))
-                         :reader-opts reader-opts}
+                         :reader-opts reader-opts
+                         :scan-step (:scan-step opts)
+                         :scan-open? (:scan-open? opts)}
                         state)
       :need-prompt #(drained? @state)
       :prompt (fn []
