@@ -547,7 +547,17 @@
          :pred      run-pred
          :transform (fn [src path] ((cmd (second (lang-for path))) src lopts))
          :out-path  (if output-fn
-                      (fn [path _] (output-fn (second (lang-for path)) path))
+                      ;; A converter does not write over its input. A file
+                      ;; already in the language it converts to — a `.clj`
+                      ;; under `to-clj` — has itself as its output path.
+                      (fn [path _]
+                        (let [o (output-fn (second (lang-for path)) path)]
+                          (when (and (not stdout) (not check)
+                                     (= (canonical o) (canonical path)))
+                            (throw (ex-info (str path " is already in the language it would be"
+                                                 " converted to; it is left as it is")
+                                            {:path path})))
+                          o))
                       (fn [path _] path))
          :stdout    stdout
          :check     check

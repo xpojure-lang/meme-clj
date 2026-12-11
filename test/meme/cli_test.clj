@@ -1176,6 +1176,32 @@
       (finally (doseq [f (reverse (file-seq src))] (.delete ^File f))))))
 
 ;; ---------------------------------------------------------------------------
+;; Phase D review 5. W38 reads a named `.clj` file by clj-lang, whose
+;; `:to-clj` is `format-clj`, and a `.clj` file's host path is itself: `to-clj
+;; core.m1clj plain.clj` rewrote the user's Clojure in place, its layout
+;; gone. A converter does not write over its input.
+;; ---------------------------------------------------------------------------
+
+(deftest a-converter-does-not-write-over-its-input
+  (let [d (temp-dir "m1clj-d5")
+        b (io/file d "b.m1clj")
+        plain (io/file d "plain.clj")
+        layout "(defn p []   ; my layout\n  1)\n"]
+    (try
+      (spit b "def(y 2)\n")
+      (spit plain layout)
+      (let [r (cli-run cli/to-clj {:files [(str b) (str plain)]})]
+        (is (= 1 (:exit r)) (pr-str r))
+        (is (str/includes? (:err r) (str plain)) (:err r))
+        (is (= layout (slurp plain)) "the input is as it was")
+        (is (= "(def y 2)\n" (slurp (io/file d "b.clj"))) "the other file is converted"))
+      (testing "with --stdout nothing is written over"
+        (let [r (cli-run cli/to-clj {:files [(str plain)] :stdout true})]
+          (is (nil? (:exit r)) (pr-str r))
+          (is (= layout (slurp plain)))))
+      (finally (doseq [f (reverse (file-seq d))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
 ;; W43: usage text and errors went to stdout, so `meme to-clj --stdout … >
 ;; out.clj` could leave an error message where the output was expected, and a
 ;; caller reading stdout took it for output. They go to stderr; stdout keeps
