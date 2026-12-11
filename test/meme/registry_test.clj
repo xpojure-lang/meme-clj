@@ -398,3 +398,41 @@
       (is (= "a/b.hxs"  (registry/guest-path l "a/b.cljs"))))
     (testing "it is metadata, not a command"
       (is (not (some #{:host-extensions} (registry/command-keys l)))))))
+
+;; ---------------------------------------------------------------------------
+;; W45: `register-builtin!` checked nothing, so registration depended on
+;; order. A user lang registered before a built-in's api loaded claimed the
+;; built-in's extension, `register!`'s guard passed because the built-in was
+;; not there yet, and the built-in then registered beside it. Two langs held
+;; `.m1clj`, and extension lookup went to whichever came first: the user
+;; lang's. Registering an extension another lang holds throws now, naming
+;; both, in either order.
+;; ---------------------------------------------------------------------------
+
+(def ^:private registry-atom @#'registry/registry)
+
+(deftest an-extension-another-lang-holds-cannot-be-registered
+  (let [saved @registry-atom
+        m1clj (get saved :m1clj)]
+    (try
+      (swap! registry-atom dissoc :m1clj)
+      (registry/register! :early {:extensions [".m1clj"] :to-clj (fn [s _] s)})
+      (let [e (try (registry/register-builtin! :m1clj m1clj) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (some? e) "the built-in registered beside the user lang")
+        (when e
+          (is (re-find #":m1clj" (ex-message e)) (ex-message e))
+          (is (re-find #":early" (ex-message e)) (ex-message e))
+          (is (= ".m1clj" (:extension (ex-data e))))))
+      (is (= :early (first (registry/resolve-by-extension "a.m1clj")))
+          "a refused registration changes nothing")
+      (finally (reset! registry-atom saved)))))
+
+(deftest a-built-in-registers-again-under-its-own-name
+  ;; Reloading a guest's api ns registers it again; its own extensions are
+  ;; no collision.
+  (let [saved @registry-atom]
+    (try
+      (registry/register-builtin! :m1clj (get saved :m1clj))
+      (is (= :m1clj (first (registry/resolve-by-extension "a.m1clj"))))
+      (finally (reset! registry-atom saved)))))

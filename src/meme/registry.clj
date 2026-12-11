@@ -81,14 +81,39 @@
         (cond-> (:host-extensions m)
           (update :host-extensions #(into {} (map (fn [[g h]] [(dotted g) (dotted h)])) %))))))
 
+(defn- extension-holder
+  "The lang in `snapshot`, other than `lang-name`, that holds `ext`; nil when
+   none does."
+  [snapshot lang-name ext]
+  (some (fn [[n l]] (when (and (not= n lang-name) (some #{ext} (:extensions l))) n))
+        snapshot))
+
+(defn- refuse-held-extensions!
+  "Throws, naming both langs, when another lang in `snapshot` holds one of
+   `lang`'s extensions."
+  [snapshot lang-name lang]
+  (doseq [ext (:extensions lang)]
+    (when-let [holder (extension-holder snapshot lang-name ext)]
+      (throw (ex-info (str "Cannot register lang " (pr-str lang-name)
+                           " — extension " ext " already claimed by "
+                           (pr-str holder))
+                      {:lang lang-name :extension ext :existing holder})))))
+
 (defn register-builtin!
   "Register a built-in language. Called at ns-load time from each lang's
    own api namespace — the registry itself imports no langs.  User langs
    should use `register!` instead, which validates and guards against
-   built-in overrides."
+   built-in overrides.
+
+   An extension another lang holds is refused, naming both, as `register!`
+   refuses one. Without the check registration depended on order: a user
+   lang registered before a built-in's api loaded kept the built-in's
+   extension, since `register!` had no built-in to check against yet."
   [lang-name lang-map]
-  (swap! registry assoc lang-name
-         (vary-meta (normalize-extensions lang-map) assoc :builtin? true)))
+  (let [lang (vary-meta (normalize-extensions lang-map) assoc :builtin? true)]
+    (swap! registry (fn [snapshot]
+                      (refuse-held-extensions! snapshot lang-name lang)
+                      (assoc snapshot lang-name lang)))))
 
 (def default-lang "The default lang used when none is specified." :m1clj)
 
@@ -219,15 +244,8 @@
       (when (reserved ext)
         (throw (ex-info (str "Cannot register lang " (pr-str lang-name)
                              " — extension " ext " is reserved for built-in langs")
-                        {:lang lang-name :extension ext})))
-      (doseq [[existing-name existing-lang] snapshot]
-        (when (and (not= existing-name lang-name)
-                   (some #{ext} (:extensions existing-lang)))
-          (throw (ex-info (str "Cannot register lang " (pr-str lang-name)
-                               " — extension " ext " already claimed by "
-                               (pr-str existing-name))
-                          {:lang lang-name :extension ext
-                           :existing existing-name})))))))
+                        {:lang lang-name :extension ext}))))
+    (refuse-held-extensions! snapshot lang-name resolved)))
 
 (defn register!
   "Register a user lang at runtime. config is an EDN-style map — symbols

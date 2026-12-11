@@ -775,6 +775,8 @@ Register a built-in lang with a pre-resolved `lang-map`.  Called at ns-load time
 
 Then the host app (e.g. `meme.cli`) explicitly `(:require [my-lang.api])` — the require side-effects the registration.  The lang is then available via `registry/resolve-lang` and `registry/resolve-by-extension`.
 
+An extension another lang already holds is refused with an `ex-info` naming both langs, as `register!` refuses one, so loading an api namespace whose extension a user lang took first throws. Registering the same lang again under its own name is not a collision.
+
 Tags the lang with `:builtin? true` metadata so `register!` can refuse user attempts to shadow it.
 
 ### register!
