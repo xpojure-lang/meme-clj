@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest testing is]]
             [meme.tools.clj.forms]
             [meme.tools.clj.parser.api :as clj-parser]
+            [meme.tools.clj.ast.lower :as ast-lower]
             [meme.tools.clj.resolve]))
 
 (deftest parse-string-produces-lossless-cst
@@ -58,10 +59,10 @@
   ;; number token (the Jolt guest's digit separators). Without it, the
   ;; token is Clojure's, and that is refused.
   (let [ungrouped (fn [raw _loc]
-                    (meme.tools.clj.forms/->CljRaw
-                     (meme.tools.clj.resolve/resolve-number
-                      (clojure.string/replace raw "_" "") nil)
-                     raw))]
+                    (let [v (meme.tools.clj.resolve/resolve-number
+                             (clojure.string/replace raw "_" "") nil)]
+                      (meme.tools.clj.forms/->CljRaw
+                       (if (meme.tools.clj.forms/raw? v) (:value v) v) raw)))]
     (is (thrown? #?(:clj Exception :cljs :default) (clj-parser/clj->forms "1_000")))
     (testing "the value for eval, the spelling for tooling"
       (is (= [1000] (clj-parser/clj->forms "1_000" {:mode :eval :resolve-number ungrouped})))
@@ -73,4 +74,13 @@
     (testing "every number token, inside a form and as a map key"
       (is (= ['(f 1000 [2000]) {3000 :k}]
              (clj-parser/clj->forms "(f 1_000 [2_000]) {3_000 :k}"
-                                    {:mode :eval :resolve-number ungrouped}))))))
+                                    {:mode :eval :resolve-number ungrouped}))))
+    (testing "an AST read with it lowers to eval forms without it: they take the value"
+      ;; Lowering read the spelling again in every mode, with Clojure's
+      ;; reader unless the opts named the guest's, so a caller lowering a
+      ;; guest's AST with opts of its own was refused `1_000`.
+      (let [ast (clj-parser/clj->ast "[1_000 0xFF]" {:resolve-number ungrouped})]
+        (is (= [[1000 255]] (ast-lower/ast->forms ast {:mode :eval})))
+        (testing "tooling forms keep the notation, so they read it with the guest's reader"
+          (is (= "1_000" (:raw (ffirst (ast-lower/ast->forms
+                                         ast {:resolve-number ungrouped}))))))))))

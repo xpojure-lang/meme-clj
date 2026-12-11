@@ -305,12 +305,15 @@
 
 (defn- lower-number
   "The number; in a tooling form, with its notation when the value does not
-   show it (`0xFF`, `1e3`, and on ClojureScript `1N`, `1/2`…). The
-   spelling is read by the reader that built the node: the guest's
-   `:resolve-number`, if it has one."
+   show it (`0xFF`, `1e3`, and on ClojureScript `1N`, `1/2`…). Only that
+   reads the spelling again, so only tooling lowering needs the reader that
+   built the node: the guest's `:resolve-number`, if it has one. Eval forms
+   take the value."
   [n opts]
-  (let [v ((or (:resolve-number opts) resolve/resolve-number) (:raw n) (:pos n))]
-    (if (and (forms/raw? v) (not (eval-mode? opts))) v (:value n))))
+  (if (eval-mode? opts)
+    (:value n)
+    (let [v ((or (:resolve-number opts) resolve/resolve-number) (:raw n) (:pos n))]
+      (if (forms/raw? v) v (:value n)))))
 
 (defn- lower-string [n opts]
   ;; A string written with a `\u` or octal escape holds a `CljRaw`.
@@ -796,7 +799,12 @@
 
   The discards after the last form are lowered for their errors and then
   dropped, and :trailing-ws metadata is attached when the root carries
-  trailing trivia."
+  trailing trivia.
+
+  Tooling forms keep a number's notation, read again from its spelling: an
+  AST read with a guest's `:resolve-number` (the Jolt guest's digit
+  separators) lowers to them only with the same in `opts`. Eval forms take
+  the value."
   ([root] (ast->forms root nil))
   ([root opts]
    (let [opts (prepare opts)

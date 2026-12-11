@@ -73,6 +73,12 @@
    a separator keeps its spelling on the `CljNumber`, and `#$\"…\"` or a
    declared dispatch macro is a `CljTagged` whose tag is its character.
 
+   `jolt->forms` reads and lowers. To lower the AST yourself
+   (`meme.tools.clj.ast.lower/ast->forms`): eval forms need nothing of the
+   guest's, but tooling forms keep a number's notation, which takes the
+   guest's reader, `:resolve-number jolt-lang.numbers/resolve-number`.
+   Without it, `1_000` is Clojure's, and refused.
+
    opts keys:
      :dispatch-macros  — `{char tier}`, the reader macros the source's
                          program registers beyond Jolt's `#$`; tier
