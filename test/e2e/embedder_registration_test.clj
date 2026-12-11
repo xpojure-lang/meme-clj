@@ -141,6 +141,10 @@
       (spit f source))
     (.getPath root)))
 
+(defn- delete-tree [^File f]
+  (when (.isDirectory f) (run! delete-tree (.listFiles f)))
+  (.delete f))
+
 (deftest a-guest-load-does-not-deadlock-with-a-concurrent-require
   ;; The lang map's `:run` used to deref a `delay` over `requiring-resolve`.
   ;; Thread B, inside `requiring-resolve` (so holding `RT/REQUIRE_LOCK`),
@@ -165,6 +169,7 @@
                       "          (let [r (deref b 10000 :timeout)] (if (var? r) :b-done r))])"
                       ;; A deadlocked future never ends; exit regardless.
                       "    (System/exit 0))")
-            {:keys [out err exit]} (fresh-jvm [cp] code)]
+            {:keys [out err exit]} (try (fresh-jvm [cp] code)
+                                        (finally (delete-tree (io/file cp))))]
         (is (zero? exit) (str "exit " exit " — " err))
         (is (= [:a-done :b-done] (read-string (str/trim out))) err)))))
