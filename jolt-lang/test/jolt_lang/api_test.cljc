@@ -156,8 +156,14 @@
                         ["conversion to Clojure" #(j/jolt->clj src)]]]
         (is (= "Duplicate key: :a, in an interpolated string (line 2, col 3)" (failure f)) what)))
     (testing "and in the same mode only: tooling forms keep an alias unresolved"
-      (is (some? (j/jolt->forms "#$\"~{::a/b}\"")))
-      (is (re-find #"\(line 1, col 1\)$" (str (failure #(eval-read "#$\"~{::a/b}\"")))))))
+      (is (some? (j/jolt->forms "#$\"~{::a/b}\""))))
+    (testing "and eval forms refuse it where they refuse it alone, at the `#$`"
+      ;; Where the host resolves `::kw` as it reads (not ClojureScript,
+      ;; which defers it to run time, in a `#$` or not).
+      (let [alone (failure #(eval-read "::a/b"))
+            inside (failure #(eval-read "#$\"~{::a/b}\""))]
+        (is (= (some? alone) (some? inside)))
+        (when inside (is (re-find #"\(line 1, col 1\)$" inside))))))
   (testing "a `#$` in a `#$` names the string once, at the outer `#$`"
     (is (= "unterminated ~{…} in an interpolated string: ~{x (line 2, col 3)"
            (failure #(eval-read "\n  #$\"~{#$\\\"~{x\\\"}\""))))))
