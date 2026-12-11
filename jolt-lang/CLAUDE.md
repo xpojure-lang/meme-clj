@@ -31,9 +31,9 @@ The printer, form-shape and formatters are copies of clj-lang's, sovereign as ev
 2. **`numbers.cljc`.** The number token's reading, passed to the toolkit as `:resolve-number`.
 3. **`interpolate.cljc`.** The `#$` grammar, an AST→AST expansion. It runs on every read for its errors, since Jolt reads `#$` as it reads the file. It is applied for `:mode :eval` and for `jolt->clj`. Forms in it carry no positions, as on Jolt.
 4. **`walk.cljc`.** A bottom-up AST walk that reaches discarded forms, since `#_` reads its form.
-5. **`printer.cljc`, one branch (`tagged-separator`).** A dispatch character is written against a form that begins with a delimiter: `#$"…"`, `#%[1]`. Before anything else it keeps the space, so the text reads back the same whether the character was declared or not.
+5. **`printer.cljc`, one branch (`tagged-separator`).** A dispatch character is written against a form that begins with a delimiter that ends a symbol: `#$"…"`, `#%[1]`. Before anything else it keeps the space, so the text reads back the same whether the character was declared or not. That includes a set (`#` is a symbol character, so `#%#{1}` is a tag `%#`) and a form with a comment or `#_` in front of it.
 
-On Clojure text the two guests are one: `meme.jolt-guest-parity-test` reads and formats the repo's sources in both, and compares.
+On Clojure text the two guests read alike, and format alike but for that branch: clj-lang writes Clojure's `#% [1]`. `meme.jolt-guest-parity-test` reads and formats the repo's sources in both, and compares.
 
 ## Files
 

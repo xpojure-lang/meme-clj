@@ -53,19 +53,22 @@
 (defn- tagged-separator
   "What goes between `#tag` and its form. A space, as Clojure prints a tagged
    literal, unless the tag is a dispatch macro's character and the form
-   begins with a delimiter: `#$\"…\"`, `#%[1]`. Without the space a tag of
-   one dispatch character still ends where it did, so the text reads back
-   the same whether the character was declared or not. Before a symbol, it
-   would not: `#%foo` is a tag `%foo` to Clojure."
+   begins with a delimiter that ends a symbol: `#$\"…\"`, `#%[1]`, `#%{…}`,
+   `#%(…)`. Without the space a tag of one dispatch character still ends
+   where it did, so the text reads back the same whether the character was
+   declared or not. Before anything else it would not: `#%foo` is a tag
+   `%foo`, and so is `#%#{1}` a tag `%#`, since `#` is a symbol character.
+   Trivia the form carries (a comment, a `#_`) is written in front of it, so
+   a form with any keeps the space too: `#%#_x [1]` is a tag `%#_x`."
   [tag form]
   (if (and (contains? dispatch-chars (str tag))
            (if (record? form)
              ;; An AST node, or a record in a tooling form (a `CljRaw`); a
              ;; record is a map, so this comes first.
-             (or (instance? CljString form) (instance? CljVector form)
-                 (instance? CljMap form) (instance? CljSet form)
-                 (instance? CljList form))
-             (or (string? form) (vector? form) (map? form) (set? form))))
+             (and (empty? (:trivia form))
+                  (or (instance? CljString form) (instance? CljVector form)
+                      (instance? CljMap form) (instance? CljList form)))
+             (or (string? form) (vector? form) (map? form))))
     ""
     " "))
 

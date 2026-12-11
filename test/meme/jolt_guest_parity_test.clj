@@ -3,7 +3,10 @@
    Clojure's plus additions that Clojure refuses: separators, `#$`, user
    dispatch macros. So every Clojure source reads to the same forms in both
    guests, in both modes, and formats to the same text. Two sovereign
-   copies of a printer stay one until a guest means them to differ.
+   copies of a printer stay one until a guest means them to differ. One
+   branch does: a tag of one punctuation character before a delimiter,
+   which clj-lang writes `#% [1]` and the Jolt guest `#%[1]`. No source
+   here has one.
 
    Over the repo's own sources: the toolkit, the guests and their tests.
    JVM only."

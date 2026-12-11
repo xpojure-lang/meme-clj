@@ -268,7 +268,7 @@ Do not put cross-lang tests under a single guest's directory.
 | `meme/jolt_tier` | Not a test: the Jolt tier's runner (`bb test-jolt`, `jolt -M:jolt-test`). Runs every `.cljc` test namespace, the `.clj` ones it lists, and `jolt-host/`'s tests. Differences that stay are `#?(:jolt …)` rows naming an id in `doc/jolt-gaps.md`. |
 | `jolt-host/test/meme/jolt/inline_test` | `#~` registered, read, and taken off, for m1clj and m2clj. Jolt only. |
 | `jolt_lang/api_test` | The Jolt guest: digit separators, `#$`, declared dispatch macros, format, `jolt->clj`, `read-jolt`, tooling-only registration. Tables measured on Jolt; in the Jolt tier, Jolt's own reader is the oracle. |
-| `meme/jolt_guest_parity_test` | On Clojure text the Jolt guest is the clj guest: the repo's sources read to the same forms (both modes) and format to the same text in both. JVM only. |
+| `meme/jolt_guest_parity_test` | On Clojure text the Jolt guest is the clj guest: the repo's sources read to the same forms (both modes) and format to the same text in both (they would not with a one-character punctuation tag, `#%[1]`, the printer's one branch). JVM only. |
 | `meme/read_one_test` | The one-form reader: `read-m1clj`, `read-m2clj`, `read-clj` from an offset, `[form end]`, one at a time equal to the whole source's forms. Every host, Babashka and Jolt included. |
 | `meme/guest_conformance_test` | Cross-guest conformance table: one shared input table, a per-guest expected column, asserted against m1clj, m2clj and clj. No guest code is merged — it is a test that reads three guests. Characterization tier. |
 | `meme/regression/scan_test` | Scar tissue: scanner bugs (bracket depth, char/string in syntax-quote, symbol parsing, EOF handling, keyword validation, unterminated literals) |

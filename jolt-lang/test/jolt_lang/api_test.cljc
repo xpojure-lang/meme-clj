@@ -9,6 +9,8 @@
    Jolt starts to read as the guest does."
   (:require [clojure.test :refer [deftest is testing]]
             [jolt-lang.api :as j]
+            [jolt-lang.formatter.flat :as flat]
+            [jolt-lang.grammar :as grammar]
             #?(:clj [meme.registry :as registry])))
 
 (defn- failure
@@ -180,6 +182,41 @@
     (is (= s (j/format-jolt s)) (pr-str s)))
   (testing "a dispatch character keeps a space before a symbol, so it reads back"
     (is (= "#% foo" (j/format-jolt "#%foo" {:dispatch-macros {\% :default}})))))
+
+(def ^:private tagged-forms
+  "What can follow `#<char>`, one of each kind of start: a delimiter, a
+   symbol character (`#{`, `#(`, `#'`), a prefix, and trivia, which the
+   formatter writes in front of the form."
+  ["[1]" "{:a 1}" "#{1}" "\"s\"" "(f)" "x" "1" ":k" "\\c" "^:m [1]" "'[1]"
+   "@x" "#(f)" "#:a{:b 1}" "#'v" "#inst \"2020\"" "`x" "#_x [1]" "#!c\n[1]"
+   ";c\n[1]" "#_x #{1}"])
+
+(defn- outcome [s opts]
+  (let [r (try [:forms (j/jolt->forms s opts)]
+               (catch #?(:clj Exception :cljs :default) _ ::unreadable))]
+    r))
+
+(deftest format-reads-back-after-a-dispatch-character
+  ;; A tag of one dispatch character, declared or not, before every kind of
+  ;; form, with and without a space. Whatever reads, its format reads the
+  ;; same, and formats to itself. The formatter once wrote `#% #{1}` as
+  ;; `#%#{1}`, a tag `%#` (`#` is a symbol character), and glued a `#_` or
+  ;; `#!` in front of the form onto the tag, `#%#_x [1]`.
+  (doseq [c (sort grammar/dispatch-chars)
+          declared [nil {c :default}]
+          :let [opts {:dispatch-macros declared}]
+          form tagged-forms
+          sep ["" " "]
+          :let [src (str "#" c sep form)
+                before (outcome src opts)]
+          :when (not= ::unreadable before)
+          :let [out (j/format-jolt src opts)]]
+    (is (= before (outcome out opts)) (str (pr-str src) " formats to " (pr-str out)))
+    (is (= out (j/format-jolt out opts)) (str (pr-str src) ": format is a fixed point"))
+    (testing "and from forms, with no source to keep"
+      (let [[_ forms] before
+            out (flat/format-forms forms)]
+        (is (= before (outcome out opts)) (str (pr-str src) " forms print as " (pr-str out)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Converting to Clojure
