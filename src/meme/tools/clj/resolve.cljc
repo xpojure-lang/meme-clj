@@ -3,6 +3,7 @@
    All resolution is native — no delegation to read-string."
   (:require [meme.tools.clj.errors :as errors]
             [meme.tools.clj.forms :as forms]
+            [meme.tools.clj.lex :as lex]
             [clojure.string :as str]
             #?(:cljs [cljs.reader :as cljs-reader])))
 
@@ -12,6 +13,25 @@
 
 (def ^:private string-escapes
   {\n \newline \t \tab \r \return \\ \\ \" \" \b \backspace \f \formfeed})
+
+(defn- pos-in
+  "Where `raw`'s character at `idx` is, for a token that starts at `loc`:
+   the start advanced through the token's text, a line at each of the
+   scanner's line breaks (`\\n`, `\\r`, `\\r\\n`, U+2028, U+2029). An
+   error inside a token is reported there, not at its start (W14)."
+  [loc ^String raw idx]
+  (if-not (:line loc)
+    loc
+    (loop [i 0 line (:line loc) col (:col loc)]
+      (if (>= i (min idx (count raw)))
+        (assoc loc :line line :col col)
+        (let [ch (.charAt raw i)]
+          (cond
+            ;; `\r\n` is one break, taken at its `\n`.
+            (and (= ch \return) (< (inc i) (count raw)) (= \newline (.charAt raw (inc i))))
+            (recur (inc i) line (inc col))
+            (lex/newline-char? ch) (recur (inc i) (inc line) 1)
+            :else (recur (inc i) line (inc col))))))))
 
 (defn- hex-digit
   "The value of `ch` as a hexadecimal digit, or -1. On the JVM
@@ -79,6 +99,8 @@
       ;; Slow path: has escapes, process char-by-char
       (let [len (count inner)
             has-unicode? (volatile! false)
+            ;; Where the escape at `inner`'s `i` is: an error is placed there.
+            esc-loc (fn [i] (pos-in loc raw (inc i)))
             resolved
             (loop [i 0 sb #?(:clj (StringBuilder.) :cljs #js [])]
               (if (>= i len)
@@ -90,12 +112,12 @@
                       ;; from EOF mid-escape — tag :incomplete so the REPL treats
                       ;; it as a continuation (Clojure: "EOF while reading string").
                       (errors/meme-error "Unterminated escape sequence in string"
-                                         (assoc loc :incomplete true))
+                                         (assoc (esc-loc i) :incomplete true))
                       (let [esc (nth inner (inc i))]
                         (if-let [replacement (get string-escapes esc)]
                           (recur (+ i 2) #?(:clj (.append sb replacement) :cljs (do (.push sb replacement) sb)))
                           (if (= esc \u)
-                            (let [[ch' new-i] (parse-unicode-escape inner (inc i) loc)]
+                            (let [[ch' new-i] (parse-unicode-escape inner (inc i) (esc-loc i))]
                               (vreset! has-unicode? true)
                               (recur new-i #?(:clj (.append sb ch') :cljs (do (.push sb ch') sb))))
                             ;; RT3-F11: octal escapes \0-\377 in strings.
@@ -108,7 +130,7 @@
                                     code #?(:clj (Integer/parseInt oct-str 8)
                                             :cljs (js/parseInt oct-str 8))]
                                 (when (> code 255)
-                                  (errors/meme-error (str "Octal escape out of range: \\" oct-str) loc))
+                                  (errors/meme-error (str "Octal escape out of range: \\" oct-str) (esc-loc i)))
                                 ;; Clojure errors "Invalid digit" when fewer
                                 ;; than 3 octal digits are followed by a
                                 ;; non-octal alphanumeric (e.g. \18, \77x):
@@ -118,11 +140,11 @@
                                 (when (and (< (count oct-str) 3) (< oct-end len)
                                            (re-matches #"[0-9a-zA-Z]" (str (nth inner oct-end))))
                                   (errors/meme-error
-                                    (str "Invalid digit: " (nth inner oct-end)) loc))
+                                    (str "Invalid digit: " (nth inner oct-end)) (esc-loc i)))
                                 (vreset! has-unicode? true)
                                 (recur oct-end #?(:clj (.append sb (char code))
                                                   :cljs (do (.push sb (char code)) sb))))
-                              (errors/meme-error (str "Unsupported escape sequence \\" esc " in string") loc))))))
+                              (errors/meme-error (str "Unsupported escape sequence \\" esc " in string") (esc-loc i)))))))
                     (recur (inc i) #?(:clj (.append sb ch) :cljs (do (.push sb (str ch)) sb)))))))]
         (if @has-unicode?
           (forms/->CljRaw resolved raw)
@@ -520,8 +542,14 @@
     (try #?(:clj (java.util.regex.Pattern/compile pattern)
             :cljs (re-pattern pattern))
          (catch #?(:clj Exception :cljs :default) e
-           (errors/meme-error (str "Invalid regex " raw " — " (#?(:clj ex-message :cljs .-message) e))
-                              (assoc loc :cause e))))))
+           ;; At the index the JVM's pattern compiler names, in the token's
+           ;; text past its `#"` (W14). ClojureScript's names none.
+           (let [at #?(:clj (when (instance? java.util.regex.PatternSyntaxException e)
+                              (let [i (.getIndex ^java.util.regex.PatternSyntaxException e)]
+                                (when-not (neg? i) (pos-in loc raw (+ 2 i)))))
+                       :cljs nil)]
+             (errors/meme-error (str "Invalid regex " raw " — " (#?(:clj ex-message :cljs .-message) e))
+                                (assoc (or at loc) :cause e)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Auto-resolve keywords

@@ -317,3 +317,40 @@
              "s" (fn [_] :clojure.string/_) {:line 1 :col 1}))))
   (testing "and with no resolver at all the alias is still returned verbatim"
     (is (= "nosuch" (resolve/resolve-namespaced-map-alias "nosuch" nil {:line 1 :col 1})))))
+
+;; ---------------------------------------------------------------------------
+;; W14. An escape error in a string or a regex was reported at the token's
+;; start: `\d` on the fourth line of a docstring was at its opening quote.
+;; It is at the escape, newline-aware, and in a regex at the index the
+;; JVM's pattern compiler names. Clojure reports the line the escape is on
+;; (its column is after the bad character).
+;; ---------------------------------------------------------------------------
+
+(deftest an-escape-error-is-at-the-escape
+  (let [where (fn [src]
+                (try (lang/m1clj->forms src) nil
+                     (catch #?(:clj Exception :cljs :default) e
+                       [(:line (ex-data e)) (:col (ex-data e))])))]
+    (doseq [[src at no-oracle] [["\"x\n  \\q\"" [2 3]]
+                                ["\"x\n  \\u-1\"" [2 3]]
+                                ["f(\n \"ab\ncd \\400\")" [3 4]]
+                                ["\"a\r\nb\\18\"" [2 2]]
+                                ["\"a\rb\\q\"" [2 2]]
+                                ;; Not Clojure's line: U+2028 is a line break to the
+                                ;; toolkit (design-decisions), and `read` reads one form.
+                                ["\"a\u2028b \\uZZ\"" [2 3] :toolkit-lines]
+                                ["\"\\u0041\" \"q\\z\"" [1 12] :two-forms]
+                                ["defn(f\n  \"Doc.\n   More.\n   A \\d here.\"\n  [] 1)" [4 6]]]]
+      (is (= at (where src)) src)
+      #?(:clj (when-not no-oracle
+                 (is (= (first at)
+                       (try (read (clojure.lang.LineNumberingPushbackReader.
+                                    (java.io.StringReader. (str/replace src #"^defn\(f|^f\(" "(f"))))
+                            nil
+                            (catch Exception e (-> e ex-data :clojure.error/line))
+                            (catch Throwable _ :no-line)))
+                    (str "Clojure's line: " src)))))
+    #?(:clj
+       (testing "a regex: at the pattern compiler's index"
+         (is (= [2 5] (where "#\"a\n  b\\q\"")))
+         (is (= [2 7] (where "x\n  #\"\\u-1\"")))))))

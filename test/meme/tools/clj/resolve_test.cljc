@@ -186,7 +186,9 @@
                  (catch #?(:clj Exception :cljs :default) e e))]
       (is (some? e))
       (is (= 2 (:line (ex-data e))))
-      (is (= 4 (:col (ex-data e)))))))
+      ;; On the JVM at the pattern compiler's index, the end of `[unclosed`
+      ;; (W14); ClojureScript's names none, so the token's start.
+      (is (= #?(:clj 14 :cljs 4) (:col (ex-data e)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; RT2-M10: Surrogate char literals (\uD800-\uDFFF) were accepted.
