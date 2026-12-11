@@ -19,7 +19,7 @@ Everything else is Clojure's, read by the toolkit on every host. That includes w
 
 ## Where the rules come from
 
-Written from Jolt's documented reader rules (its CHANGELOG), not from its source, which is EPL-1.0 (`doc/jolt-plan-2026-12-11.md`, the eighth boundary). The CHANGELOG leaves some cases open: which characters are open, and `#$`'s edge cases. Those were measured on Jolt v0.8.34. The tests' tables are those measurements. In the Jolt tier, Jolt's own reader reads each row again as an oracle. Two rows differ, each naming its gap:
+Written from Jolt's documented reader rules (its CHANGELOG), not from its source, which is EPL-2.0 (`doc/jolt-plan-2026-12-11.md`, the eighth boundary). The CHANGELOG leaves some cases open: which characters are open, and `#$`'s edge cases. Those were measured on Jolt v0.8.34. The tests' tables are those measurements. In the Jolt tier, Jolt's own reader reads each row again as an oracle. Two rows differ, each naming its gap:
 - `0_x52`, which the documented rule refuses and Jolt reads (JX-2);
 - `36rZ_N`, Clojure's digits, where Jolt reads `N` as a suffix (JR-4).
 
