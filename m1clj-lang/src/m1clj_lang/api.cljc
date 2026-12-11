@@ -275,7 +275,7 @@
 ;; README promises it works.
 ;;
 ;; Resolving at call time is what breaks the cycle the inversion creates, and
-;; it is done on every call. A `delay` here deadlocked (W2): realising it held
+;; it is done on every call. A `delay` here deadlocked: realising it held
 ;; the delay's lock while `requiring-resolve` waited for `RT/REQUIRE_LOCK`, and
 ;; a thread already holding that lock — inside `requiring-resolve` of a native
 ;; namespace that requires a guest one — then waited for the delay.

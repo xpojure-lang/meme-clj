@@ -390,7 +390,7 @@
    holds is a stand-in, not the original. It gets a hook of its own, the
    loader delegating to it, which remembers what it went over, and the
    original is left alone. Capturing the stand-in as the original kept it for
-   good once `with-redefs` had put the loader back (W37)."
+   good once `with-redefs` had put the loader back."
   [v installing? original f via]
   (let [held @v]
     (if installing?

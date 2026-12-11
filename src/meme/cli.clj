@@ -793,7 +793,7 @@
     (let [[lang-name l :as run-lang] (get-lang lang nil)
           walk-pred (lang-file-pred l)
           ;; A named file is transpiled by the lang its extension names,
-          ;; unless --lang fixes it (W38).
+          ;; unless --lang fixes it.
           {:keys [lang-for langs] run-pred :pred}
           (run-langs inputs run-lang walk-pred (when lang run-lang))
           _ (doseq [[n lm] langs] (registry/check-support lm n :to-clj))
@@ -814,7 +814,7 @@
                   ;; root to strip, whatever the argument order: the first
                   ;; to match placed `src/app/util.m1clj` at `util.clj`
                   ;; under `src/app src` and at `app/util.clj` under
-                  ;; `src src/app` (W8). Use the platform File separator —
+                  ;; `src src/app`. Use the platform File separator —
                   ;; getCanonicalPath returns a backslash on Windows and `/`
                   ;; elsewhere; a hardcoded `/` would never match on Windows
                   ;; and collapse every file to its basename in the flat
