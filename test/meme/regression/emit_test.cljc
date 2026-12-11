@@ -1363,3 +1363,17 @@
         (is (thrown-with-msg? #?(:clj Exception :cljs js/Error) #"Unknown :style"
                               (fmt {:style "canonical"})))))))
 
+;; ---------------------------------------------------------------------------
+;; W20: `--style clj` ignored `--width`. It went to the flat formatter,
+;; although canon writes Clojure in its `:mode :clj`.
+;; ---------------------------------------------------------------------------
+
+(deftest the-clj-style-name-keeps-the-width
+  (let [src "defn(greet [first-name last-name] let([full str(first-name last-name)] println(full)))"]
+    (doseq [[guest fmt] [[:m1clj lang/format-m1clj] [:m2clj m2/format-m2clj]]]
+      (testing guest
+        (let [out (fmt src {:style "clj" :width 40})]
+          (is (= out (fmt-canon/format-forms (lang/m1clj->forms src) {:width 40 :mode :clj})))
+          (is (every? #(<= (count %) 40) (str/split-lines out)) out)
+          (is (= (lang/m1clj->forms src) (clj-parser/clj->forms out))))))))
+

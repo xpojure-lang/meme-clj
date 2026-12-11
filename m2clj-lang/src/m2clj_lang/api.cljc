@@ -228,7 +228,9 @@
       source
       (case (:style opts)
         "flat" (fmt-flat/format-forms children)
-        "clj"  (fmt-flat/format-clj children)
+        ;; Clojure output is canon in its `:clj` mode, so `--width` holds.
+        "clj"  (fmt-canon/format-forms children
+                                       (assoc (dissoc opts :style) :mode :clj))
         (fmt-canon/format-forms children (canon-opts opts))))))
 
 (defn ^:no-doc to-clj
