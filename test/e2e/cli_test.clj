@@ -935,6 +935,13 @@
     (let [{:keys [out exit err]} (bb-meme-in "def(xs   (1 2))" "format" "-" "--lang" "m2clj")]
       (is (= 0 exit) err)
       (is (= "def( xs (1 2))\n" out))))
+  ;; Babashka 1.12.217's babashka.cli read every option after a bare `-` as
+  ;; a flag, its value as a second input: CI's Babashka failed the row above
+  ;; and this one, where 1.13.231 passed both.
+  (testing "an option's value after `-` is the option's"
+    (let [{:keys [out exit err]} (bb-meme-in "def(  x   1)" "format" "-" "--width" "80")]
+      (is (= 0 exit) err)
+      (is (= "def( x 1)\n" out) err)))
   (testing "--check says whether stdin is canonical, and writes no output"
     (let [r1 (bb-meme-in "def( x 1)\n" "format" "-" "--check")
           r2 (bb-meme-in "def(  x 1)\n" "format" "-" "--check")]

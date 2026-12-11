@@ -1107,6 +1107,18 @@
 ;; bb entry point
 ;; ---------------------------------------------------------------------------
 
+(def ^:private stdin-token
+  "What `-main` hands babashka.cli in place of a bare `-`, and
+   `from-stdin-token` turns back. The babashka.cli in Babashka 1.12.217
+   misreads every option after a bare `-`: `format - --lang m2clj` parsed as
+   `:lang true` with `m2clj` a second input, and `--width 80` likewise
+   (1.13.231 reads both). A path cannot hold a NUL, so the token names no
+   file."
+  "\u0000-")
+
+(defn- from-stdin-token [arg]
+  (if (= stdin-token arg) "-" arg))
+
 (defn- collect-file-args
   "Normalise babashka.cli's parse into {:file <first> :files <all>}.
 
@@ -1119,10 +1131,11 @@
    files found.\" and exited 1 while `meme format a.clj` worked."
   [{:keys [opts args]}]
   (let [f   (:file opts)
-        all (into (cond (nil? f)          []
-                        (sequential? f)   (vec f)
-                        :else             [f])
-                  args)]
+        all (mapv from-stdin-token
+                  (into (cond (nil? f)          []
+                              (sequential? f)   (vec f)
+                              :else             [f])
+                        args))]
     (cond-> (dissoc opts :file)
       (seq all) (assoc :file (first all) :files (vec all)))))
 
@@ -1236,12 +1249,12 @@
                          ;; the help: stdout.
                          (if (seq args)
                            (do (binding [*out* *err*]
-                                 (println (str "Unknown command: " (first args)))
+                                 (println (str "Unknown command: " (from-stdin-token (first args))))
                                  (println)
                                  (help nil))
                                (cli-exit! 1))
                            (help nil)))}]
-        args)
+        (map #(if (= "-" %) stdin-token %) args))
       (catch Exception e
         (let [data (ex-data e)]
           (cond
