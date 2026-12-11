@@ -254,7 +254,7 @@
 
 ;; Internal recursive entry point: (to-doc-inner form ctx).
 ;; Public entry point: (to-doc form mode style) builds ctx and delegates.
-(declare to-doc-inner to-doc-form call-doc record-tag user-record? leading-discards trivia-doc)
+(declare to-doc-inner to-doc-form call-doc record-tag user-record? leading-discards trivia-doc with-trivia)
 
 (defn- last-line-width
   "Width of the last line of a Doc's ##Inf (flat) layout. Used for columnar key
@@ -270,11 +270,13 @@
    Padding only visible when the enclosing group breaks (flat = no padding).
    pairs is a seq of [key-form value-form] or [key-form] (odd tail)."
   [pairs ctx]
-  (let [key-docs (mapv #(to-doc-inner (first %) ctx) pairs)
-        ;; Measure the COMMENT-FREE key (via to-doc-form, which attaches no
-        ;; trivia) so a key's leading comment doesn't inflate the column width.
-        ;; key-docs (emitted) keep the comment via to-doc-inner.
-        key-widths (mapv #(last-line-width (to-doc-form (first %) ctx)) pairs)
+  (let [;; Each key is built once, without its leading trivia, and measured
+        ;; from that Doc, so a leading comment does not inflate the column
+        ;; width. Building it again to measure it doubled the cost with each
+        ;; level of nested key.
+        form-docs  (mapv #(to-doc-form (first %) ctx) pairs)
+        key-docs   (mapv (fn [pair doc] (with-trivia (first pair) doc ctx)) pairs form-docs)
+        key-widths (mapv last-line-width form-docs)
         ;; Only a key/value pair sets the column. A one-item entry — a
         ;; `#?@` in a map, an odd tail — has no value to align (R1).
         max-key-w (reduce max 0 (map (fn [pair w] (if (= 2 (count pair)) w 0))
@@ -527,11 +529,7 @@
    The first site supplies :line/:col; the rest ride as :secondary, which
    `meme.tools.clj.errors/format-error` already renders."
   [sites]
-  ;; `distinct`, because a head in map-key or binding-key position is BUILT
-  ;; twice — once for emission and once by `columnar-pairs-doc` to measure
-  ;; the column width — and one offending head must not be reported as two
-  ;; sites with the same caret printed twice.
-  (let [sites (vec (distinct sites))]
+  (let [sites (vec sites)]
    (when (seq sites)
     (let [[{:keys [line col notation]} & more] sites]
       (errors/meme-error
@@ -1264,15 +1262,20 @@
         (recur acc (next ts)))
       acc)))
 
+(defn- with-trivia
+  "`doc`, already built for `form` without its leading trivia, with that
+   trivia in front."
+  [form doc ctx]
+  (if (written-trivia form :trivia)
+    (render/doc-cat (trivia-doc (:trivia form) ctx) doc)
+    doc))
+
 (defn- to-doc-inner
   "Internal recursive entry point: form/AST + ctx → Doc with its leading
   trivia — comments and discards, in the order they were written. Plain
   forms carry no trivia."
   [form ctx]
-  (let [doc (to-doc-form form ctx)]
-    (if (written-trivia form :trivia)
-      (render/doc-cat (trivia-doc (:trivia form) ctx) doc)
-      doc)))
+  (with-trivia form (to-doc-form form ctx) ctx))
 
 (defn to-doc
   "Convert a Clojure form to a Doc tree, with comment attachment.

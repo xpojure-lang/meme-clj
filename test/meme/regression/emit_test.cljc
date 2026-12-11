@@ -1017,9 +1017,11 @@
            (fmt-flat/format-forms [(list 'f (with-meta 'y {:tag 'String}))])))))
 
 (deftest one-refused-head-is-reported-once-even-in-key-position
-  ;; `columnar-pairs-doc` builds every map/binding KEY twice — once to emit
-  ;; and once to measure the column width — so a head in key position was
-  ;; collected twice and printed with the same caret repeated.
+  ;; `columnar-pairs-doc` built every map/binding KEY twice, once to emit and
+  ;; once to measure the column width, so a head in key position was
+  ;; collected twice and printed with the same caret repeated. A key is
+  ;; built once now (W4), and nothing removes duplicates: this holds only
+  ;; while that is so.
   (let [data (head-refusal #(lang/clj->m1clj "{(^String f x) 1}"))]
     (is (= 1 (count (:sites data))))
     (is (nil? (:secondary data)))
@@ -1308,3 +1310,33 @@
 (deftest a-bom-starts-the-line-it-is-on
   (is (= "\uFEFF#!/usr/bin/env bb" (lang/m1clj->clj "\uFEFF#!/usr/bin/env bb\n")))
   (is (= "\uFEFF;; c" (lang/m1clj->clj "\uFEFF;; c\n"))))
+
+;; ---------------------------------------------------------------------------
+;; W4: formatting time doubled with each level of nested map key. Every key
+;; was built twice per level, once to emit it and again to measure its width,
+;; so 22 levels took 83 s under Babashka. Forty levels must format in every
+;; guest well inside the budget; exponential cost would not finish.
+;; ---------------------------------------------------------------------------
+
+(defn- within
+  "`(f)`, or ::timeout after `ms` milliseconds. ClojureScript has no threads
+   and just calls it."
+  [ms f]
+  #?(:clj  (let [fut (future (f))
+                 r (deref fut ms ::timeout)]
+             (when (= ::timeout r) (future-cancel fut))
+             r)
+     :cljs (f)))
+
+(deftest nested-map-keys-format-in-linear-time
+  (let [depth 40
+        ;; {{{:a 1} 1} 1}, `depth` maps deep, each map the key of the next
+        src (str (apply str (repeat (dec depth) "{")) "{:a 1}"
+                 (apply str (repeat (dec depth) " 1}")))]
+    (doseq [[guest fmt] [[:m1clj #(lang/format-m1clj % nil)]
+                         [:m2clj #(m2/format-m2clj % nil)]
+                         [:clj   #(clj-lang/format-clj % nil)]]]
+      (testing guest
+        (let [out (within 30000 #(fmt src))]
+          (is (string? out) (str "did not finish: " out))
+          (is (and (string? out) (str/includes? out ":a 1"))))))))
