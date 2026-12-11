@@ -32,6 +32,7 @@
 | A | Landed: W1, W9, W2, W37. Its adversarial review had eight findings: two defects fixed (the links note, unreadable directories), three tests repaired or deleted, W66 and W67 recorded, and the file-link rule recorded as a decision ("Phase A" below) | `d76f77b`, `a829044`, `585b220`, `ff1d1d8`, `dafdf97`, `3418296` |
 | B | Landed: W3, W54. Corrected: fork mode, the gensym and regex blind spots of the oracles. PARSE-9 and W65 (new) are known bad in the harness ("Phase B" below). Its adversarial review had ten findings: eight fixed, one in part, one noted ("Phase B" below) | `ff93ecf`, `cbe95d5`, `33e0910`, `ec13ad1`, `bec56ee`, `967a5a8`, `8931a1d` |
 | C | Landed: W4, W5, W20, W16, W6, and W68 (new), with the G1 seed and the time guard. Its adversarial review had seven findings: converter output not always canon (two causes, fixed), four ways around W5's style check (fixed), the help and API docs (fixed), and G1 passing vacuously (fixed in part; two gaps recorded in "Phase C" below) | `342b0e4`, `b945420`, `888f666`, `bed6e38`, `a54f767`, `339f90c`, `1f680f1`, `d574252`, `5377d3a`, `6fbfb3e` |
+| D | Landed: W41, W44, W8, W38, W43, W45, W36, W39, W40, W42, V5, W35, W66, W7, and D-17's slip. W36 also marks the depth error. Its adversarial review had ten findings and three notes: eight fixed, with one note (the walk's lang depended on argument order); W70 to decide (D-21); W71, W72 and W73 recorded ("Phase D" below). The end run also found two tests of Phase C's review that failed under ClojureScript (fixed) | `8c04305`, `fb63bfd`, `f1467d7`, `7125128`, `7f9cf57`, `7d42fc6`, `d8d96c3`, `72d9d79`, `40e6453`, `4181c33`, `944e021`, `786b4ec`, `a6b072a`, `15f752c`, `6879879`, `2674bd7`, `555a577`, `6e0c2d2`, `8637ff8`, `228c8ef`, `ca037f3`, `482b014`, `be31f92`, `6175261` |
 | A–E, G | Planned 2026-12-11 for the 64 findings of `doc/review-2026-12-09.md` (W1–W64) and V4–V6: five new phases, and additions to 5, 7 and 8. The owner took the recommendations for D-12 to D-15, D-17 and D-20, and deferred D-16, D-18 and D-19. "The 2026-12-09 review" below | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -1510,6 +1511,11 @@ Implement I4 in each printer separately (sovereignty):
      checked form by form, so the rest of it is not exempt; and a writer row
      runs through the CLI's `finish-output`, which drops a BOM and a shebang
      from a converter's output and decides the trailing newline.
+   - W73, from Phase D's review: a binding vector's broken-off row is
+     indented at the body's indent plus one, not under `[`
+     (`(let [aaaaaaaaaa             1\n   bbbbbbbbbbbbbbbbbbbbbb 2 …`). It is a
+     fixed point of canon, so G1 cannot see it; a layout test pins the
+     column.
 
 ### The 2026-12-09 review
 
@@ -1766,6 +1772,99 @@ the second site); W41 and W44, and half of W38, close with it.
     `load` it first replaced and lets a later patch in only through the
     re-hook path, or the limit goes into `doc/PRD.md`.
 
+Corrections measured while executing Phase D:
+
+- **W8: "the input that produced it" still depends on order.** `src
+  src/app` and `src/app src` reach `util.m1clj` through different inputs.
+  A walked file is placed relative to the outermost directory input that
+  holds it, which gives one tree for every order. A file input's parent is
+  no root for the others.
+- **W38 reaches `transpile` too.** It resolves each named file's lang the
+  way the other file commands do (`run-langs`), and the empty-walk message
+  names the extensions it looked for.
+- **W42 compares a converter's output with the file already there**, so
+  `transpile` and the converters also skip what has not changed. The
+  summary counts written, unchanged and failed.
+- **W35 prepares the unfinished unit once, when it first appears**, not
+  never: an error on that line is still shown at once, as the host's REPL
+  shows it. An error on a later line of a form still open is shown when the
+  form closes. That one difference is in `doc/PRD.md`'s known limitations.
+- **W36 also marks the parser engine's depth error**, the one throw not
+  made by `meme-error`. `naming-the-source` names only marked errors, so a
+  data reader fn's error during reading is left as the program threw it.
+- **W66 chose the first option.** The loader keeps the `load` it first
+  replaced, and anything found over it later goes underneath through the
+  re-hook path. No limit goes into the PRD.
+- **W7: `build` takes the project's basis whether or not a `deps.edn` is
+  there.** Without one, `clojure -Spath` gives the default basis. The
+  compile runs through `clojure -Scp`, so `-X:meme build` no longer warns
+  about external `:paths`.
+- **V5's three parts closed in three places:** `format -` here, "unchanged"
+  with W42, and the `-X` names with W7.
+- **D-17 had slipped.** Four finding IDs from this plan were in source
+  comments: W2 and W37 from Phase A, W8 and W38 from this phase. They were
+  removed (`7f9cf57`).
+
+Phase D's end run found two tests from Phase C's review that failed under
+ClojureScript. They called `to-m1clj` and `to-m2clj`, which exist only on
+the JVM. One of them also bound a `try` whose body ends in nil:
+ClojureScript types a `try` by its body alone, and `str` then folded the
+binding to "" without reading it. Shipped code has no such `try`
+(`2674bd7`).
+
+Phase D's adversarial review had ten findings. None was caught by a test.
+Over 252 corpus files and about 47k trivia insertions, no writer's output
+failed to be a fixed point of canon.
+
+- **1, high: `transpile` placed a walked file by the run's lang.** A named
+  `.m2clj` or `.clj` file with no `ns`, inside a directory input, got the
+  output directory as its path. It is placed by its own lang now
+  (`555a577`).
+- **2–4: the REPL's scan held back a finished unit.**
+  - A line that closed the pending form and opened another still ended
+    "open" (medium).
+  - `#!` inside a token, `:a#!b`, was taken for a comment (medium).
+  - A comment ended only at LF, not at CR, U+2028 or U+2029 (low).
+
+  The scan now records a closing anywhere along a line and follows the
+  lexer's predicates (`6e0c2d2`).
+- **5, medium: `to-clj` wrote over a named `.clj` file.** A converter no
+  longer writes over its input (`8637ff8`).
+- **6, low: an EDN lang's prelude in its own extension was refused** with a
+  message that did not say why. The rule stays. The refusal now names the
+  extensions a prelude may have (`ca037f3`).
+- **7, low, older than this phase: W70, decision D-21 below.**
+- **8, low:** `format - --check` prints `would reformat: <stdin>`. The docs
+  say so now (`be31f92`).
+- **9, low: a missing input was blamed on its extension.** It is named as
+  missing (`482b014`).
+- **10, low, older than this phase: W71, Phase E item 14.**
+- **Notes:**
+  - The walk's lang came from the first input, against the docs. It is
+    `--lang`'s or the default now (`228c8ef`). Phase D's end run then
+    caught `format a.clj --style clj` refused by the default's check: the
+    run's lang now joins the run only when it walks a directory (`6175261`).
+  - `format --check --stdout` exits 0 on a file that is not canonical:
+    W72, Phase E item 15.
+  - A broken-off binding row is indented at the body's indent plus one,
+    not under `[`. It is a fixed point of canon, so G1 cannot see it: W73,
+    Phase 8 item 7.
+
+**D-21 (W70), for the owner.** Under Babashka, a reader error the program
+raises itself, such as `m1clj->forms("[1 2 ::]")`, is marked and names no
+source, so `meme run` shows it against the script's line. The JVM wraps
+it, and shows it as an execution error. The same unmarked-source error
+also comes from a lang whose `:run` is its own and does not go through
+`meme.tools.run`, and `run-error-report` shows that one against the script
+on purpose. Babashka gives no way to tell the two apart. The options:
+- (a) keep it as it is;
+- (b) show a reader error that names no source as its message only, and
+  state the contract: a lang's `:run` puts `:file` in the ex-data of an
+  error it read, `nil` for a string, as `meme.tools.run` does.
+
+Recommended: (b). It is W36's rule, position only what the runner read,
+and the JVM's behaviour.
+
 #### Phase E — Reader and AST parity
 
 Gates first: G6 reads its oracle through a `LineNumberingPushbackReader` and
@@ -1810,6 +1909,22 @@ than 8 entries (W11) and syntax-quoted metadata (W10).
     keyword key is qualified, `#:ns{`:a 1}` → `{:ns/a 1}`, in tooling forms
     and so through `expand-forms` and `forms->clj`, as the eval path and
     Clojure already do. The `cross-check` fuzz rule goes.
+
+From Phase D's review, the CLI items it left:
+
+14. **W71:** under `clojure -X:meme`, `cli-exit!` reaches `clojure.run.exec`
+    as an exception. Every failure is printed as an execution error at
+    `cli-exit!` with a "Full report" file, and its code collapses to 1, so
+    `build`'s AOT exit code is lost. Options the command does not take are
+    accepted: `to-clj :check true` reports "would reformat", and `transpile
+    :stdout true` is ignored. The `-X` route exits with the command's code
+    and checks its options against the same specs `bb meme` uses, without
+    giving `meme.cli`'s functions a `System/exit` that their tests would
+    meet.
+15. **W72:** `format --check --stdout` exits 0 on a file that is not
+    canonical. The two flags together are refused, or `--check` decides the
+    exit, measured against what `--check` alone does.
+16. **W70**, once D-21 is decided.
 
 #### Phase G — Release and ecosystem
 
@@ -1894,7 +2009,8 @@ W65–W69, found while executing Phases A to C:
 | W22 | E | W44 | D | V5 | D |
 | | | | | V6 | 8 |
 | W65 | 5 | W66 | D | W67 | D, deferred (D-19) |
-| W68 | C | W69 | E | | |
+| W68 | C | W69 | E | W70 | E (D-21) |
+| W71 | E | W72 | E | W73 | 8 |
 
 ---
 
