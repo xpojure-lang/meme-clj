@@ -318,10 +318,15 @@
     (let [v ((or (:resolve-number opts) resolve/resolve-number) (:raw n) (:pos n))]
       (if (forms/raw? v) v (:value n)))))
 
-(defn- lower-string [n opts]
-  ;; A string written with a `\u` or octal escape holds a `CljRaw`.
-  (let [v (:value n)]
-    (if (and (forms/raw? v) (eval-mode? opts)) (:value v) v)))
+(defn- lower-string
+  "The string; in a tooling form, written with a `\\u` or octal escape, a
+   `CljRaw` carrying its spelling, which `pr-str` would not write back. As
+   for a number, only that reads the spelling again."
+  [n opts]
+  (if (or (eval-mode? opts) (nil? (:raw n)))
+    (:value n)
+    (let [v (resolve/resolve-string (:raw n) (:pos n))]
+      (if (forms/raw? v) v (:value n)))))
 
 (defn- lower-char [n opts]
   (let [v (resolve/resolve-char (:raw n) (:pos n))]

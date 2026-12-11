@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [m1clj-lang.api :as lang]
             [meme.tools.clj.ast.build :as ast-build]
+            [meme.tools.clj.ast.nodes :as ast-nodes]
             [m1clj-lang.formatter.flat :as fmt-flat]
             [meme.tools.clj.forms :as forms]
             [meme.tools.clj.expander :as expander]
@@ -2695,3 +2696,26 @@
         (let [e (try (toolkit src) nil (catch #?(:clj Exception :cljs :default) e e))]
           (is (= [line col] [(:line (ex-data e)) (:col (ex-data e))]) src)
           (is (re-find #"arg literal must be %, %& or %integer" (ex-message e)) src))))))
+
+;; W24. A string node's `:value` was the resolver's `CljRaw` when the string
+;; was written with an escape, so `ast=` called `"A"` and `"\u0041"`
+;; different, where it calls `65` and `0x41` equal. And `ast=` ignored
+;; trivia whole, discards included, so `#(f %1 #_%2)`, which takes two
+;; arguments, and `#(f %1)`, which takes one, were `ast=`.
+(deftest the-ast-holds-values-and-compares-discards
+  (let [ast1 #(first (:children (clj-parser/clj->ast %)))
+        ast= ast-nodes/ast=]
+    (is (= "A" (:value (ast1 "\"\\u0041\""))))
+    (is (= "\"\\u0041\"" (:raw (ast1 "\"\\u0041\""))))
+    (is (ast= (ast1 "\"A\"") (ast1 "\"\\u0041\"")))
+    (is (ast= (ast1 "65") (ast1 "0x41")))
+    (testing "a discard is compared; a comment is not"
+      (is (not (ast= (ast1 "#(f %1 #_%2)") (ast1 "#(f %1)"))))
+      (is (not= (first (clj-parser/clj->forms "#(f %1 #_%2)"))
+                (first (clj-parser/clj->forms "#(f %1)"))))
+      (is (not (ast= (ast1 "[a #_x b]") (ast1 "[a #_y b]"))))
+      (is (ast= (ast1 "[a #_x b]") (ast1 "[a #_ x b]")))
+      (is (ast= (ast1 "[a ;c\n b]") (ast1 "[a b]"))))
+    (testing "the forms are as before"
+      (is (forms/raw? (first (clj-parser/clj->forms "\"\\u0041\""))))
+      (is (= "A" (first (clj-parser/clj->forms "\"\\u0041\"" {:mode :eval})))))))

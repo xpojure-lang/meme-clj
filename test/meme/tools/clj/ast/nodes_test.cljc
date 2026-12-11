@@ -192,13 +192,21 @@
     (is (not (nodes/ast= (nodes/->CljList [(atom-sym "a")] p tr [])
                          (nodes/->CljVector [(atom-sym "a")] p tr []))))))
 
-(deftest ast=-ignores-a-discard-as-it-ignores-a-comment
+(deftest ast=-compares-a-discard-not-a-comment
   ;; M3 (2026-09-26 review) made `ast=` recurse into a stacked discard's
   ;; earlier operands, which were fields then. Since Phase 2 a discard is
-  ;; trivia, and `ast=` ignores trivia: `[a #_x]` is `[a]`, as a `[a]` with a
-  ;; comment before its `]` is.
-  (let [x (nodes/->CljDiscard (atom-sym "x") p [])]
+  ;; trivia, and `ast=` ignored it with the rest of the trivia, until W24: a
+  ;; discarded `%2` makes `#(f %1 #_%2)` take two arguments, so `ast=`
+  ;; compares the discarded forms. A comment is still ignored.
+  (let [x (nodes/->CljDiscard (atom-sym "x") p [])
+        y (nodes/->CljDiscard (atom-sym "y") p2 [])]
+    (is (not (nodes/ast= (nodes/->CljVector [(atom-sym "a")] p tr [{:type :discard :node x}])
+                         (nodes/->CljVector [(atom-sym "a")] p2 [] []))))
     (is (nodes/ast= (nodes/->CljVector [(atom-sym "a")] p tr [{:type :discard :node x}])
+                    (nodes/->CljVector [(atom-sym "a")] p2 [] [{:type :discard :node x}])))
+    (is (not (nodes/ast= (nodes/->CljVector [(atom-sym "a")] p tr [{:type :discard :node x}])
+                         (nodes/->CljVector [(atom-sym "a")] p tr [{:type :discard :node y}]))))
+    (is (nodes/ast= (nodes/->CljVector [(atom-sym "a")] p tr [{:type :comment :raw ";c"}])
                     (nodes/->CljVector [(atom-sym "a")] p2 [] [])))))
 
 (deftest ast=-default-equality-includes-pos

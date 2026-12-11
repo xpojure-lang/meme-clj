@@ -160,10 +160,15 @@
         [value src] (if (forms/raw? v) [(:value v) (:raw v)] [v raw])]
     (nodes/->CljNumber value src pos trivia)))
 
-(defn- string-atom [tok pos trivia]
+(defn- string-atom
+  "A string node: `:value` the string, `:raw` its spelling. The resolver
+   wraps a string written with a `\\u` or octal escape in a `CljRaw`; the
+   node holds what it wraps, as a number's and a character's do, so two
+   nodes for `\"A\"` and `\"\\u0041\"` hold the same value (W24)."
+  [tok pos trivia]
   (let [raw (:raw tok)
         v (resolve/resolve-string raw (tok-pos tok))]
-    (nodes/->CljString v raw pos trivia)))
+    (nodes/->CljString (if (forms/raw? v) (:value v) v) raw pos trivia)))
 
 (defn- char-atom [tok pos trivia]
   (let [raw (:raw tok)

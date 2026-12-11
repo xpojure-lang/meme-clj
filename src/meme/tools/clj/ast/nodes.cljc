@@ -242,7 +242,8 @@
   #{:children :pairs :form :body :chain :target :inner})
 
 (defn ast=
-  "Structural equality ignoring notation (pos, trivia, raw source spelling).
+  "Structural equality ignoring notation (pos, trivia, raw source spelling),
+  but not the forms a `#_` discards, which trivia carries.
 
   Two nodes are `ast=` if they have the same record type, matching
   semantic fields (name, value, tag, etc.), and matching children
@@ -253,7 +254,15 @@
   (and (= (type a) (type b))
        (let [strip #(apply dissoc % (concat notation-keys child-bearing-keys))
              ca (children a)
-             cb (children b)]
+             cb (children b)
+             ;; A discard is read and thrown away, and a `%` in one is an
+             ;; argument: `#(f %1 #_%2)` takes two, `#(f %1)` one. So the
+             ;; discarded forms are compared, wherever trivia carries them;
+             ;; comments and whitespace are not (W24).
+             da (mapcat #(discards (get a %)) [:trivia :close-trivia :trailing-trivia])
+             db (mapcat #(discards (get b %)) [:trivia :close-trivia :trailing-trivia])]
          (and (= (strip a) (strip b))
               (= (count ca) (count cb))
-              (every? identity (map ast= ca cb))))))
+              (every? identity (map ast= ca cb))
+              (= (count da) (count db))
+              (every? identity (map ast= da db))))))
