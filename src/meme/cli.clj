@@ -452,12 +452,19 @@
   [named forced forced-pred]
   (into {}
         (for [f named]
-          (let [nl (or forced (registry/resolve-by-extension f))]
-            (if (and nl (or (not forced) (forced-pred f)))
+          (let [nl (or forced (registry/resolve-by-extension f))
+                ;; A missing path is no file: `format srcc` was refused by
+                ;; its extension. A link is taken as given; a broken one is
+                ;; as missing as its target.
+                missing? (not (.exists (io/file f)))]
+            (if (and (not missing?) nl (or (not forced) (forced-pred f)))
               [(canonical f) nl]
               (do (binding [*out* *err*]
                     (println
                       (cond
+                        missing?
+                        (str "Error: " f ": no such file or directory.")
+
                         (nil? nl)
                         (str "Error: no lang reads " f " — its extension is none a lang claims.")
 

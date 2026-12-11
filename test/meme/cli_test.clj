@@ -1230,6 +1230,24 @@
       (finally (doseq [f (reverse (file-seq d))] (.delete ^File f))))))
 
 ;; ---------------------------------------------------------------------------
+;; Phase D review 9. A path that does not exist was taken for a named file
+;; and refused by its extension: `format srcc` said "no lang reads srcc — its
+;; extension is none a lang claims". It is named as missing.
+;; ---------------------------------------------------------------------------
+
+(deftest a-missing-input-is-named-as-missing
+  (let [d (temp-dir "m1clj-d9")
+        missing (str (io/file d "srcc"))
+        missing-guest (str (io/file d "gone.m1clj"))]
+    (try
+      (doseq [m [missing missing-guest]]
+        (let [r (cli-run cli/format-files {:file m :files [m]})]
+          (is (= 1 (:exit r)) (pr-str r))
+          (is (str/includes? (:err r) (str m ": no such file or directory")) (:err r))
+          (is (not (str/includes? (:err r) "no lang reads")) (:err r))))
+      (finally (doseq [f (reverse (file-seq d))] (.delete ^File f))))))
+
+;; ---------------------------------------------------------------------------
 ;; W43: usage text and errors went to stdout, so `meme to-clj --stdout … >
 ;; out.clj` could leave an error message where the output was expected, and a
 ;; caller reading stdout took it for output. They go to stderr; stdout keeps
