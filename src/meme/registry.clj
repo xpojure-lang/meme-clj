@@ -138,30 +138,39 @@
                         {:symbol sym :resolved-type (some-> val class .getName)}))))
     (throw (ex-info (str "Cannot resolve symbol: " sym) {:symbol sym}))))
 
+(defn- against
+  "`path` resolved against `base-dir`, when it is relative and there is one."
+  [base-dir path]
+  (if (and base-dir (not (.isAbsolute (java.io.File. ^String path))))
+    (str (java.io.File. ^String base-dir ^String path))
+    path))
+
 (defn- resolve-value
   "Resolve a single EDN value for a command.
    symbol   → requiring-resolve to a function
-   string   → dispatched through the handler installed via
-              register-string-handler! for this command slot (e.g. meme
-              installs a :run handler that treats the string as a prelude path)
+   string   → a path, resolved against `base-dir` (the EDN file's directory;
+              nil for `register!`) when relative, and dispatched through the
+              handler installed via register-string-handler! for this command
+              slot (e.g. meme installs a :run handler that treats the string
+              as a prelude path)
    keyword  → look up that command from a registered lang
-   fn/other → pass through (for register! with pre-resolved fns)"
-  [command value]
+   fn/other → pass through (for register! with pre-resolved fns)
+
+   A path may hold `..`. Refusing it looked like a sandbox and was none: the
+   same map names any symbol for `requiring-resolve`."
+  [command value base-dir]
   (cond
     (symbol? value)
     (resolve-symbol value)
 
     (string? value)
-    (do (when (str/includes? value "..")
-          (throw (ex-info (str "Path must not contain '..': " (pr-str value))
-                          {:command command :value value})))
-        (if-let [handler (get @string-handlers command)]
-          (handler value)
-          (throw (ex-info (str "String value not supported for :" (name command)
-                               " — no string handler registered for this command. "
-                               "Use a qualified symbol, keyword, or fn, or install "
-                               "one via meme.registry/register-string-handler!.")
-                          {:command command :value value}))))
+    (if-let [handler (get @string-handlers command)]
+      (handler (against base-dir value))
+      (throw (ex-info (str "String value not supported for :" (name command)
+                           " — no string handler registered for this command. "
+                           "Use a qualified symbol, keyword, or fn, or install "
+                           "one via meme.registry/register-string-handler!.")
+                      {:command command :value value})))
 
     (keyword? value)
     (let [base (get @registry value)]
@@ -184,10 +193,12 @@
 (defn- resolve-edn
   "Resolve all values in an EDN map to functions.
    Normalizes :extension/:extensions into :extensions vector.
-   Bakes :parser into the :run closure."
-  [edn-data]
+   Bakes :parser into the :run closure. Relative paths resolve against
+   `base-dir` (nil: as given)."
+  ([edn-data] (resolve-edn edn-data nil))
+  ([edn-data base-dir]
   (let [commands (dissoc edn-data :extension :extensions :host-extensions)
-        base (into {} (map (fn [[k v]] [k (resolve-value k v)]) commands))
+        base (into {} (map (fn [[k v]] [k (resolve-value k v base-dir)]) commands))
         run-fn (:run base)
         parser (:parser base)
         base (cond-> base
@@ -195,7 +206,7 @@
                (assoc :run (fn [source opts]
                              (run-fn source (assoc opts :parser parser))))
                parser (dissoc :parser))]
-    (normalize-extensions (merge base (select-keys edn-data [:extension :extensions :host-extensions])))))
+    (normalize-extensions (merge base (select-keys edn-data [:extension :extensions :host-extensions]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; EDN loading (for user-defined langs)
@@ -203,8 +214,9 @@
 
 (defn load-edn
   "Load a lang from an EDN file. Returns a lang map with functions.
-   H5 WARNING: this function executes code. Symbols in the EDN are resolved
+   WARNING: this function executes code. Symbols in the EDN are resolved
    via requiring-resolve (loads namespaces from classpath). String values are
+   paths, resolved against the EDN file's directory when relative, and
    dispatched through string handlers a lang installed via
    register-string-handler! (meme installs a :run handler that slurps and
    runs the string as a prelude file). Only use with trusted EDN files."
@@ -213,12 +225,7 @@
     (when-not (map? edn-data)
       (throw (ex-info (str "Lang EDN must be a map, got " (type edn-data))
                       {:path path})))
-    (when-let [run-val (:run edn-data)]
-      (when (string? run-val)
-        (when (str/includes? run-val "..")
-          (throw (ex-info (str "Lang :run path must not contain ..: " (pr-str run-val))
-                          {:path path :run run-val})))))
-    (resolve-edn edn-data)))
+    (resolve-edn edn-data (.getParent (.getAbsoluteFile (java.io.File. (str path)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; User lang registration
@@ -259,7 +266,7 @@
    registrations with conflicting extensions detect the conflict rather
    than racing through."
   [lang-name config]
-  (let [resolved (resolve-edn config)]
+  (let [resolved (resolve-edn config nil)]
     (loop []
       (let [snapshot @registry]
         (validate-registration! lang-name resolved snapshot)

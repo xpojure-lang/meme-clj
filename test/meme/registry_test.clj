@@ -242,14 +242,31 @@
     (test-registry/clear-user-langs!)))
 
 ;; ---------------------------------------------------------------------------
-;; RT2-H5: EDN :run path with .. traversal should be rejected.
+;; W40, replacing RT2-H5's guard. An EDN lang's relative paths resolved
+;; against the working directory, so `--lang lang/x.edn` found its prelude
+;; only when run from the right place; and a path holding `..` was refused,
+;; which looked like a sandbox and was none — the same EDN names any symbol
+;; for `requiring-resolve`, so loading it runs code. Paths now resolve
+;; against the EDN file's directory, `..` included.
 ;; ---------------------------------------------------------------------------
 
-(deftest edn-path-traversal-rejected
-  (testing ":run with .. is rejected in load-edn"
-    (let [f (tmp-file "test-traversal" ".edn")]
-      (spit f "{:run \"../../etc/passwd\"}")
-      (is (thrown? Exception (registry/load-edn f))))))
+(deftest an-edn-langs-paths-resolve-against-its-file
+  (let [root (doto (java.io.File/createTempFile "w40" "") (.delete) (.mkdirs))
+        lang-dir (doto (java.io.File. root "lang") (.mkdirs))
+        shared (doto (java.io.File. root "shared") (.mkdirs))]
+    (try
+      (spit (java.io.File. lang-dir "prelude.m1clj") "def(w40-a 40)")
+      (spit (java.io.File. shared "prelude.m1clj") "def(w40-b 2)")
+      (testing "a relative prelude is found next to the EDN file"
+        (let [edn (java.io.File. lang-dir "here.edn")]
+          (spit edn "{:extension \".w40a\" :run \"prelude.m1clj\"}")
+          (is (= 41 ((:run (registry/load-edn (str edn))) "inc(w40-a)" {})))))
+      (testing "and `..` is a path like any other"
+        (let [edn (java.io.File. lang-dir "up.edn")]
+          (spit edn "{:extension \".w40b\" :run \"../shared/prelude.m1clj\"}")
+          (is (= 3 ((:run (registry/load-edn (str edn))) "inc(w40-b)" {})))))
+      (finally
+        (doseq [f (reverse (file-seq root))] (.delete ^java.io.File f))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Multi-extension support

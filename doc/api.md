@@ -614,6 +614,8 @@ Unified CLI for the toolkit. JVM/Babashka only.
 
 All file commands accept directories (processed recursively) and multiple paths. A file named on the command line is read by the lang its extension names; with `--lang`, or for `to-m1clj`/`to-m2clj`, whose source is Clojure, that lang must read it, and a named file no lang reads is an error. A directory is walked for the files of one lang: `--lang`'s, else the default's. A directory walk does not follow a symbolic link, to a file or a directory: it names on stderr each link that could have held input whose target the run does not otherwise read, and a link named on the command line is taken as given. A directory that cannot be listed is reported and fails the run. `to-clj`, `to-m1clj`, `to-m2clj`, and `format` accept `--stdout` to print to stdout instead of writing files. The converters lay their output out as canon does, at `--width` (default 80); `--style flat` writes each top-level form on one line instead. `to-clj` and `to-m1clj` also accept the `from-meme` and `from-clj` aliases respectively. Use `--lang` to select a lang backend (default: m1clj).
 
+`--lang` also takes the path of a lang's EDN file (`--lang lang/mine.edn`). **Loading one runs code**: each symbol in it is loaded with `requiring-resolve`, and a string `:run` is a prelude that runs before the program. Use only an EDN file you trust, as you would a `.clj` file. A relative path in it is resolved against the EDN file's directory, not the working directory.
+
 Entry point: `-main` dispatches via `babashka.cli`. For Clojure JVM, use `-T:meme` (e.g., `clojure -T:meme run :file '"hello.m1clj"'`).
 
 
@@ -786,7 +788,7 @@ Tags the lang with `:builtin? true` metadata so `register!` can refuse user atte
 (meme.registry/register! lang-name config)
 ```
 
-Register a user lang. `lang-name` is a keyword. `config` is an EDN-style map — the same format as `.edn` lang files. Symbols are resolved via `requiring-resolve`, strings and keywords follow the same rules as `load-edn`. Pre-resolved functions are also accepted. Thread-safe — extension conflict checks are atomic.
+Register a user lang. `lang-name` is a keyword. `config` is an EDN-style map — the same format as `.edn` lang files. Symbols are resolved via `requiring-resolve`, strings and keywords follow the same rules as `load-edn`, except that a relative path is taken as given: there is no EDN file to resolve it against. Pre-resolved functions are also accepted. Thread-safe — extension conflict checks are atomic.
 
 Both `:extension` (string) and `:extensions` (vector) are accepted. Both are normalized to a single `:extensions` vector. The `:extension` key is removed after normalization.
 
