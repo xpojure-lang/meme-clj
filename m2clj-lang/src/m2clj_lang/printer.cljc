@@ -492,7 +492,10 @@
   "For a head that is an explicit two-element `quote` call — the `CljList`
    spelling from the AST path or the plain seq from the form path — return
    its argument when m2clj would canonicalise it to a tick, else nil.
-   A quoted non-empty list renders as a bare paren instead and is sound."
+   A quoted non-empty list renders as a bare paren instead and is sound.
+   A call with something written before its `)` is left to the list
+   rendering, which keeps it: rebuilt from its argument alone, the head
+   lost it."
   [head ctx]
   (when (= :m2clj (:mode ctx))
     (cond
@@ -500,6 +503,7 @@
       (let [children (:children head)
             h (first children)]
         (when (and (= 2 (count children))
+                   (nil? (written-trivia head :close-trivia))
                    (instance? CljSymbol h)
                    (= "quote" (:name h))
                    (nil? (:ns h)))

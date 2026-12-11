@@ -1377,3 +1377,16 @@
           (is (every? #(<= (count %) 40) (str/split-lines out)) out)
           (is (= (lang/m1clj->forms src) (clj-parser/clj->forms out))))))))
 
+;; ---------------------------------------------------------------------------
+;; W6: m2clj rebuilt a `quote(…)` call head from its argument alone, so what
+;; was written before its `)` was deleted: a comment, a `#_`. m1clj kept it.
+;; ---------------------------------------------------------------------------
+
+(deftest a-quote-call-head-keeps-what-was-written-before-its-close
+  (let [src "quote(x ;; keep me\n)(y)"]
+    (is (= (lang/format-m1clj src nil) (m2/format-m2clj src nil))))
+  (is (str/includes? (m2/format-m2clj "quote(x #_z)(y)" nil) "#_z"))
+  (let [out (m2/clj->m2clj "((quote x ;; keep me\n) y)")]
+    (is (str/includes? out ";; keep me") out)
+    (is (= '[((quote x) y)] (m2/m2clj->forms out)))))
+

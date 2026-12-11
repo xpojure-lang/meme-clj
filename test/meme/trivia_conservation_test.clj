@@ -263,13 +263,7 @@
   ;; and D4 closed by construction, and C5 with the rule that a quote
   ;; collapses only when nothing written around it is lost), until the seed
   ;; with a list in head position.
-  {;; m2clj rebuilds a `quote(…)` head without what was written before its
-   ;; `)`.
-   :W6  [#{:m2-fmt :to-m2clj :cli-to-m2clj}
-         (fn [{:keys [base at]}]
-           (or (and (= base "quote(x)(y)") (= at 7))
-               (and (= base "((quote x) y)") (= at 9))))]
-   ;; A comment or `#_` written before a list head is dropped by the
+  {;; A comment or `#_` written before a list head is dropped by the
    ;; converters; before a symbol head it is kept.
    :W68 [#{:to-m1clj :to-m2clj :cli-to-m1clj :cli-to-m2clj}
          (fn [{:keys [base at]}] (and (= base "((quote x) y)") (= at 1)))]})
