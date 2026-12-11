@@ -49,6 +49,7 @@ Nothing has been sent (the plan's rule 9).
 | JR-17 | `` (read-string "`(^:once fn* [])") `` | `(clojure.core/with-meta (quote fn*) …)`: the metadata kept | `(quote fn*)`: dropped | yes | the corpus normalizer |
 | JR-18 | `` (read-string "`File") ``, `` "`Locale/getDefault" ``, no import | `(quote user/File)`, `(quote Locale/getDefault)` | `(quote java.io.File)`, `(quote java.util.Locale/getDefault)`, though `(resolve 'File)` is nil | yes | 14 corpus files |
 | JR-19 | `(read-string {:read-cond :preserve} "#(#?(:clj (f %)))")` | `(fn* [p1__3#] (#?(:clj (f p1__3#))))` | `(fn* [] (#?(:clj (f %))))`: a `%` in a preserved `#?` is not a parameter | yes | 1 corpus file |
+| JR-20 | `(read-string "010r10")`, `"1e1r1"`, `"01e1r0"` | error, `Invalid number` | `10`, `1`, `0`: a radix's base read as any number, `010`, `1e1` | yes | the Jolt guest's numbers |
 
 ## The corpus (J5)
 

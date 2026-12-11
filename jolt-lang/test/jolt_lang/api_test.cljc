@@ -53,7 +53,10 @@
    ["0_x52" :invalid "JX-2"]
    ;; `N` is a digit in radix 36, as in Clojure. Jolt takes it for a
    ;; suffix, here as without a separator.
-   ["36rZ_N" 1283 "JR-4"]])
+   ["36rZ_N" 1283 "JR-4"]
+   ;; A radix's base is one or two decimal digits, as in Clojure. Jolt
+   ;; reads any number there: 10, 0 and 10.
+   ["010r1_0" :invalid "JR-20"] ["1_0e0r0" :invalid "JR-20"] ["01_e1r0" :invalid "JR-20"]])
 
 (deftest digit-separators
   (doseq [[s v gap] numbers]
