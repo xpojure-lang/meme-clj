@@ -2571,3 +2571,22 @@
              (is (= (binding [*ns* (the-ns 'user)] (read-string {:read-cond :allow} src))
                     (binding [*ns* (the-ns 'user)] (first (read-eval src resolve-symbol))))
                  src)))))))
+
+;; W23. A chained call was placed where its last paren group opens: the
+;; outer list of `f(x)(y)(z)` at column 5, and on line 2 when a group broke
+;; one. A call starts where its leftmost head does, as `((f x) y)` starts
+;; at its first `(`.
+(deftest a-chained-call-is-at-its-leftmost-head
+  (let [at (fn [src] (let [form (first (lang/m1clj->forms src {:mode :eval}))]
+                       (loop [f form acc []]
+                         (if (seq? f)
+                           (recur (first f) (conj acc ((juxt :line :column) (meta f))))
+                           acc))))]
+    (is (= [[1 1] [1 1]] (at "f(x)(y)")))
+    (is (= [[1 1] [1 1] [1 1]] (at "f(x)(y)(z)")))
+    (is (= [[1 3] [1 3] [1 3]] (at "  f(\n)(y)(z)")))
+    (is (= [[2 2] [2 2]] (at ";; c\n f(x)(y)")))
+    (testing "a list written `(…)` is at its paren"
+      (let [form (first (clj-parser/clj->forms "((f x) y)" {:mode :eval}))]
+        (is (= [[1 1] [1 2]] [((juxt :line :column) (meta form))
+                              ((juxt :line :column) (meta (first form)))]))))))

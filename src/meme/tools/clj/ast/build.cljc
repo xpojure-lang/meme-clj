@@ -270,10 +270,15 @@
       (atom-node node opts)
 
       :call
+      ;; A call written `f(x)` starts where its head does — for a chained
+      ;; call `f(x)(y)`, its head's head: at `f`. Placed at its `(`, the
+      ;; outer call of `f(x)(y)(z)` was at the second group, and on another
+      ;; line than `f` when a group broke one.
       (do (check-closed! node "call")
           (let [head (cst->ast-node (:head node) opts)
                 args (read-children (:args node) opts)]
-            (nodes/->CljList (into [head] args) pos trivia (close-trivia node opts))))
+            (nodes/->CljList (into [head] args) (or (:pos head) pos) trivia
+                             (close-trivia node opts))))
 
       :list
       ;; Two parser-engine shapes feed this branch:

@@ -250,13 +250,8 @@
     ;; two `#()` with the same text are one set element or map key and are
     ;; refused as a duplicate. Clojure reads two distinct functions.
     [2 :by-design #(and (has #"Duplicate key: \(fn\* \[" (toolkit-error %)) (not (host-error %)))]]
-   [:W23
-    ;; A chained call `f(x)(y)(z)` is placed where its head's last paren
-    ;; group opens, not at `f`.
-    [1 :E #(and (= :m1clj (:guest %)) (has #"\)\(" (:src %))
-                (not ((erasing positions-as-longs conses-as-lists) %)))]]
    [:W28 [10253 :E (erasing conses-as-lists)]]
-   [:W74 [7933 :E (erasing conses-as-lists positions-as-longs)]]])
+   [:W74 [7934 :E (erasing conses-as-lists positions-as-longs)]]])
 
 (defn- claim [row]
   (some (fn [[id [_ _ claims?]]] (when (claims? row) id)) known-bad))

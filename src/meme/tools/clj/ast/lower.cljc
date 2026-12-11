@@ -342,7 +342,6 @@
    head. Tooling forms carry no position: they are compared and printed."
   [n opts]
   (let [children (:children n)
-        head (first children)
         ;; Inside a syntax-quote, an unquote spelled as a list —
         ;; `(clojure.core/unquote x)` — is an unquote to Clojure's
         ;; `SyntaxQuoteReader` and to `expand-sq`, and consumes a level like
@@ -366,9 +365,8 @@
         items (into lead (lower-children more (cond-> opts
                                                 spelled-unquote? (update ::sq-depth dec))))
         ;; Where the list's text starts: its `(` when written `(f x)`, its
-        ;; head when written `f(x)`.
-        at (fn [{:keys [line col]}] (when line [line col]))
-        [line col] (first (sort (keep (comp at :pos) [n head])))]
+        ;; head when written `f(x)` (the AST places a call there).
+        {:keys [line col]} (:pos n)]
     (cond
       (empty? items) (list)
       (and line (eval-mode? opts)) (with-meta (apply list items) {:line line :column col})
