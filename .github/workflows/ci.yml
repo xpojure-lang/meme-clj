@@ -102,6 +102,9 @@ jobs:
   fuzz:
     name: Fuzz (short)
     runs-on: ubuntu-latest
+    # The build plus seven 30 s targets is about ten minutes. A hung input is
+    # reported after 60 s; this bounds anything else.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

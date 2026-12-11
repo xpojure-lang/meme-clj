@@ -1,5 +1,48 @@
 {:paths ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "resources" "test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"]
- :tasks {meme {:doc "meme CLI: run, repl, to-clj, to-m1clj, format, inspect, version"
+ :tasks {:init
+         (defn fuzz-all!
+           "Run every fuzz target for `budget` (libFuzzer flags), each judged on
+            its own, and exit 1 if any failed. A new reproducer is a finding. A
+            nonzero exit without one means the target did not run (or found a
+            crash that already has a reproducer): a failure, never a pass.
+
+            In process (`-fork=0`, over `bb fuzz`'s default): a forked job is a
+            fresh JVM, and at a minute or less one ran 9 to 18 inputs, the seeds
+            mostly not among them. `-timeout=60`: libFuzzer's default gives a
+            hung input 20 minutes before it is reported."
+           [budget]
+           (let [jar "target/fuzzer.jar"
+                 crashes "fuzz/corpus/crashes"
+                 ;; libFuzzer's artifacts only: Jazzer also writes a
+                 ;; `Crash_<sha>.java` reproducer beside each `crash-<sha>`,
+                 ;; which counted one crash as two.
+                 finding? (fn [f] (re-find (re-pattern "^(crash|timeout|oom)-")
+                                           (str (babashka.fs/file-name f))))
+                 n-findings (fn [] (count (filter finding? (babashka.fs/list-dir crashes))))]
+             ;; A missing jar made every target exit nonzero, which was
+             ;; swallowed as "a finding" with no reproducer, and the gate
+             ;; passed having fuzzed nothing (T2).
+             (when-not (babashka.fs/exists? jar)
+               (println (str jar " is missing — run `bb fuzz-build` first."))
+               (System/exit 1))
+             ;; fuzz/corpus is gitignored, so the crashes dir may not exist yet.
+             (babashka.fs/create-dirs crashes)
+             (let [failures
+                   (vec (for [t ["roundtrip" "format" "idempotent" "forms-to-clj"
+                                 "native-clj" "cross-check" "clj-idempotent"]
+                              :let [before (n-findings)
+                                    exit (:exit (apply shell {:continue true}
+                                                       "bb" "fuzz" t "--"
+                                                       (concat budget ["-fork=0" "-timeout=60"])))
+                                    found (- (n-findings) before)]
+                              :when (or (pos? found) (not (zero? exit)))]
+                          (if (pos? found)
+                            (str t ": " found " new finding(s) in " crashes "/")
+                            (str t ": exited " exit " without a new reproducer — the target"
+                                 " did not run, or its crash already has one in " crashes "/"))))]
+               (doseq [f failures] (println "FAIL" f))
+               (when (seq failures) (System/exit 1)))))
+         meme {:doc "meme CLI: run, repl, to-clj, to-m1clj, format, inspect, version"
               :task (do (require '[meme.cli])
                         (apply (resolve 'meme.cli/-main) *command-line-args*))}
          test-meme {:doc "Run all .m1clj tests (eval + fixture)"
@@ -39,48 +82,10 @@
                              (shell "clojure" "-X:e2e"))}
          fuzz-build {:doc "Build fuzzer uberjar (AOT-compiled fuzz targets for Jazzer)"
                      :task (shell "clojure" "-T:build" "fuzzer-jar")}
-         ;; In process (`-fork=0`, over `bb fuzz`'s default): a forked job is a
-         ;; fresh JVM, and at a minute or less one ran 9 to 18 inputs, the seeds
-         ;; mostly not among them. In process a target runs every seed and
-         ;; about 60 inputs a second after.
          fuzz-quick {:doc "Run all 7 fuzz targets for up to 60 s each, in process (~8 min total)"
-                     :task (do (shell "bb" "fuzz" "roundtrip"      "--" "-runs=50000" "-max_total_time=60" "-fork=0")
-                               (shell "bb" "fuzz" "format"         "--" "-runs=50000" "-max_total_time=60" "-fork=0")
-                               (shell "bb" "fuzz" "idempotent"     "--" "-runs=50000" "-max_total_time=60" "-fork=0")
-                               (shell "bb" "fuzz" "forms-to-clj"   "--" "-runs=50000" "-max_total_time=60" "-fork=0")
-                               (shell "bb" "fuzz" "native-clj"     "--" "-runs=50000" "-max_total_time=60" "-fork=0")
-                               (shell "bb" "fuzz" "cross-check"    "--" "-runs=50000" "-max_total_time=60" "-fork=0")
-                               (shell "bb" "fuzz" "clj-idempotent" "--" "-runs=50000" "-max_total_time=60" "-fork=0"))}
+                     :task (fuzz-all! ["-max_total_time=60" "-runs=50000"])}
          fuzz-ci {:doc "Short fuzz budget over all 7 targets; fail if a target finds a crash or does not run"
-                  :task (let [jar "target/fuzzer.jar"
-                              crashes "fuzz/corpus/crashes"
-                              n-crashes (fn [] (count (babashka.fs/list-dir crashes)))]
-                          ;; A missing jar made every target exit nonzero, which
-                          ;; was swallowed as "a finding" with no reproducer, and
-                          ;; the gate passed having fuzzed nothing (T2).
-                          (when-not (babashka.fs/exists? jar)
-                            (println (str jar " is missing — run `bb fuzz-build` first."))
-                            (System/exit 1))
-                          ;; fuzz/corpus is gitignored, so the crashes dir may not exist yet.
-                          (babashka.fs/create-dirs crashes)
-                          ;; Every target runs; each is judged on its own. A new
-                          ;; reproducer is a finding. A nonzero exit WITHOUT one
-                          ;; means the target did not run — also a failure, never
-                          ;; a pass.
-                          (let [failures
-                                (vec (for [t ["roundtrip" "format" "idempotent" "forms-to-clj"
-                                              "native-clj" "cross-check" "clj-idempotent"]
-                                           :let [before (n-crashes)
-                                                 exit (:exit (shell {:continue true}
-                                                                    "bb" "fuzz" t "--"
-                                                                    "-max_total_time=30" "-runs=20000" "-fork=0"))
-                                                 found (- (n-crashes) before)]
-                                           :when (or (pos? found) (not (zero? exit)))]
-                                       (if (pos? found)
-                                         (str t ": " found " new crash reproducer(s) in " crashes "/")
-                                         (str t ": exited " exit " without a reproducer — the target did not run"))))]
-                            (doseq [f failures] (println "FAIL" f))
-                            (when (seq failures) (System/exit 1))))}
+                  :task (fuzz-all! ["-max_total_time=30" "-runs=20000"])}
          fuzz {:doc "Run Jazzer fuzz target. Usage: bb fuzz [target] [-- jazzer-opts]"
                :task (let [[target & opts] *command-line-args*
                            target (or target "roundtrip")
