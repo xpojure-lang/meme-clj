@@ -576,15 +576,16 @@
    (defn- ns-mapping
      "What `*ns*` maps the unqualified symbol to: a var, a class, or nil.
 
-      `Compiler.resolveSymbol` asks `Namespace.getMapping`, and so does this.
-      Not `ns-resolve`, which is the compiler's LOOKUP and does more: it
-      loads and initialises a class named in full, and it knows `ns` and
-      `in-ns` in a namespace that refers nothing (P6-R1).
+      `Compiler.resolveSymbol` asks `Namespace.getMapping`, and this asks the
+      same table, `ns-map`, which every host with namespaces has (Jolt has
+      no `getMapping`). Not `ns-resolve`, which is the compiler's LOOKUP and
+      does more: it loads and initialises a class named in full, and it
+      knows `ns` and `in-ns` in a namespace that refers nothing (P6-R1).
 
       Babashka has no `Namespace` to ask; there `ns-resolve` is SCI's."
      [sym]
      #?(:bb (try (ns-resolve *ns* sym) (catch Exception _ nil))
-        :clj (.getMapping ^clojure.lang.Namespace *ns* sym))))
+        :clj (get (ns-map *ns*) sym))))
 
 #?(:clj
    (defn- var-symbol
@@ -598,10 +599,11 @@
       `(meta #'other)`, which is how potemkin's `import-vars` leaves them)
       was named as the other var (P6-R1). SCI's vars carry only metadata."
      [v]
+     ;; `(symbol v)` is `Var.toSymbol`, which reads `v.ns` and `v.sym`; Jolt
+     ;; has it, and not those fields.
      #?(:bb (let [m (meta v)]
               (symbol (name (ns-name (:ns m))) (name (:name m))))
-        :clj (symbol (name (.-name (.-ns ^clojure.lang.Var v)))
-                     (name (.-sym ^clojure.lang.Var v))))))
+        :clj (symbol v))))
 
 #?(:clj
    (defn host-resolve-symbol
