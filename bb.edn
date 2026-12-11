@@ -67,6 +67,11 @@
                                        'm2clj-lang.printer-test
                                        'clj-lang.printer-test)]
                                   (System/exit (if (pos? (+ fail error)) 1 0))))}
+         test-jolt {:doc "Run the test namespaces under Jolt (doc/jolt-plan-2026-12-11.md, J2); skipped when jolt is not on the PATH"
+                    :task (if (babashka.fs/which "jolt")
+                            (shell {:extra-env {"JOLT_CACHE_DIR" "target/jolt-cache"}}
+                                   "jolt" "-M:jolt-test")
+                            (println "test-jolt: jolt is not on the PATH; skipped"))}
          test-cljs {:doc "Run ClojureScript tests under Node.js"
                     :task (try
                             (shell "clojure" "-M:cljs-test")

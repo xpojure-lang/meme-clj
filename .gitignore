@@ -13,3 +13,4 @@ out/
 .calva/
 .clover/
 fuzz/corpus/
+.jolt/
