@@ -168,7 +168,11 @@
         ;; `a/1`, rejects the out-of-range octal escape `\400`, and ends a
         ;; comment at a lone CR.
         ":a/b/c" :follows-clojure "a/b/c" :follows-clojure "a/1" :follows-clojure
-        "\"\\400\"" :follows-clojure "a ;c\rb" :follows-clojure})))
+        "\"\\400\"" :follows-clojure "a ;c\rb" :follows-clojure
+        ;; ClojureScript's reader also takes `nil` and `1` for a namespaced
+        ;; map's prefix. Clojure's reads them as forms that name no
+        ;; namespace, and refuses them, as the toolkit does.
+        "#:nil{:b 1}" :follows-clojure "#:1{:b 1}" :follows-clojure})))
 
 (def ^:private known-bad-tooling
   "Rows only the tooling reading disagrees on. In eval mode each is an error,
