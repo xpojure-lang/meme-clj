@@ -30,6 +30,7 @@
    raising it requires explicit acknowledgment of a regression."
   (:require [clojure.test :refer [deftest is]]
             [meme.test-util :as tu]
+            [meme.tools.host :as host]
             [clojure.java.io :as io]))
 
 (def ^:private vendor-dir "test/vendor")
@@ -53,12 +54,52 @@
    "medley"      0
    "hiccup"      0})
 
+(def ^:private jolt-eval-gaps
+  "Under Jolt the host's reader is Jolt's. These files hold a syntax-quoted
+   short class name the namespace does not import (`File`, `Locale`, `Var`),
+   which Jolt resolves to the class and Clojure does not (doc/jolt-gaps.md,
+   JR-18). They diverge there, and must, until Jolt reads them as Clojure."
+  (if (= :jolt host/id)
+    {
+      "core.async/src/main/clojure/clojure/core/async/impl/go.clj" :JR-18
+      "ring/checkouts/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/checkouts/ring-devel/checkouts/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/checkouts/ring-jetty-adapter/checkouts/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/checkouts/ring-jetty-adapter/checkouts/ring-jakarta-servlet/test/ring/util/jakarta/test/servlet.clj" :JR-18
+      "ring/checkouts/ring-servlet/checkouts/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/checkouts/ring-servlet/test/ring/util/test/servlet.clj" :JR-18
+      "ring/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/ring-devel/checkouts/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/ring-jakarta-servlet/test/ring/util/jakarta/test/servlet.clj" :JR-18
+      "ring/ring-jetty-adapter/checkouts/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/ring-jetty-adapter/checkouts/ring-jakarta-servlet/test/ring/util/jakarta/test/servlet.clj" :JR-18
+      "ring/ring-servlet/checkouts/ring-core/test/ring/middleware/test/file_info.clj" :JR-18
+      "ring/ring-servlet/test/ring/util/test/servlet.clj" :JR-18}
+    {}))
+
+(def ^:private jolt-tooling-gaps
+  "The same, read with `:read-cond :preserve`, and one more: a `%` inside a
+   preserved `#?` in a `#()` is left a `%` by Jolt (JR-19)."
+  (if (= :jolt host/id)
+    (assoc jolt-eval-gaps "malli/src/malli/core.cljc" :JR-19)
+    {}))
+
+(defn- with-jolt-gap
+  "`result` for the file at `path`: a listed Jolt gap's divergence marked as
+   such, and a listed file that no longer diverges marked closed."
+  [gaps result path]
+  (if-let [gap (gaps (subs (str path) (inc (count vendor-dir))))]
+    (assoc result :jolt-gap gap
+           :status (if (= :diverged (:status result)) :jolt-gap :jolt-gap-closed))
+    result))
+
 (defn- cross-check-project
   [project-dir]
   (let [project-name (.getName project-dir)
         files (tu/find-clj-files project-dir)
         results (mapv (fn [f]
-                        (assoc (tu/cross-check-file f) :path (str f)))
+                        (-> (with-jolt-gap jolt-tooling-gaps (tu/cross-check-file f) f)
+                            (assoc :path (str f))))
                       files)
         by-status (group-by :status results)]
     {:project project-name
@@ -69,6 +110,7 @@
      :native-crash-count (count (:native-crash by-status))
      :native-crashes (:native-crash by-status)
      :expander-error-count (count (:expander-error by-status))
+     :jolt-gap-closed (:jolt-gap-closed by-status)
      :read-string-incomplete-count (count (:read-string-incomplete by-status))}))
 
 (defn- shorten [v]
@@ -117,6 +159,8 @@
       (is (pos? (:total-files result))
           (str project-name " — no .clj/.cljc files under " dir
                ". Run: git submodule update --init"))
+      (doseq [{:keys [path jolt-gap]} (:jolt-gap-closed result)]
+        (is false (str path " — " jolt-gap ": Jolt now reads it as Clojure does; delete its row")))
       ;; Crash gate — never tolerate.
       (is (zero? (:native-crash-count result))
           (str project-name " — native parser crashed on "
@@ -160,10 +204,14 @@
   (let [files (mapcat tu/find-clj-files
                       (filter #(.isDirectory ^java.io.File %)
                               (.listFiles (io/file vendor-dir))))]
-    (group-by :status (map #(assoc (tu/eval-check-file % opts) :path (str %)) files))))
+    (group-by :status (map #(-> (with-jolt-gap jolt-eval-gaps (tu/eval-check-file % opts) %)
+                                     (assoc :path (str %)))
+                           files))))
 
 (deftest the-eval-reader-reads-the-vendor-corpus-as-clojure-does
-  (let [{:keys [ok diverged toolkit-error read-incomplete]} (eval-check-corpus nil)]
+  (let [{:keys [ok diverged toolkit-error read-incomplete jolt-gap-closed]} (eval-check-corpus nil)]
+    (doseq [{:keys [path jolt-gap]} jolt-gap-closed]
+      (is false (str path " — " jolt-gap ": Jolt now reads it as Clojure does; delete its row")))
     (println (format "\n=== eval-reader parity === %d ok  diverged=%d  toolkit-error=%d  clj-incomplete=%d"
                      (count ok) (count diverged) (count toolkit-error) (count read-incomplete)))
     ;; No vacuous pass: 627 files when this was written.

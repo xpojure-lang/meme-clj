@@ -43,6 +43,24 @@ Nothing has been sent (the plan's rule 9).
 | JR-12 | `` (load-string "`(a `(b))") `` | `(user/a (clojure.core/seq (clojure.core/concat (clojure.core/list (quote user/b)))))` | `(user/a (clojure.core/__sqcat (clojure.core/__sq1 (quote user/b))))`: the load path expands with helpers of its own, where `read-string` expands as Clojure does | yes | m1clj run (left out) |
 | JR-13 | `(load-string "(meta (#(identity ^{:k %} []) 5))")`, `"(#(vector %1 #_%&) 1 2 3)"` | `{:k 5}`, `[1]`: `#()` counts a `%` in metadata and under `#_` | error: `%` unresolved; an `ArityException` | yes | m1clj run (left out) |
 | JR-14 | `(load-string "#?(:clj 1 :cljs 2)")` | error: `Conditional read not allowed` | `1` | yes | m1clj run (left out) |
+| JR-15 | `(read-string "#(f %1 %&)")` | `(fn* [p1__3# & rest__4#] …)`: the position in the name | `(fn* [p__1# & p__2#] …)` | no | the corpus normalizer |
+| JR-16 | `` (read-string "`(a true nil)") `` | `… (clojure.core/list (quote true)) (clojure.core/list (quote nil))` | `… (clojure.core/list true) (clojure.core/list nil)` | yes | the corpus normalizer |
+| JR-17 | `` (read-string "`(^:once fn* [])") `` | `(clojure.core/with-meta (quote fn*) …)`: the metadata kept | `(quote fn*)`: dropped | yes | the corpus normalizer |
+| JR-18 | `` (read-string "`File") ``, `` "`Locale/getDefault" ``, no import | `(quote user/File)`, `(quote Locale/getDefault)` | `(quote java.io.File)`, `(quote java.util.Locale/getDefault)`, though `(resolve 'File)` is nil | yes | 14 corpus files |
+| JR-19 | `(read-string {:read-cond :preserve} "#(#?(:clj (f %)))")` | `(fn* [p1__3#] (#?(:clj (f p1__3#))))` | `(fn* [] (#?(:clj (f %))))`: a `%` in a preserved `#?` is not a parameter | yes | 1 corpus file |
+
+## The corpus (J5)
+
+The vendored corpus is 658 files. Each is read by Jolt's reader and by the
+clj guest, on Jolt, in both reading modes (`meme.vendor-cross-check-test`,
+in the tier). The same 31 files are unreadable on both hosts (an
+`::alias/kw` with no alias, a record literal under `*read-eval*` false).
+Of the 627 left, 613 read alike.
+
+JR-15, JR-16 and JR-17 are normalized away on Jolt, both sides to Jolt's
+spelling, because each is a whole-file pattern and the forms are the same
+otherwise. JR-18 and JR-19 are rows: the 15 files are listed, and each
+must still diverge.
 
 Where the toolkit leaves Clojure as well, the rows agree on Jolt. JR-5's
 `\a-b` is the toolkit's M14, JR-7 its PARSE-9, and JR-6's `#nil` its

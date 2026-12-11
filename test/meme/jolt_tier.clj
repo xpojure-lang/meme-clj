@@ -4,7 +4,7 @@
    `:jolt-test` alias, `jolt -M:jolt-test`; the same alias runs it on the JVM.
 
    It runs every `.cljc` test namespace, found by walking the test roots, and
-   the `.clj` namespaces in `runtime-namespaces`; or the namespaces named on
+   the `.clj` namespaces in `clj-namespaces`; or the namespaces named on
    its command line, `jolt -M:jolt-test meme.foo-test`. A namespace that does not
    load is a failure, as a test is. Where Jolt differs from the JVM by
    design, the test says so in a `#?(:jolt …)` row and names the rule; the
@@ -15,9 +15,12 @@
 
 (def ^:private test-roots ["test" "m1clj-lang/test" "m2clj-lang/test" "clj-lang/test"])
 
-(def runtime-namespaces
-  "The `.clj` test namespaces the tier runs: the runtime, where it applies.
-   They ask `meme.tools.host` what a load wraps and binds.
+(def clj-namespaces
+  "The `.clj` test namespaces the tier runs:
+   - the runtime, where it applies. These ask `meme.tools.host` what a load
+     wraps and binds.
+   - the vendor corpus gate (J5): 658 files read by Jolt's reader and by
+     the clj guest, in both reading modes.
 
    Left out:
    - `meme.loader-test`: Jolt's `require` does not come through
@@ -27,10 +30,11 @@
      and Jolt's answers there are its own (`doc/jolt-gaps.md`, JR-12 to
      JR-14, JH-7 to JH-9). One row, unbounded recursion, never returns on
      Jolt (JH-7).
-   - The JVM-only gates: the vendor corpus, G1, G2, G6, generative, dogfood
-     and the meta tests."
+   - The JVM-only gates: G1, G2, G6, generative, dogfood and the meta
+     tests."
   '[meme.registry-test meme.tools.run-test meme.cli-test
-    m2clj-lang.run-test m1clj-lang.repl-test])
+    m2clj-lang.run-test m1clj-lang.repl-test
+    meme.vendor-cross-check-test])
 
 (defn- cljc-test-namespaces []
   (sort
@@ -49,7 +53,7 @@
 (defn -main [& args]
   (let [nses (if (seq args)
                (map symbol args)
-               (concat (cljc-test-namespaces) runtime-namespaces))
+               (concat (cljc-test-namespaces) clj-namespaces))
         loaded (doall (for [n nses]
                         (try (require n) [n nil]
                              (catch Throwable e [n e]))))

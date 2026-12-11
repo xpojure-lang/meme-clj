@@ -8,7 +8,9 @@
             [meme.tools.clj.expander :as expander]
             [meme.tools.clj.run :as clj-run]
             [clojure.java.io :as io]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [clojure.walk :as walk]
+            [meme.tools.host :as host]))
 
 ;; ---------------------------------------------------------------------------
 ;; Clojure reader — read all forms from a .clj/.cljc file
@@ -163,6 +165,12 @@
 (defn- normalize-symbol [sym]
   (let [n (name sym)]
     (cond
+      ;; Inside a syntax-quote Jolt's `#()` parameter has no position in its
+      ;; name, the rest parameter included: `p__5__1__auto__` (JR-15). There
+      ;; the position is not compared.
+      (and (= :jolt host/id) (re-matches #"(?:p\d*|rest)__\d+(?:__\d+)?__auto__" n))
+      'p__<g>__auto__
+
       ;; #()'s rest-arg: native emits `%&`, read-string emits `rest__<id>#`.
       (or (= sym '%&) (re-matches rest-arg-rs-pattern n))
       '<rest>
@@ -181,6 +189,27 @@
 
       :else sym)))
 
+(defn- jolt-anon-fn?
+  "`(fn* [p__1# & p__2#] …)`: an anonymous function as Jolt's reader writes
+   it, its parameters named `p__N#` with no position, the rest parameter
+   too (doc/jolt-gaps.md, JR-15). Clojure writes `p1__N#` and `rest__N#`."
+  [form]
+  (and (= :jolt host/id) (seq? form) (= 'fn* (first form))
+       (vector? (second form)) (seq (second form))
+       (every? #(and (symbol? %) (or (= '& %) (re-matches #"p__\d+#" (name %))))
+               (second form))))
+
+(defn- rename-jolt-anon-fn
+  "The parameters of a `jolt-anon-fn?` renamed by their place, as
+   `normalize-symbol` names Clojure's."
+  [[_ params :as form]]
+  (let [fixed (take-while #(not= '& %) params)
+        rest-param (second (drop-while #(not= '& %) params))]
+    (walk/postwalk-replace
+      (cond-> (zipmap fixed (map #(symbol (str "<arg-" % ">")) (iterate inc 1)))
+        rest-param (assoc rest-param '<rest>))
+      form)))
+
 (defn normalize-form
   "Recursively normalise away surface differences between read-string
   and the native parser. See namespace comment above for the rules.
@@ -190,6 +219,21 @@
   [form]
   (cond
     (symbol? form) (normalize-symbol form)
+
+    (jolt-anon-fn? form) (normalize-form (rename-jolt-anon-fn form))
+
+    ;; Jolt's syntax-quote leaves `true`, `false` and `nil` bare, where
+    ;; Clojure quotes them (JR-16), and drops a symbol's metadata, where
+    ;; Clojure writes `(with-meta (quote s) …)` (JR-17). Both sides are taken
+    ;; to Jolt's spelling.
+    (and (= :jolt host/id) (seq? form) (= 'quote (first form))
+         (contains? #{true false nil} (second form)) (= 2 (count form)))
+    (second form)
+
+    (and (= :jolt host/id) (seq? form) (= 'clojure.core/with-meta (first form))
+         (= 3 (count form)) (seq? (second form)) (= 'quote (first (second form)))
+         (symbol? (second (second form))))
+    (normalize-form (second form))
 
     ;; IEEE 754 NaN is never `=` to itself; collapse to a sentinel.
     ;; Without this, ##NaN inputs always diverge between read-string and
@@ -201,10 +245,9 @@
     (instance? java.util.regex.Pattern form)
     (str "#regex \"" (.pattern ^java.util.regex.Pattern form) "\"")
 
-    (instance? clojure.lang.ReaderConditional form)
-    (clojure.lang.ReaderConditional/create
-      (normalize-form (.form ^clojure.lang.ReaderConditional form))
-      (.splicing ^clojure.lang.ReaderConditional form))
+    ;; Through its keys, which every host's has, not its fields.
+    (reader-conditional? form)
+    (reader-conditional (normalize-form (:form form)) (:splicing? form))
 
     ;; Into a tagged literal too: a regex inside one made two equal literals
     ;; unequal (the fuzz cross-check, on `#t #"a"`).
