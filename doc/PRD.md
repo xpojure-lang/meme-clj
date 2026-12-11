@@ -352,6 +352,14 @@ m1clj rules inside. No opaque regions.
   `:leading-trivia` record fields and is lossless.** Tooling that
   needs comment fidelity should consume the AST.
 
+- **REPL: an error on a later line of an open form waits for the form to
+  close.** The REPL reads a multi-line form in linear time by not reading
+  its unfinished last form again on every line: it reads it when it first
+  appears, so an error on that line is shown at once, and again when no
+  delimiter or string is left open. `clojure.main` reads from a stream and
+  shows an error on the line where it is typed; here an error on the third
+  line of a form still open after it is shown when the form closes.
+
 
 ## Completed work (post-initial release)
 
