@@ -87,7 +87,8 @@
   "Rows the generator cannot reach: stacked discards over several forms, and
    discards next to the delimiters and trivia they meet (Phase 2), and
    beside a top-level `#?@`; chained calls; a map past 8 entries;
-   syntax-quoted metadata naming positions. A
+   syntax-quoted metadata naming positions; a spelled unquote whose head a
+   `#?` selects. A
    third element says what the m1clj column compares of positions."
   [["[#_#_ a #_b c d]" "[#_#_ a #_b c d]"] ["[#_ #_ a b c]" "[#_ #_ a b c]"]
    ["[#_#_ ; c\n a b c]" "[#_#_ ; c\n a b c]"] ["[#_ ; c\n x y]" "[#_ ; c\n x y]"]
@@ -103,7 +104,10 @@
    ["`^{:col 3} [a]" "`^{:col 3} [a]"]
    ;; A discard beside a top-level `#?@` is not at the top level (W21).
    ["#_[#?@(:clj [1])] #?@(:cljs [2])" "#_[#?@(:clj [1])] #?@(:cljs [2])"]
-   ["#?@(:cljs [2] #_[#?@(:clj [1])])" "#?@(:cljs [2] #_[#?@(:clj [1])])"]])
+   ["#?@(:cljs [2] #_[#?@(:clj [1])])" "#?@(:cljs [2] #_[#?@(:clj [1])])"]
+   ;; An unquote spelled as a list whose head a `#?` selects (W22).
+   ["`(#?(:clj clojure.core/unquote) ~x)" "`#?(:clj clojure.core/unquote)( ~x)" :lines]
+   ["``(#?(:clj clojure.core/unquote) ~x)" "``#?(:clj clojure.core/unquote)( ~x)" :lines]])
 
 (def ^:private rows
   (vec (distinct
@@ -224,7 +228,7 @@
     ;; By design, not a finding: a `~` no backtick consumes is refused when
     ;; read. Clojure reads it as a call to the unbound `clojure.core/unquote`
     ;; and fails at eval.
-    [1708 :by-design #(has #"no matching enclosing syntax-quote" (toolkit-error %))]]
+    [1710 :by-design #(has #"no matching enclosing syntax-quote" (toolkit-error %))]]
    [:M17
     ;; By design (decision D-3). A conditional that yields no form for the
     ;; platform, or a `#?@`, as the operand of a prefix: Clojure's prefix

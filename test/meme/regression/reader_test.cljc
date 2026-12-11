@@ -2536,3 +2536,38 @@
                          (let [f (read {:read-cond :allow :eof ::eof} r)]
                            (if (= ::eof f) acc (recur (conj acc f)))))))
                src))))))
+
+;; W22. Inside a syntax-quote, a list whose head is `clojure.core/unquote`
+;; is an unquote and consumes a level — but eval-mode lowering asked the AST
+;; head, so a head written `^:m clojure.core/unquote` or selected by a `#?`
+;; was not one, its `~x` was consumed by the backtick instead, and
+;; `` `(^:m clojure.core/unquote ~x) `` evaluated to the `CljUnquote`
+;; record. Clojure's `isUnquote` compares the symbol read.
+(deftest a-spelled-unquote-is-decided-on-the-head-read
+  (let [read-eval (fn [src & [resolve-symbol]]
+                    (try (clj-parser/clj->forms src (cond-> {:mode :eval :read-cond :allow}
+                                                      resolve-symbol (assoc :resolve-symbol resolve-symbol)))
+                         (catch #?(:clj Exception :cljs :default) e (ex-message e))))
+        record? (fn [forms] (some #(instance? #?(:clj meme.tools.clj.forms.CljUnquote
+                                                 :cljs forms/CljUnquote) %)
+                                  (tree-seq coll? seq forms)))
+        refused? #(and (string? %) (str/includes? % "has no matching enclosing syntax-quote"))]
+    (testing "refused as the plain spelling is: its `~x` has no level left"
+      (doseq [src ["`(clojure.core/unquote ~x)" "`(^:m clojure.core/unquote ~x)"
+                   "`(#?(:default clojure.core/unquote) ~x)"
+                   "`(#?(:no-such-feature a) clojure.core/unquote ~x)"]]
+        (is (refused? (read-eval src)) src)))
+    (testing "and read, with no record left, where a level remains"
+      (doseq [src ["``(^:m clojure.core/unquote ~x)" "``(#?(:default clojure.core/unquote) ~x)"
+                   "`(^:m clojure.core/unquote x)" "`[(#?(:default clojure.core/unquote-splicing) xs)]"]]
+        (let [r (read-eval src)]
+          (is (and (vector? r) (not (record? r))) (str src " " (pr-str r))))))
+    #?(:clj
+       (testing "as Clojure reads them"
+         (let [resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)]
+           (doseq [src ["``(^:m clojure.core/unquote ~x)" "``(#?(:clj clojure.core/unquote) ~x)"
+                        "``(#?(:cljs a) ^:m clojure.core/unquote ~x)" "`(^:m clojure.core/unquote x)"
+                        "`[(#?(:clj clojure.core/unquote-splicing) xs)]"]]
+             (is (= (binding [*ns* (the-ns 'user)] (read-string {:read-cond :allow} src))
+                    (binding [*ns* (the-ns 'user)] (first (read-eval src resolve-symbol))))
+                 src)))))))

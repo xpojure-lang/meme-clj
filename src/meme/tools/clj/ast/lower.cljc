@@ -349,15 +349,22 @@
         ;; one. Counting only `~` nodes let the `~x` of
         ;; `` `(clojure.core/unquote ~x) `` through with no backtick left for
         ;; it, and the program's value was the `CljUnquote` record.
+        ;;
+        ;; Decided as they decide it: on the list's first form, read, by the
+        ;; expander's own predicates. `isUnquote` compares symbols, so a head
+        ;; written `^:m clojure.core/unquote`, or selected by a `#?`, is one
+        ;; too. So the children are lowered until the first form appears, and
+        ;; the rest with the level that form says.
+        [lead more] (loop [lead [] nodes (seq children)]
+                      (if (or (seq lead) (empty? nodes))
+                        [lead nodes]
+                        (recur (into lead (lower-seq (first nodes) opts)) (next nodes))))
         spelled-unquote? (and (eval-mode? opts)
                               (pos? (::sq-depth opts 0))
-                              (instance? CljSymbol head)
-                              (= "clojure.core" (:ns head))
-                              (contains? #{"unquote" "unquote-splicing"} (:name head)))
-        items (if spelled-unquote?
-                (into [(ast->form head opts)]
-                      (lower-children (rest children) (update opts ::sq-depth dec)))
-                (lower-children children opts))
+                              (or (forms/sq-unquote? (seq lead))
+                                  (forms/sq-unquote-splicing? (seq lead))))
+        items (into lead (lower-children more (cond-> opts
+                                                spelled-unquote? (update ::sq-depth dec))))
         ;; Where the list's text starts: its `(` when written `(f x)`, its
         ;; head when written `f(x)`.
         at (fn [{:keys [line col]}] (when line [line col]))
