@@ -2789,3 +2789,29 @@
                                ["#{nil #?@(:default [nil])}" "#{nil nil}"]]]
         (is (some? (message #(clj-parser/clj->forms plain))) plain)
         (is (= (message #(clj-parser/clj->forms plain)) (message #(materialized spliced))) spliced)))))
+
+;; W69, found by Phase B's review. Clojure's syntax-quote of a keyword,
+;; number, character or string is that value, read before the map holding
+;; it is built: `#:ns{`:a 1}` is `{:ns/a 1}`, and `{`:a 1 :a 2}` a duplicate
+;; `:a`. Tooling forms keep the syntax-quote as a record, which the
+;; namespaced map left unqualified and the duplicate check took for another
+;; key, so `expand-forms` and `forms->clj` gave `{:a 1}` and accepted the
+;; duplicate; the eval path agreed with Clojure. The fuzz target
+;; `cross-check` carried a rule for it.
+(deftest a-syntax-quoted-literal-key-is-its-value
+  (let [expanded #(first (expander/expand-forms (clj-parser/clj->forms %)))
+        refused? #(try (%) false (catch #?(:clj Exception :cljs :default) _ true))]
+    (is (= {:ns/a 1 :ns/b 2} (expanded "#:ns{`:a 1 :b 2}")))
+    (is (= {:a 1} (expanded "#:ns{`:_/a 1}")))
+    (is (= {:x/a 1} (expanded "#:ns{`:x/a 1}")))
+    (is (= {:ns/a 1 :ns/b 2}
+           (first (expander/expand-forms
+                    (:forms (stages/step-evaluate-reader-conditionals
+                              (stages/run "#:ns{`:a 1 #?@(:default [:b 2])}"
+                                          {:grammar clj-grammar/grammar})))))))
+    (doseq [src ["{`:a 1 :a 2}" "#{`:a :a}" "#:ns{`:a 1 :ns/a 2}" "{`1 1 1 2}"
+                 "{[`:a] 1 [:a] 2}" "#{`\"s\" \"s\"}"]]
+      (is (refused? #(clj-parser/clj->forms src)) src)
+      #?(:clj (is (refused? #(read-string src)) (str "Clojure: " src))))
+    #?(:clj (doseq [src ["#:ns{`:a 1 :b 2}" "#:ns{`:_/a 1}" "#:ns{`:x/a 1}"]]
+              (is (= (read-string src) (expanded src)) (str "Clojure: " src))))))

@@ -350,20 +350,6 @@
             (if (identical? form eof) acc (recur (conj acc form)))))))
     (catch Exception _ nil)))
 
-(defn- syntax-quoted-keyword-key?
-  "Does `form` hold a map with a syntax-quoted keyword as a key? Known bad,
-   W69: Clojure reads a namespaced map's keys with `read`, which makes
-   `` `:a `` the keyword `:a` before the map qualifies it, so
-   `#:ns{`:a 1}` is `{:ns/a 1}`, as the eval path reads it too. Tooling
-   forms keep the syntax-quote, and expanding them afterwards gives `:a`.
-   Phase E; delete this rule with the fix."
-  [form]
-  (boolean
-    (some (fn [x]
-            (and (map? x) (not (record? x))
-                 (some #(and (forms/syntax-quote? %) (keyword? (:form %))) (keys x))))
-          (tree-seq coll? seq form))))
-
 (defn xc-fuzzerTestOneInput
   [^FuzzedDataProvider data]
   (let [s (.consumeRemainingAsString data)]
@@ -378,11 +364,7 @@
                                     {:resolve-symbol clj-run/default-resolve-symbol})))
                   rs-norm  (mapv tu/normalize-form rs-forms)
                   nat-norm (mapv tu/normalize-form expanded)]
-              ;; Form by form, so a known-bad form leaves the others checked.
-              (when-not (and (= (count rs-norm) (count nat-norm))
-                             (every? true? (map (fn [r n form]
-                                                  (or (= r n) (syntax-quoted-keyword-key? form)))
-                                                rs-norm nat-norm native)))
+              (when-not (= rs-norm nat-norm)
                 (throw (AssertionError.
                          (str "Cross-check parity break!\n"
                               "  input:           " (pr-str s) "\n"

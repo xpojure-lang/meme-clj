@@ -154,6 +154,24 @@
   #?(:clj (instance? clojure.lang.IObj v)
      :cljs (satisfies? IWithMeta v)))
 
+(defn- read-literals
+  "`k` as Clojure's reader reads it into a map or a set: a syntax-quote of a
+   keyword, number, character or string is that value — `SyntaxQuoteReader`
+   returns it as it is — at any depth. Tooling forms keep the record, which
+   expanding turns into the value afterwards; a key is decided before that,
+   so `{`:a 1 :a 2}` is a duplicate `:a` there too (W69)."
+  [k]
+  (cond
+    (forms/syntax-quote? k)
+    (let [f (forms/unwrap-raw (:form k))]
+      (if (or (keyword? f) (number? f) (string? f) (char? f)) (:form k) k))
+    (record? k) k
+    (seq? k) (forms/rebuild-seq k (map read-literals k))
+    (vector? k) (mapv read-literals k)
+    (map? k) (into {} (map (fn [[a b]] [(read-literals a) (read-literals b)])) k)
+    (set? k) (into #{} (map read-literals) k)
+    :else k))
+
 (defn canonical-key
   "The value a key stands for: every CljRaw in it (hex numbers,
    unicode-escaped chars, etc.) unwrapped to its :value, so duplicate-key
@@ -167,7 +185,7 @@
    were two — `{[\\A] 1 [\\u0041] 2}` read as a two-entry map whose first
    value every later stage then dropped, silently."
   [k]
-  (forms/unwrap-raw k))
+  (forms/unwrap-raw (read-literals k)))
 
 (defn find-duplicate
   "Return `[element]` for the first element of coll whose canonical-key form

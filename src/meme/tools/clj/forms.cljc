@@ -170,22 +170,6 @@
   [kvs]
   (if (<= (count kvs) 16) (apply array-map kvs) (apply hash-map kvs)))
 
-(defn qualify-map-key
-  "A key of a `#:ns{…}` map as the reader gives it: one in the `_`
-   namespace loses it (`#:foo{:_/a 1}` is `{:a 1}`), a bare keyword or
-   symbol takes `qual-ns`, any other is kept. With no `qual-ns` (`#::{}`
-   read with no resolver) only the `_` rule applies. The one statement of
-   the rule: the reader and the reader-conditional stage both call it
-   (W53)."
-  [qual-ns k]
-  (cond
-    (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
-    (and (symbol? k) (= "_" (namespace k))) (symbol (name k))
-    (str/blank? qual-ns) k
-    (and (keyword? k) (nil? (namespace k))) (keyword qual-ns (name k))
-    (and (symbol? k) (nil? (namespace k))) (symbol qual-ns (name k))
-    :else k))
-
 (defn reader-list
   "A list built as the host's reader builds what its reader macros read to:
    `'x`, `@x`, `#'x`, `#()`, and every list in a syntax-quote's expansion.
@@ -296,6 +280,28 @@
   "Is x an unquote-splicing AST node?"
   [x]
   (instance? CljUnquoteSplicing x))
+
+(defn qualify-map-key
+  "A key of a `#:ns{…}` map as the reader gives it: one in the `_`
+   namespace loses it (`#:foo{:_/a 1}` is `{:a 1}`), a bare keyword or
+   symbol takes `qual-ns`, any other is kept. With no `qual-ns` (`#::{}`
+   read with no resolver) only the `_` rule applies. The one statement of
+   the rule: the reader and the reader-conditional stage both call it
+   (W53).
+
+   A syntax-quoted keyword is qualified too. Clojure's syntax-quote of a
+   keyword is the keyword, read before the map qualifies it, so
+   `#:ns{`:a 1}` is `{:ns/a 1}`; tooling forms keep the syntax-quote, and
+   it is the keyword inside that takes the namespace (W69)."
+  [qual-ns k]
+  (cond
+    (and (syntax-quote? k) (keyword? (:form k))) (assoc k :form (qualify-map-key qual-ns (:form k)))
+    (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
+    (and (symbol? k) (= "_" (namespace k))) (symbol (name k))
+    (str/blank? qual-ns) k
+    (and (keyword? k) (nil? (namespace k))) (keyword qual-ns (name k))
+    (and (symbol? k) (nil? (namespace k))) (symbol qual-ns (name k))
+    :else k))
 
 ;; --- The two spellings of an unquote ---------------------------------------
 ;;
