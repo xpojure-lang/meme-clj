@@ -689,3 +689,45 @@
     (is (str/includes? out "(clojure.core/load \"/test_meme_ns/greeter\")") out))
   (remove-ns 'test-meme-ns.greeter)
   (dosync (alter @#'clojure.core/*loaded-libs* disj 'test-meme-ns.greeter)))
+
+(deftest a-stand-in-is-never-the-original-from-the-uninstalled-state-either
+  ;; W66. W37 closed the re-hook path only. `install!` from the uninstalled
+  ;; state took whatever `load` held for the original, and there a
+  ;; `with-redefs` stand-in looked like a patch installed before the loader:
+  ;; once the scope ended, the loader delegated every native load to the
+  ;; stand-in. The loader keeps the `load` it first replaced; what it finds
+  ;; over that later goes underneath it as a patch, which `with-redefs` takes
+  ;; away again.
+  (let [calls (atom [])
+        stand-in (fn [& args]
+                   (when-not (= ["/meme/loader/probe__not_a_resource"] (vec args))
+                     (swap! calls conj (vec args)))
+                   nil)
+        native-load-reaches-the-stand-in?
+        (fn [] (reset! calls [])
+          (require 'clojure.zip :reload)
+          (boolean (seq @calls)))]
+    (try
+      (testing "uninstall! then install! inside the scope"
+        (loader/install!)
+        (with-redefs [clojure.core/load stand-in]
+          (loader/uninstall!)
+          (loader/install!))
+        (is (not (native-load-reaches-the-stand-in?))
+            "after the scope, a native load still went to the stand-in"))
+      (testing "uninstall! with a delegating patch over the loader, then a scope"
+        (loader/install!)
+        (let [under @#'clojure.core/load
+              patch (fn [& args] (apply under args))]
+          (alter-var-root #'clojure.core/load (constantly patch))
+          (try
+            (loader/uninstall!)
+            (with-redefs [clojure.core/load stand-in]
+              (loader/install!))
+            (is (not (native-load-reaches-the-stand-in?))
+                "after the scope, a native load still went to the stand-in")
+            (finally
+              (alter-var-root #'clojure.core/load (constantly under))))))
+      (finally
+        (loader/uninstall!)
+        (loader/install!)))))

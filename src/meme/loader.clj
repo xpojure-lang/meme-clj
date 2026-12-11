@@ -384,18 +384,26 @@
 (defn- hook!
   "Put the loader into `v`, over what `v` holds now.
 
-   Installing, what it holds is the original: captured into `original`, and
-   `f` goes in. Already installed, the loader was taken out of the var since
-   — by `with-redefs`, typically, which will put it back — so what the var
-   holds is a stand-in, not the original. It gets a hook of its own, the
-   loader delegating to it, which remembers what it went over, and the
-   original is left alone. Capturing the stand-in as the original kept it for
-   good once `with-redefs` had put the loader back."
+   The original is captured once, at the first install, and kept: what the
+   var holds then goes into `original`, and `f` goes in. Installed again
+   later over that same original, `f` goes in over it. Anything else the var
+   holds — a `with-redefs` stand-in, or a patch put over the original since —
+   is not the original, and cannot be told apart. It gets a hook of its own,
+   the loader delegating to it, which remembers what it went over, and the
+   original is left alone. When `with-redefs` puts its value back, the hook
+   goes with the stand-in. Capturing the stand-in as the original kept it for
+   good: at a re-hook, and at an install from the uninstalled state."
   [v installing? original f via]
   (let [held @v]
-    (if installing?
+    (cond
+      (and installing? (nil? @original))
       (do (reset! original held)
           (alter-var-root v (constantly f)))
+
+      (and installing? (identical? held @original))
+      (alter-var-root v (constantly f))
+
+      :else
       (alter-var-root v (constantly (with-meta (fn [& args] (via held args))
                                       {::over held}))))))
 
@@ -466,8 +474,8 @@
     ;; lang-load-file and dereference these atoms to delegate to the original
     ;; or look up registered extensions. Nilling them introduced an NPE
     ;; window between dispatch and the tracked-section increment; see the
-    ;; note on `with-load-tracking`. A subsequent `install!` re-captures
-    ;; these atoms (the CAS from false→true succeeds and overwrites), so
-    ;; keeping stale references here is harmless.
+    ;; note on `with-load-tracking`. The originals are captured once and
+    ;; kept (`hook!`); a subsequent `install!` re-captures only
+    ;; `extensions-fn`.
     )
   :uninstalled)
