@@ -229,6 +229,10 @@
    ;; A quoted list of one element: m2clj writes it as a bare paren, whose
    ;; head is inside it (the Phase 2 review's R2).
    "'(a)" "(f '(a))" "(quote (a))"
+   ;; A list in head position: a quote call, whose `)` m2clj dropped the
+   ;; trivia before (W6), and whose own leading trivia the converters
+   ;; dropped (W68).
+   "((quote x) y)"
    "(defn f [x] (+ x 1))" "(defn f \"doc\" [x] x)" "(let [a 1 b 2] (+ a b))"
    "(cond a b :else c)" "(case x 1 :a 2 :b :c)" "(ns foo (:require [a.b :as c]))"
    "(try (f) (catch Exception e (g e)) (finally (h)))" "(-> x (f 1) (g 2))"
@@ -248,10 +252,20 @@
    and this tier still passed). A problem no finding claims fails the test,
    and so does a [finding writer] that claims nothing — the phase that fixes
    a finding deletes its row, one writer at a time if need be."
-  ;; Empty since Phase 2, which made a discard trivia: H4, G1-1, G1-2, C4,
-  ;; M6 and D4 closed by construction, and C5 with the rule that a quote
-  ;; collapses only when nothing written around it is lost.
-  {})
+  ;; Empty from Phase 2, which made a discard trivia (H4, G1-1, G1-2, C4, M6
+  ;; and D4 closed by construction, and C5 with the rule that a quote
+  ;; collapses only when nothing written around it is lost), until the seed
+  ;; with a list in head position.
+  {;; m2clj rebuilds a `quote(…)` head without what was written before its
+   ;; `)`.
+   :W6  [#{:m2-fmt :to-m2clj}
+         (fn [{:keys [base at]}]
+           (or (and (= base "quote(x)(y)") (= at 7))
+               (and (= base "((quote x) y)") (= at 9))))]
+   ;; A comment or `#_` written before a list head is dropped by the
+   ;; converters; before a symbol head it is kept.
+   :W68 [#{:to-m1clj :to-m2clj}
+         (fn [{:keys [base at]}] (and (= base "((quote x) y)") (= at 1)))]})
 
 (defn- claimed-by
   "The finding that claims problem `p`, or nil."
