@@ -2454,3 +2454,34 @@
          (is (= refused? (try (binding [*ns* (the-ns 'user)] (read-string src)) false
                               (catch Exception _ true)))
              src)))))
+
+;; W11 (decision D-13). A map literal past 8 entries read to an array map in
+;; the order written, so a macro handed one iterated in that order. Clojure's
+;; reader builds every map literal by `RT.map`'s rule: past 8 entries a hash
+;; map. Both modes; plain, namespaced, and with a `#?@` materialized by the
+;; reader or by the compatibility stage.
+(deftest a-map-literal-past-8-entries-is-a-hash-map
+  (let [entries (fn [n] (str/join " " (map #(str ":k" % " " %) (range n))))
+        expected (fn [n ns] (apply (if (<= n 8) array-map hash-map)
+                                   (mapcat (fn [i] [(keyword ns (str "k" i)) i]) (range n))))
+        same? (fn [want got] (and (= (type want) (type got)) (= (keys want) (keys got))))
+        tooling #(-> {:source % :opts {:grammar grammar/grammar}}
+                     stages/step-parse stages/step-read
+                     stages/step-evaluate-reader-conditionals
+                     :forms first)
+        eval-mode #(first (lang/m1clj->forms % {:mode :eval :read-cond :allow}))]
+    (is (not= (type (expected 8 nil)) (type (expected 9 nil))) "the two kinds differ")
+    (doseq [n [8 9 40]
+            [src ns] [[(str "{" (entries n) "}") nil]
+                      [(str "#:n{" (entries n) "}") "n"]
+                      [(str "{:k0 0 #?@(:default [" (subs (entries n) 6) "])}") nil]]
+            [mode read] [[:tooling tooling] [:eval eval-mode]]]
+      (is (same? (expected n ns) (read src)) (str n " entries, " mode ": " src))))
+  #?(:clj
+     (testing "Clojure's reader agrees"
+       (doseq [src ["{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"
+                    "#:n{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"]]
+         (let [host (read-string src)
+               toolkit (first (lang/m1clj->forms src))]
+           (is (= (type host) (type toolkit)) src)
+           (is (= (keys host) (keys toolkit)) src))))))

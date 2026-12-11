@@ -25,7 +25,7 @@
 
    A path that disagrees is named by finding id in `known-bad`; the phase
    that fixes a finding deletes its rows, and a row that starts to agree
-   fails."
+   fails. Nothing is known bad today."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -113,19 +113,15 @@
 (def ^:private known-bad
   "[case path] → finding(s). The oracle paths never appear here.
 
-   Empty from Phase 4 to Phase E: every path loads inside the one
+   Empty since Phase 4: every path loads inside the one
    `meme.tools.run/with-load-context`. The 26 rows it held named C6 (a
    `set!` of a compiler var leaked to the caller, and threw on a thread with
    no frame), M24 and G4-2 (`run-file` and `run-string` left the caller's
    `*file*`), G4-1 (the loader's `load-file` bound the path as given, where
    `load-file` binds the absolute one) and H3 (no path bound the source
-   name, so a stack frame named the caller's file).
-
-   Phase E's probe of what a macro is handed: W11 (a map literal past 8
-   entries reaches it as an array map in source order)."
-  (into {} (for [[case finding] {:macro-map :W11}
-                 path [:guest-load-file :guest-run-file :guest-run-string :guest-require]]
-             [[case path] finding])))
+   name, so a stack frame named the caller's file). Phase E's two probes
+   held four rows each, W10 and W11, until each was fixed."
+  {})
 
 ;; ---------------------------------------------------------------------------
 ;; The driver, evaluated in the fresh JVM

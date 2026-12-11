@@ -159,6 +159,16 @@
         (when (next-form true)
           (recur))))))
 
+(defn literal-map
+  "The map a map literal's keys and values, `kvs`, read to: `RT.map`'s rule,
+   which Clojure's reader builds every map literal by. Up to 8 entries an
+   array map in the order written; past 8 a hash map, whose order is its
+   hash order — what a macro handed the literal iterates in. The AST keeps
+   the order written, and the formatter and converters print from it.
+   Duplicate keys are the caller's to refuse first."
+  [kvs]
+  (if (<= (count kvs) 16) (apply array-map kvs) (apply hash-map kvs)))
+
 ;; ---------------------------------------------------------------------------
 ;; Deferred map — a map literal whose entry count can't be known until a
 ;; splicing reader conditional (#?@) materializes.

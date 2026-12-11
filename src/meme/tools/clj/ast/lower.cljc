@@ -377,7 +377,7 @@
         (let [ks (take-nth 2 items)]
           (when-let [[dup] (find-duplicate ks)]
             (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) (:pos n))))
-        (apply array-map items)))))
+        (forms/literal-map items)))))
 
 (defn- lower-set [n opts]
   (let [items (lower-children (:children n) opts)]
@@ -711,8 +711,7 @@
         qualified-ks (mapv (comp qualify-key first) pairs)
         _ (when-let [[dup] (find-duplicate qualified-ks)]
             (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup))) pos))]
-    (into (array-map)
-          (map (fn [k [_ v]] [k v]) qualified-ks pairs))))
+    (forms/literal-map (mapcat (fn [k [_ v]] [k v]) qualified-ks pairs))))
 
 (defn- lower-namespaced-map [n opts]
   (let [{:keys [ns auto-resolve? inner]} n

@@ -241,14 +241,14 @@
                                :else k)
                              v])
                           (partition 2 walked)))]
-        ;; Reject duplicate keys post-materialization: array-map is
+        ;; Reject duplicate keys post-materialization: building the map is
         ;; last-write-wins (it does NOT throw on collisions), so we mirror the
         ;; literal-map path (ast.lower/find-duplicate) and Clojure's
         ;; :read-cond :allow, which both reject duplicate keys.
         (when-let [[dup] (ast-lower/find-duplicate (take-nth 2 kvs))]
           (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
                              (forms/deferred-map-position form)))
-        [(with-meta (apply array-map kvs) (forms/deferred-map-meta form))]))
+        [(with-meta (forms/literal-map kvs) (forms/deferred-map-meta form))]))
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
     (seq? form)
@@ -258,7 +258,7 @@
     [(with-meta (vec (mapcat #(walk-rc % features) form)) (meta form))]
 
     ;; A user record — below every sentinel above, above the generic map
-    ;; rebuild below, which returns an array-map and drops the type. Clojure
+    ;; rebuild below, which returns a plain map and drops the type. Clojure
     ;; materialises a `#?` written inside a record literal and keeps the
     ;; record: `#user.R{:a #?(:clj 1 :cljs 2)}` reads as `#user.R{:a 1}`.
     ;;
@@ -284,11 +284,11 @@
           "Reader conditional in map produced odd-count key-value sequence"
           (select-keys (meta form) [:line :col])))
       ;; Reject duplicate keys after a non-splicing #? key materializes into an
-      ;; existing key (array-map is last-write-wins, not throwing).
+      ;; existing key (building the map is last-write-wins, not throwing).
       (when-let [[dup] (ast-lower/find-duplicate (take-nth 2 walked))]
         (errors/meme-error (str "Duplicate key: " (pr-str (ast-lower/canonical-key dup)))
                            (select-keys (meta form) [:line :col])))
-      [(with-meta (apply array-map walked) (meta form))])
+      [(with-meta (forms/literal-map walked) (meta form))])
 
     (set? form)
     ;; Multi-out walker (#?@ splice may produce 0-N elements per source

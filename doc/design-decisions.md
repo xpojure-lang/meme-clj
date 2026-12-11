@@ -955,7 +955,7 @@ Clojure accepts `"\uD800\uDC00"` (a valid UTF-16 surrogate pair encoding U+10000
 
 ### Map key ordering for maps with >8 entries
 
-Clojure's `array-map` preserves insertion order for up to 8 entries. Beyond that, it promotes to `PersistentHashMap` which does not preserve order. Since the form-path lowering builds maps via `(apply array-map forms)`, maps with 9+ keys may have their key order shuffled in plain-form output. The AST tier (`CljMap` with `:pairs`) preserves key order; AST-driven paths like `format-m1clj` are not affected. This is a Clojure platform limitation surfacing only in the lossy form path.
+A map literal reads to the map Clojure's reader builds: by `RT.map`'s rule, an array map in the order written up to 8 entries, a hash map past that (`forms/literal-map`). A macro handed a 9-entry literal iterates it in hash order, as it would under `load`. Both modes do this (decision D-13), so tooling forms compare equal to `read`'s, `#:ns{…}` and a map holding `#?@` included. Printing forms (`forms->m1clj`, `forms->clj`) writes a hash map in its hash order. The AST tier (`CljMap` with `:pairs`) keeps the order written, and the formatter and the converters print from it, so `meme format` and `meme to-clj` do not reorder a map.
 
 ### Comments on primitive map keys
 

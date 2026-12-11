@@ -208,11 +208,6 @@
   [d]
   (walk/postwalk #(if (= Integer %) Long %) d))
 
-(defn- hash-maps-as-array-maps
-  "W11: past 8 entries Clojure's map is a hash map."
-  [d]
-  (walk/postwalk #(if (= "PersistentHashMap" %) "PersistentArrayMap" %) d))
-
 (defn- conses-as-lists
   "W28: Clojure's reader macros build their forms with `RT.list`, a
    `Cons`."
@@ -253,8 +248,7 @@
     [1 :E #(and (= :m1clj (:guest %)) (has #"\)\(" (:src %))
                 (not ((erasing positions-as-longs conses-as-lists) %)))]]
    [:W28 [10253 :E (erasing conses-as-lists)]]
-   [:W74 [7933 :E (erasing conses-as-lists positions-as-longs)]]
-   [:W11 [2 :E (erasing conses-as-lists positions-as-longs hash-maps-as-array-maps)]]])
+   [:W74 [7933 :E (erasing conses-as-lists positions-as-longs)]]])
 
 (defn- claim [row]
   (some (fn [[id [_ _ claims?]]] (when (claims? row) id)) known-bad))
