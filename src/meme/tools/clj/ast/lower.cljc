@@ -579,9 +579,15 @@
       (tagged-literal tag form)
       (resolve/resolve-tagged-literal tag form (:pos n) {:strict? (eval-mode? opts)}))))
 
-(defn- lower-reader-cond [n opts]
+(defn- lower-reader-cond
+  "A reader conditional kept whole, as `:read-cond :preserve` keeps it. That
+   reader reads every branch with no tag reader run: inside a conditional a
+   tag, a record's included, is a tagged literal (`#?(:cljs #inst \"x\")`
+   is not a date that failed), and outside one tags are read as ever."
+  [n opts]
   (when (eval-mode? opts) (conditional-read! n opts))
-  (let [items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
+  (let [opts (cond-> opts (not (eval-mode? opts)) (assoc ::suppress true))
+        items (vec (mapcat (fn [pair] (lower-children pair opts)) (:pairs n)))]
     (forms/make-reader-conditional (apply list items) (:splicing? n))))
 
 (defn- meta-entry

@@ -2485,3 +2485,30 @@
                toolkit (first (lang/m1clj->forms src))]
            (is (= (type host) (type toolkit)) src)
            (is (= (keys host) (keys toolkit)) src))))))
+
+;; W12. Tooling mode ran tag readers inside every branch of a reader
+;; conditional: `#?(:cljs #inst "bad" :clj 1)` threw from the `#inst` reader,
+;; and `forms->m1clj` wrote a branch's `#inst "2020-01-01"` back as the full
+;; timestamp. Clojure's `:read-cond :preserve` — what tooling mode reads as —
+;; keeps every tag inside a conditional as a tagged literal, record tags too,
+;; and reads tags outside one as usual.
+(deftest a-tag-inside-a-preserved-conditional-stays-a-tagged-literal
+  (let [tooling #(first (clj-parser/clj->forms %))
+        branch (fn [src] (second (forms/rc-form (tooling src))))]
+    (is (= (tagged-literal 'inst "bad") (branch "#?(:cljs #inst \"bad\" :clj 1)")))
+    (is (= (tagged-literal 'inst "2020-01-01") (branch "#?(:clj #inst \"2020-01-01\")")))
+    (is (= [(tagged-literal 'inst "2020-01-01")] (branch "#?(:clj [#inst \"2020-01-01\"])")))
+    (is (= (tagged-literal 'a.B {:x 1}) (branch "#?(:clj #a.B{:x 1})")))
+    (is (= "#?(:clj #inst \"2020-01-01\")"
+           (lang/forms->m1clj (lang/m1clj->forms "#?(:clj #inst \"2020-01-01\")")))
+        "printed as written")
+    (testing "outside a conditional a tag is read"
+      (is (not (tagged-literal? (tooling "#inst \"2020-01-01\""))))))
+  #?(:clj
+     (testing "as Clojure's `:read-cond :preserve` reads it"
+       (doseq [src ["#?(:cljs #inst \"bad\" :clj 1)" "#?(:clj #inst \"2020-01-01\")"
+                    "#?(:clj [#inst \"2020-01-01\"])" "#?(:clj #foo/bar 1)" "#?(:clj #a.B{:x 1})"
+                    "#?(:clj #uuid \"bad\")" "#?(:clj #?(:cljs #inst \"bad\"))"
+                    "#?@(:clj [#inst \"2020-01-01\"])"]]
+         (is (= (read-string {:read-cond :preserve} src) (first (clj-parser/clj->forms src)))
+             src)))))
