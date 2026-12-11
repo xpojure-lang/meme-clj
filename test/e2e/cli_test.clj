@@ -1025,3 +1025,49 @@
           (is (= 0 exit) err)))
       (finally
         (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))
+
+;; W71, found by Phase D's review. Under `clojure -X:meme`, `cli-exit!`
+;; reached `clojure.run.exec` as an exception: every failure was printed as
+;; an execution error at `cli-exit!` with a "Full report" file, and exited
+;; 1 whatever its code, so `build` lost the AOT run's. Options a command
+;; does not take were accepted: `to-clj :check true` reported "would
+;; reformat", and `transpile :stdout true` was ignored. The -X route now
+;; ends as `-main` does, and checks options against `bb meme`'s specs.
+(deftest the-x-route-ends-as-bb-meme-does
+  (let [dir (scratch-project)
+        x   #(apply sh-in dir "clojure" "-X:meme" %&)
+        clean? #(not (or (str/includes? % "Execution error") (str/includes? % "Full report")))]
+    (try
+      (testing "a failure is the command's message and exit"
+        (let [{:keys [exit err]} (x "format" ":file" "\"nope.m1clj\"")]
+          (is (= 1 exit))
+          (is (str/includes? err "nope.m1clj: no such file") err)
+          (is (clean? err) err)))
+      (testing "an option the command does not take is refused, as `bb meme` refuses it"
+        (doseq [[cmd opt] [["to-clj" ":check"] ["transpile" ":stdout"]]]
+          (let [{:keys [exit out err]} (x cmd ":file" "\"hello.m1clj\"" opt "true" ":out" "\"out\"")]
+            (is (= 1 exit) (str cmd " " opt))
+            (is (str/includes? err (str "Unknown option: " (if (= ":check" opt) ":check" ":stdout")))
+                (str cmd " " opt ": " err))
+            (is (not (str/includes? out "would reformat")) out)
+            (is (clean? err) err))))
+      (testing "a value of the wrong type is refused"
+        (let [{:keys [exit err]} (x "format" ":file" "\"hello.m1clj\"" ":width" "\"80\"")]
+          (is (= 1 exit))
+          (is (str/includes? err "Invalid value for option :width") err)))
+      (testing "a word is a string, and :file takes several inputs"
+        (let [{:keys [exit out err]} (x "inspect" ":lang" "m2clj")]
+          (is (= 0 exit) err)
+          (is (str/includes? out "Lang: m2clj")))
+        (let [{:keys [exit out err]} (x "format" ":file" "[\"hello.m1clj\" \"src\"]" ":stdout" "true")]
+          (is (= 0 exit) err)
+          (is (str/includes? out "h/greeting()"))
+          (is (str/includes? out "defn("))))
+      (testing "the exit code is the command's: build's is the AOT run's"
+        (spit (io/file dir "src" "app" "core.m1clj") "ns(app.core)\nSystem/exit(7)\n")
+        (let [{:keys [exit err]} (x "build" ":file" "\"src\"")]
+          (is (= 7 exit) err)
+          (is (str/includes? err "AOT compile failed (exit 7)") err)
+          (is (clean? err) err)))
+      (finally
+        (doseq [f (reverse (file-seq dir))] (.delete ^File f))))))

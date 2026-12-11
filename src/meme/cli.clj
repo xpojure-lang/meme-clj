@@ -35,6 +35,158 @@
 
 
 ;; ---------------------------------------------------------------------------
+;; Options, and the `clojure -X:meme` route
+;; ---------------------------------------------------------------------------
+
+(def ^:private stdin-token
+  "What `-main` hands babashka.cli in place of a bare `-`, and
+   `from-stdin-token` turns back. The babashka.cli in Babashka 1.12.217
+   misreads every option after a bare `-`: `format - --lang m2clj` parsed as
+   `:lang true` with `m2clj` a second input, and `--width 80` likewise
+   (1.13.231 reads both). A path cannot hold a NUL, so the token names no
+   file."
+  "\u0000-")
+
+(defn- from-stdin-token [arg]
+  (if (= stdin-token arg) "-" arg))
+
+(defn- collect-file-args
+  "Normalise babashka.cli's parse into {:file <first> :files <all>}.
+
+   `:file` now arrives as a vector (see `all-positionals`); `:args` still
+   catches anything babashka.cli left over. Both `:file` and `:files` are
+   set: `:files` is the batch to process, `:file` is the single path
+   `get-lang` resolves the lang from. Dropping `:file` whenever there were
+   two or more positionals meant `get-lang` saw nil, fell through to the
+   default guest, and `meme format a.clj b.clj` reported \"No matching
+   files found.\" and exited 1 while `meme format a.clj` worked."
+  [{:keys [opts args]}]
+  (let [f   (:file opts)
+        all (mapv from-stdin-token
+                  (into (cond (nil? f)          []
+                              (sequential? f)   (vec f)
+                              :else             [f])
+                        args))]
+    (cond-> (dissoc opts :file)
+      (seq all) (assoc :file (first all) :files (vec all)))))
+
+(def ^:private positional-file
+  "`:spec` entry for the positional argument. `:coerce []` collects every
+   positional into a vector instead of letting each one overwrite the last."
+  {:coerce []})
+
+(def ^:private option-specs
+  "The options each command takes, stated once for both routes:
+   babashka.cli's `:spec` under `bb meme`, and what `clojure -X:meme`
+   checks its argument map against (`exec-options`). `run` is parsed by
+   hand under `bb meme` (`parse-run-args`); its entry here is the `-X`
+   route's."
+  (let [lang     {:lang {:coerce :string}}
+        laid-out (merge lang {:file positional-file :stdout {:coerce :boolean}
+                              :style {:coerce :string} :width {:coerce :long}})
+        to-dir   (merge lang {:file positional-file :out {:coerce :string}})]
+    {:run       (merge lang {:file {:coerce :string} :rest-args {:coerce []}})
+     :repl      lang
+     :to-clj    laid-out
+     :to-m1clj  laid-out
+     :to-m2clj  laid-out
+     :format    (assoc laid-out :check {:coerce :boolean})
+     :transpile to-dir
+     :build     to-dir
+     :inspect   lang
+     :version   {}
+     :help      {}}))
+
+(defn- user-error [msg]
+  (throw (ex-info msg {:meme/user-error true})))
+
+(defn- exec-value
+  "`v`, given for the option `k` under `clojure -X:meme`, as `coerce` takes
+   it. That command line is EDN, so a value comes typed, and an unquoted
+   word comes as a symbol or a keyword (`:lang m2clj`): a word is taken
+   for its text, as every value is text under `bb meme`."
+  [k coerce v]
+  (let [word (fn [x] (cond (string? x) x
+                           (or (symbol? x) (keyword? x)) (str (symbol x))))
+        bad  #(user-error (str "Invalid value for option " k ": expected " %
+                               ", got " (pr-str v)))]
+    (case coerce
+      :string  (or (word v) (bad "a string"))
+      :long    (if (int? v) v (bad "an integer"))
+      :boolean (if (boolean? v) v (bad "true or false"))
+      ;; `[]`: every value, as babashka.cli collects the positionals.
+      (cond (word v) [(word v)]
+            (and (sequential? v) (every? word v)) (mapv word v)
+            :else (bad "a string or a vector of strings")))))
+
+(defn- exec-options
+  "The argument map `clojure -X:meme <cmd>` passed, checked against the
+   options `bb meme <cmd>` takes (`option-specs`), and in the shape `-main`
+   gives the command: `:file` names one input or a vector of them, as the
+   positionals do."
+  [cmd opts]
+  (let [spec    (get option-specs cmd)
+        checked (into {}
+                      (map (fn [[k v]]
+                             (if-let [{:keys [coerce]} (get spec k)]
+                               [k (exec-value k coerce v)]
+                               (user-error (str "Unknown option: " (pr-str k))))))
+                      opts)]
+    (if (= positional-file (:file spec))
+      (collect-file-args {:opts checked})
+      checked)))
+
+(defn- exec-launched?
+  "Was the command running now called by `clojure.run.exec`, which runs
+   `clojure -X` and `-T`? Its frame is the first below those of this
+   namespace and of `clojure.lang` (`Var.invoke`). A test, a script or an
+   embedder calling the same function has a frame of its own there, and
+   Babashka's `-main` never has the launcher's."
+  []
+  (->> (.getStackTrace (Thread/currentThread))
+       (map #(.getClassName ^StackTraceElement %))
+       (drop-while #(or (= "java.lang.Thread" %)
+                        (str/starts-with? % "meme.cli$")
+                        (str/starts-with? % "clojure.lang.")))
+       first
+       (= "clojure.run.exec$exec")))
+
+(def ^:private ^:dynamic *command*
+  "The command `clojure -X:meme` called, while it runs. A command it calls
+   in turn (`build` calls `transpile`) is an ordinary call."
+  nil)
+
+(defn- as-command
+  "Run the command `cmd`: `(f opts)`.
+
+   Called by `clojure -X:meme` (`exec-launched?`), it is the end of the
+   line, as `-main` is under `bb meme` (W71). `opts` are checked against
+   the options `bb meme` takes, so `to-clj :check true` is refused, not
+   taken. The exit a command signals (`cli-exit!`) ends the process with
+   its code, and a user error with its message and 1: `clojure.run.exec`
+   reported both as an execution error at `cli-exit!`, with a report file,
+   and exited 1. Called any other way — by a test, an embedder, `-main` —
+   it is `(f opts)`: no command calls `System/exit`."
+  [cmd opts f]
+  (if (or *command* (not (exec-launched?)))
+    (f opts)
+    (let [code (binding [*command* cmd]
+                 (try (f (exec-options cmd opts))
+                      nil
+                      (catch clojure.lang.ExceptionInfo e
+                        (let [data (ex-data e)]
+                          (cond
+                            (::exit data) (::exit data)
+                            (:meme/user-error data)
+                            (do (binding [*out* *err*] (println (str "Error: " (ex-message e))))
+                                1)
+                            :else (throw e))))))]
+      (when code
+        (flush)
+        (binding [*out* *err*] (flush))
+        (System/exit code)))))
+
+;; ---------------------------------------------------------------------------
 ;; File utilities
 ;; ---------------------------------------------------------------------------
 
@@ -654,50 +806,52 @@
    script was forwarded into the reader's opts, where `--platform cljs`
    silently changed which reader-conditional branch ran (M19).
    The lang's :run installs the loader by default."
-  [{:keys [file lang rest-args]}]
-  (when-not file
-    (binding [*out* *err*] (println "Usage: meme run [--lang name] <file> [args...]"))
-    (cli-exit! 1))
-  (let [[lang-name l] (get-lang lang file)
-        source (try (slurp file)
-                    (catch Exception e
-                      (binding [*out* *err*]
-                        (println (str "Cannot read file: " file
-                                      (when-let [m (ex-message e)] (str " — " m)))))
-                      (cli-exit! 1)))
-        ;; Whether the source may hold a reader conditional is a question
-        ;; about the host file it stands for (D-10). The runner asks the
-        ;; registry, and a `--lang path.edn` lang is in none: the lang
-        ;; resolved here answers.
-        identity (cond-> (tools-run/source-identity file)
-                   (some-> (registry/host-path l (.getName (io/file file)))
-                           (str/ends-with? ".cljc"))
-                   (assoc :read-cond :allow))]
-    (registry/check-support l lang-name :run)
-    (try (binding [*ns* (user-ns)
-                   ;; nil, not [], when there are none — as both hosts have it.
-                   *command-line-args* (seq rest-args)]
-           ;; The file's identity is all the runner is told (M24): a lang's
-           ;; `:run` takes text, and loads it as `load-file` would the file.
-           ((:run l) source identity))
-         ;; Throwable, not Exception: deep user recursion throws
-         ;; StackOverflowError (an Error, not an Exception), which would
-         ;; otherwise escape as a raw JVM stack dump instead of a formatted
-         ;; CLI error. Matches the REPL, which already catches Throwable.
-         (catch Throwable e
-           ;; What the script printed before it failed is still its output:
-           ;; both hosts show it (P4-R9).
-           (flush)
-           (let [exit (script-exit e)]
-             (if (int? exit)
-               ;; The host's way for a script to choose its exit code —
-               ;; Babashka's `:babashka/exit` — the message alone on stderr,
-               ;; and that code.
-               (do (binding [*out* *err*] (println (ex-message e)))
-                   (cli-exit! exit))
-               (do (binding [*out* *err*]
-                     (println (run-error-report e source (:file identity))))
-                   (cli-exit! 1))))))))
+  [opts]
+  (as-command :run opts
+    (fn [{:keys [file lang rest-args]}]
+      (when-not file
+        (binding [*out* *err*] (println "Usage: meme run [--lang name] <file> [args...]"))
+        (cli-exit! 1))
+      (let [[lang-name l] (get-lang lang file)
+            source (try (slurp file)
+                        (catch Exception e
+                          (binding [*out* *err*]
+                            (println (str "Cannot read file: " file
+                                          (when-let [m (ex-message e)] (str " — " m)))))
+                          (cli-exit! 1)))
+            ;; Whether the source may hold a reader conditional is a question
+            ;; about the host file it stands for (D-10). The runner asks the
+            ;; registry, and a `--lang path.edn` lang is in none: the lang
+            ;; resolved here answers.
+            identity (cond-> (tools-run/source-identity file)
+                       (some-> (registry/host-path l (.getName (io/file file)))
+                               (str/ends-with? ".cljc"))
+                       (assoc :read-cond :allow))]
+        (registry/check-support l lang-name :run)
+        (try (binding [*ns* (user-ns)
+                       ;; nil, not [], when there are none — as both hosts have it.
+                       *command-line-args* (seq rest-args)]
+               ;; The file's identity is all the runner is told (M24): a lang's
+               ;; `:run` takes text, and loads it as `load-file` would the file.
+               ((:run l) source identity))
+             ;; Throwable, not Exception: deep user recursion throws
+             ;; StackOverflowError (an Error, not an Exception), which would
+             ;; otherwise escape as a raw JVM stack dump instead of a formatted
+             ;; CLI error. Matches the REPL, which already catches Throwable.
+             (catch Throwable e
+               ;; What the script printed before it failed is still its output:
+               ;; both hosts show it (P4-R9).
+               (flush)
+               (let [exit (script-exit e)]
+                 (if (int? exit)
+                   ;; The host's way for a script to choose its exit code —
+                   ;; Babashka's `:babashka/exit` — the message alone on stderr,
+                   ;; and that code.
+                   (do (binding [*out* *err*] (println (ex-message e)))
+                       (cli-exit! exit))
+                   (do (binding [*out* *err*]
+                         (println (run-error-report e source (:file identity))))
+                       (cli-exit! 1))))))))))
 
 (defn- repl-starter
   "Resolve the lang and check it has a REPL — the part that can fail with a
@@ -713,7 +867,9 @@
 (defn repl
   "Start an interactive REPL (m1clj by default; selectable via --lang)."
   [opts]
-  ((repl-starter opts)))
+  (as-command :repl opts
+    (fn [opts]
+      ((repl-starter opts)))))
 
 (defn- check-style!
   "Refuse a `--style` outside `valid` before any file is touched."
@@ -736,31 +892,37 @@
    files matching that lang's extensions are processed. Mixed-guest
    directories require separate invocations."
   [opts]
-  (check-style! (:style opts) converter-styles)
-  (file-command opts
-    {:cmd :to-clj, :pred-from-lang? true, :output-fn registry/host-path
-     :verb "converted"
-     :usage "Usage: meme to-clj <file|dir> [--lang name] [--width N] [--style canon|flat] [--stdout]"}))
+  (as-command :to-clj opts
+    (fn [opts]
+      (check-style! (:style opts) converter-styles)
+      (file-command opts
+        {:cmd :to-clj, :pred-from-lang? true, :output-fn registry/host-path
+         :verb "converted"
+         :usage "Usage: meme to-clj <file|dir> [--lang name] [--width N] [--style canon|flat] [--stdout]"}))))
 
 (defn to-m1clj
   "Convert Clojure files to m1clj and print to stdout or write to .m1clj files."
   [opts]
-  (check-style! (:style opts) converter-styles)
-  (file-command opts
-    {:cmd :to-m1clj, :pred clj-file?, :output-fn registry/guest-path
-     :lang-override :m1clj
-     :verb "converted"
-     :usage "Usage: meme to-m1clj <file|dir> [--width N] [--style canon|flat] [--stdout]"}))
+  (as-command :to-m1clj opts
+    (fn [opts]
+      (check-style! (:style opts) converter-styles)
+      (file-command opts
+        {:cmd :to-m1clj, :pred clj-file?, :output-fn registry/guest-path
+         :lang-override :m1clj
+         :verb "converted"
+         :usage "Usage: meme to-m1clj <file|dir> [--width N] [--style canon|flat] [--stdout]"}))))
 
 (defn to-m2clj
   "Convert Clojure files to m2clj and print to stdout or write to .m2clj files."
   [opts]
-  (check-style! (:style opts) converter-styles)
-  (file-command opts
-    {:cmd :to-m2clj, :pred clj-file?, :output-fn registry/guest-path
-     :lang-override :m2clj
-     :verb "converted"
-     :usage "Usage: meme to-m2clj <file|dir> [--width N] [--style canon|flat] [--stdout]"}))
+  (as-command :to-m2clj opts
+    (fn [opts]
+      (check-style! (:style opts) converter-styles)
+      (file-command opts
+        {:cmd :to-m2clj, :pred clj-file?, :output-fn registry/guest-path
+         :lang-override :m2clj
+         :verb "converted"
+         :usage "Usage: meme to-m2clj <file|dir> [--width N] [--style canon|flat] [--stdout]"}))))
 
 (def ^:private valid-styles
   "Accepted --style values. nil (unset) defaults to canon."
@@ -796,40 +958,42 @@
    the registry default; only files matching that lang's extensions are
    processed. Pass --width, --style, --stdout, --check as needed. The
    input `-` alone formats stdin onto stdout."
-  [{:keys [style stdout file files] :as opts}]
-  (check-style! style valid-styles)
-  (let [inputs (or files (when file [file]))]
-    (cond
-      (= ["-"] inputs) (format-stdin! opts)
+  [opts]
+  (as-command :format opts
+    (fn [{:keys [style stdout file files] :as opts}]
+      (check-style! style valid-styles)
+      (let [inputs (or files (when file [file]))]
+        (cond
+          (= ["-"] inputs) (format-stdin! opts)
 
-      (some #{"-"} inputs)
-      (do (binding [*out* *err*]
-            (println "Error: `-` reads stdin and takes no other input."))
-          (cli-exit! 1))
+          (some #{"-"} inputs)
+          (do (binding [*out* *err*]
+                (println "Error: `-` reads stdin and takes no other input."))
+              (cli-exit! 1))
 
-      :else
-      (file-command opts
-        {:cmd :format, :pred-from-lang? true, :output-fn nil
-         ;; `format` keeps each file's identity, so a file it skipped is one it
-         ;; was asked about and did not answer for. A `--check` gate over a
-         ;; mixed tree otherwise reports success having checked half the files.
-         :warn-skipped? true
-         ;; `--style clj` renders Clojure S-expressions. `format` writes in
-         ;; place, so without --stdout that puts Clojure into a .m1clj file:
-         ;; the extension still claims m1clj, the guest's own reader rejects
-         ;; the bare parens, and the tool can no longer read the file it just
-         ;; wrote. It is an output mode and needs an output that is not the
-         ;; source file. Harmless — and allowed — for clj-lang, whose
-         ;; canonical output IS Clojure.
-         :validate! (fn [lang-name _]
-                      (when (and (= "clj" style) (not stdout) (not= :clj lang-name))
-                        (binding [*out* *err*]
-                          (println (str "Error: --style clj writes Clojure S-expressions, which "
-                                        (name lang-name) " cannot read back."))
-                          (println (str "  Add --stdout to print it, or use `meme to-clj` to"
-                                        " convert the file properly.")))
-                        (cli-exit! 1)))
-         :verb "formatted", :usage "Usage: meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))))
+          :else
+          (file-command opts
+            {:cmd :format, :pred-from-lang? true, :output-fn nil
+             ;; `format` keeps each file's identity, so a file it skipped is one it
+             ;; was asked about and did not answer for. A `--check` gate over a
+             ;; mixed tree otherwise reports success having checked half the files.
+             :warn-skipped? true
+             ;; `--style clj` renders Clojure S-expressions. `format` writes in
+             ;; place, so without --stdout that puts Clojure into a .m1clj file:
+             ;; the extension still claims m1clj, the guest's own reader rejects
+             ;; the bare parens, and the tool can no longer read the file it just
+             ;; wrote. It is an output mode and needs an output that is not the
+             ;; source file. Harmless — and allowed — for clj-lang, whose
+             ;; canonical output IS Clojure.
+             :validate! (fn [lang-name _]
+                          (when (and (= "clj" style) (not stdout) (not= :clj lang-name))
+                            (binding [*out* *err*]
+                              (println (str "Error: --style clj writes Clojure S-expressions, which "
+                                            (name lang-name) " cannot read back."))
+                              (println (str "  Add --stdout to print it, or use `meme to-clj` to"
+                                            " convert the file properly.")))
+                            (cli-exit! 1)))
+             :verb "formatted", :usage "Usage: meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"}))))))
 
 (defn- validate-out-dir!
   "Reject an explicit but blank --out value. Without this, `(str \"\" sep rel)`
@@ -900,72 +1064,74 @@
    relative paths; a file input lands on the path of the namespace it
    declares. Output can be added to :paths in deps.edn so that require,
    load-file, and nREPL all work without runtime patching."
-  [{:keys [file files out lang]}]
-  (validate-out-dir! out)
-  (let [inputs (or files (when file [file]))
-        out-dir (or out "target/m1clj")]
-    (when (empty? inputs)
-      (binding [*out* *err*]
-        (println "Usage: meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]"))
-      (cli-exit! 1))
-    (let [[lang-name l :as run-lang] (get-lang lang nil)
-          walk-pred (lang-file-pred l)
-          ;; A named file is transpiled by the lang its extension names,
-          ;; unless --lang fixes it.
-          {:keys [lang-for langs] run-pred :pred}
-          (run-langs inputs run-lang walk-pred (when lang run-lang))
-          _ (doseq [[n lm] langs] (registry/check-support lm n :to-clj))
-          sep java.io.File/separator
-          ;; The directory inputs, from which a walked file keeps its path.
-          ;; A file input's own directory is no root for the others: `foo.m1clj
-          ;; src` would place everything under `src/` relative to `.`.
-          dir-roots (->> inputs (filter #(.isDirectory (io/file %))) (mapv input-root))
-          file-inputs (into #{} (comp (remove #(.isDirectory (io/file %))) (map canonical)) inputs)
-          out-path-for
-          (fn [path text]
-            (let [abs (canonical path)
-                  ;; The file's own lang places it, as it reads it: a file
-                  ;; named on the command line may be another lang's than
-                  ;; the run's, and the run's lang gave its path no host
-                  ;; extension.
-                  lm (second (lang-for path))
-                  host (registry/host-path lm (.getName (io/file path)))
-                  host-ext (subs host (str/last-index-of host "."))
-                  ns-sym (when (contains? file-inputs abs)
-                           (ns-declared-by text))
-                  ;; The OUTERMOST directory input holding the file is the
-                  ;; root to strip, whatever the argument order: the first
-                  ;; to match placed `src/app/util.m1clj` at `util.clj`
-                  ;; under `src/app src` and at `app/util.clj` under
-                  ;; `src src/app`. Use the platform File separator —
-                  ;; getCanonicalPath returns a backslash on Windows and `/`
-                  ;; elsewhere; a hardcoded `/` would never match on Windows
-                  ;; and collapse every file to its basename in the flat
-                  ;; `out-dir` fallback.
-                  root (->> dir-roots
-                            (filter #(str/starts-with? abs (str % sep)))
-                            (sort-by count)
-                            first)
-                  rel (cond
-                        ;; A file named on the command line lands on the
-                        ;; classpath path of its namespace, not on its
-                        ;; basename (M20).
-                        ns-sym (str (ns->path ns-sym sep) host-ext)
-                        root   (registry/host-path lm (subs abs (inc (count root))))
-                        :else  host)]
-              (str out-dir sep rel)))]
-      (process-files
-        {:inputs inputs
-         :pred run-pred
-         :transform (fn [src path]
-                      (let [lm (second (lang-for path))
-                            text ((:to-clj lm) src)]
-                        (if-let [refusal (unloadable-output lm path text)]
-                          (throw refusal)
-                          text)))
-         :out-path out-path-for
-         :verb (str "transpiled to " out-dir)
-         :empty-message (no-files-message walk-pred lang-name l)}))))
+  [opts]
+  (as-command :transpile opts
+    (fn [{:keys [file files out lang]}]
+      (validate-out-dir! out)
+      (let [inputs (or files (when file [file]))
+            out-dir (or out "target/m1clj")]
+        (when (empty? inputs)
+          (binding [*out* *err*]
+            (println "Usage: meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]"))
+          (cli-exit! 1))
+        (let [[lang-name l :as run-lang] (get-lang lang nil)
+              walk-pred (lang-file-pred l)
+              ;; A named file is transpiled by the lang its extension names,
+              ;; unless --lang fixes it.
+              {:keys [lang-for langs] run-pred :pred}
+              (run-langs inputs run-lang walk-pred (when lang run-lang))
+              _ (doseq [[n lm] langs] (registry/check-support lm n :to-clj))
+              sep java.io.File/separator
+              ;; The directory inputs, from which a walked file keeps its path.
+              ;; A file input's own directory is no root for the others: `foo.m1clj
+              ;; src` would place everything under `src/` relative to `.`.
+              dir-roots (->> inputs (filter #(.isDirectory (io/file %))) (mapv input-root))
+              file-inputs (into #{} (comp (remove #(.isDirectory (io/file %))) (map canonical)) inputs)
+              out-path-for
+              (fn [path text]
+                (let [abs (canonical path)
+                      ;; The file's own lang places it, as it reads it: a file
+                      ;; named on the command line may be another lang's than
+                      ;; the run's, and the run's lang gave its path no host
+                      ;; extension.
+                      lm (second (lang-for path))
+                      host (registry/host-path lm (.getName (io/file path)))
+                      host-ext (subs host (str/last-index-of host "."))
+                      ns-sym (when (contains? file-inputs abs)
+                               (ns-declared-by text))
+                      ;; The OUTERMOST directory input holding the file is the
+                      ;; root to strip, whatever the argument order: the first
+                      ;; to match placed `src/app/util.m1clj` at `util.clj`
+                      ;; under `src/app src` and at `app/util.clj` under
+                      ;; `src src/app`. Use the platform File separator —
+                      ;; getCanonicalPath returns a backslash on Windows and `/`
+                      ;; elsewhere; a hardcoded `/` would never match on Windows
+                      ;; and collapse every file to its basename in the flat
+                      ;; `out-dir` fallback.
+                      root (->> dir-roots
+                                (filter #(str/starts-with? abs (str % sep)))
+                                (sort-by count)
+                                first)
+                      rel (cond
+                            ;; A file named on the command line lands on the
+                            ;; classpath path of its namespace, not on its
+                            ;; basename (M20).
+                            ns-sym (str (ns->path ns-sym sep) host-ext)
+                            root   (registry/host-path lm (subs abs (inc (count root))))
+                            :else  host)]
+                  (str out-dir sep rel)))]
+          (process-files
+            {:inputs inputs
+             :pred run-pred
+             :transform (fn [src path]
+                          (let [lm (second (lang-for path))
+                                text ((:to-clj lm) src)]
+                            (if-let [refusal (unloadable-output lm path text)]
+                              (throw refusal)
+                              text)))
+             :out-path out-path-for
+             :verb (str "transpiled to " out-dir)
+             :empty-message (no-files-message walk-pred lang-name l)}))))))
 
 (defn- ns-of-clj-file
   "Read the first `(ns ...)` form from a .clj or .cljc file, return its symbol."
@@ -984,75 +1150,79 @@
    layer. For finer control (skip the staging dir, use the meme loader
    at compile time, or integrate with an existing build.clj), see the
    recipes in doc/language-reference.md."
-  [{:keys [file files out lang]}]
-  (validate-out-dir! out)
-  (let [inputs (or files (when file [file]) ["src"])
-        stage-dir "target/m1clj"
-        aot-dir (or out "target/classes")]
-    ;; Clean the staging dir first. It's a fixed, internal location under
-    ;; target/; without this, a source file deleted since the last build
-    ;; leaves an orphaned .clj that the namespace scan below would still
-    ;; discover and AOT-compile, emitting bytecode for code no longer in
-    ;; the source tree.
-    (delete-tree! stage-dir)
-    (println (str "[1/2] Transpiling to " stage-dir "..."))
-    (transpile-m1clj (cond-> {:out stage-dir :lang lang}
-                      (seq files) (assoc :files files)
-                      (and file (not files)) (assoc :file file)
-                      (not (or file files)) (assoc :files inputs)))
-    (println)
-    (let [stage (io/file stage-dir)
-          ;; What the JVM loads: `.clj` and `.cljc`. A `.cljs` output is
-          ;; ClojureScript's to compile, not ours (H8).
-          clj-files (->> (:files (walk-tree stage))
-                         (map io/file)
-                         (filter #(re-find #"\.cljc?$" (.getName ^java.io.File %))))
-          nses (keep ns-of-clj-file clj-files)]
-      (when (empty? nses)
-        (binding [*out* *err*] (println "No compilable namespaces found in" stage-dir))
-        (cli-exit! 1))
-      (println (str "[2/2] AOT-compiling " (count nses) " namespace(s) to " aot-dir "..."))
-      (.mkdirs (io/file aot-dir))
-      (let [path-sep java.io.File/pathSeparator
-            stage-abs (.getCanonicalPath (io/file stage-dir))
-            ;; The project's basis, as `clojure` computes it here: its
-            ;; `:paths` and `:deps`, or the default basis without a
-            ;; `deps.edn`. Neither `-T`, which drops the project, nor
-            ;; Babashka has it on its own classpath, and copying only the
-            ;; running classpath into `-Sdeps {:paths …}` replaced the
-            ;; project's paths: a guest namespace requiring the project's
-            ;; own code did not compile.
-            project-cp (let [{:keys [exit out]} (shell/sh "clojure" "-Spath")]
-                         (if (zero? exit) (str/trim out) ""))
-            cur-cp (or (System/getProperty "java.class.path") "")
-            ;; The stage first: what is compiled is what was transpiled.
-            cp (->> (concat [stage-abs]
-                            (str/split project-cp (re-pattern path-sep))
-                            (str/split cur-cp (re-pattern path-sep)))
-                    (remove str/blank?) distinct (str/join path-sep))
-            compile-form (clojure.core/format
-                           (str "(binding [*compile-path* %s]"
-                                " (doseq [n '%s]"
-                                "   (println (str \"  compile \" n))"
-                                "   (compile n)))")
-                           (pr-str aot-dir)
-                           (pr-str (vec nses)))
-            {:keys [exit out err]}
-            (shell/sh "clojure" "-Scp" cp "-M" "-e" compile-form)]
-        (when (seq out) (print out) (flush))
-        (when (seq err) (binding [*out* *err*] (print err) (flush)))
-        (if (zero? exit)
-          (println (str "Built " (count nses) " namespace(s) to " aot-dir))
-          (do (binding [*out* *err*]
-                (println (str "AOT compile failed (exit " exit ")")))
-              (cli-exit! exit)))))))
+  [opts]
+  (as-command :build opts
+    (fn [{:keys [file files out lang]}]
+      (validate-out-dir! out)
+      (let [inputs (or files (when file [file]) ["src"])
+            stage-dir "target/m1clj"
+            aot-dir (or out "target/classes")]
+        ;; Clean the staging dir first. It's a fixed, internal location under
+        ;; target/; without this, a source file deleted since the last build
+        ;; leaves an orphaned .clj that the namespace scan below would still
+        ;; discover and AOT-compile, emitting bytecode for code no longer in
+        ;; the source tree.
+        (delete-tree! stage-dir)
+        (println (str "[1/2] Transpiling to " stage-dir "..."))
+        (transpile-m1clj (cond-> {:out stage-dir :lang lang}
+                          (seq files) (assoc :files files)
+                          (and file (not files)) (assoc :file file)
+                          (not (or file files)) (assoc :files inputs)))
+        (println)
+        (let [stage (io/file stage-dir)
+              ;; What the JVM loads: `.clj` and `.cljc`. A `.cljs` output is
+              ;; ClojureScript's to compile, not ours (H8).
+              clj-files (->> (:files (walk-tree stage))
+                             (map io/file)
+                             (filter #(re-find #"\.cljc?$" (.getName ^java.io.File %))))
+              nses (keep ns-of-clj-file clj-files)]
+          (when (empty? nses)
+            (binding [*out* *err*] (println "No compilable namespaces found in" stage-dir))
+            (cli-exit! 1))
+          (println (str "[2/2] AOT-compiling " (count nses) " namespace(s) to " aot-dir "..."))
+          (.mkdirs (io/file aot-dir))
+          (let [path-sep java.io.File/pathSeparator
+                stage-abs (.getCanonicalPath (io/file stage-dir))
+                ;; The project's basis, as `clojure` computes it here: its
+                ;; `:paths` and `:deps`, or the default basis without a
+                ;; `deps.edn`. Neither `-T`, which drops the project, nor
+                ;; Babashka has it on its own classpath, and copying only the
+                ;; running classpath into `-Sdeps {:paths …}` replaced the
+                ;; project's paths: a guest namespace requiring the project's
+                ;; own code did not compile.
+                project-cp (let [{:keys [exit out]} (shell/sh "clojure" "-Spath")]
+                             (if (zero? exit) (str/trim out) ""))
+                cur-cp (or (System/getProperty "java.class.path") "")
+                ;; The stage first: what is compiled is what was transpiled.
+                cp (->> (concat [stage-abs]
+                                (str/split project-cp (re-pattern path-sep))
+                                (str/split cur-cp (re-pattern path-sep)))
+                        (remove str/blank?) distinct (str/join path-sep))
+                compile-form (clojure.core/format
+                               (str "(binding [*compile-path* %s]"
+                                    " (doseq [n '%s]"
+                                    "   (println (str \"  compile \" n))"
+                                    "   (compile n)))")
+                               (pr-str aot-dir)
+                               (pr-str (vec nses)))
+                {:keys [exit out err]}
+                (shell/sh "clojure" "-Scp" cp "-M" "-e" compile-form)]
+            (when (seq out) (print out) (flush))
+            (when (seq err) (binding [*out* *err*] (print err) (flush)))
+            (if (zero? exit)
+              (println (str "Built " (count nses) " namespace(s) to " aot-dir))
+              (do (binding [*out* *err*]
+                    (println (str "AOT compile failed (exit " exit ")")))
+                  (cli-exit! exit)))))))))
 
 (defn inspect-lang
   "Print diagnostic info about the current lang configuration."
-  [{:keys [lang]}]
-  (let [[lang-name l] (get-lang lang nil)]
-    (println (str "Lang: " (name lang-name)))
-    (println (str "  Supported: " (str/join ", " (map name (registry/command-keys l)))))))
+  [opts]
+  (as-command :inspect opts
+    (fn [{:keys [lang]}]
+      (let [[lang-name l] (get-lang lang nil)]
+        (println (str "Lang: " (name lang-name)))
+        (println (str "  Supported: " (str/join ", " (map name (registry/command-keys l)))))))))
 
 ;; The JVM names. `clojure -X:meme <command>` calls the function of that
 ;; name, so the commands `bb meme` knows as `format`, `transpile` and
@@ -1077,67 +1247,39 @@
 
 (defn version
   "Print the meme version."
-  [_]
-  (println (if-let [v (some-> (io/resource "meme/version.txt") slurp str/trim not-empty)]
-             (str "meme " v) "meme (version unknown)")))
+  [opts]
+  (as-command :version opts
+    (fn [_]
+      (println (if-let [v (some-> (io/resource "meme/version.txt") slurp str/trim not-empty)]
+                 (str "meme " v) "meme (version unknown)")))))
 
 (defn help
   "Print CLI usage help."
-  [_]
-  (let [l (registry/resolve-lang registry/default-lang)
-        has? #(registry/supports? l %)]
-    (println "meme-clj — syntax-experimentation toolkit (m1clj is the first language)")
-    (println)
-    (println "Commands:")
-    (when (has? :run)     (println "  meme run [--lang name] <file> [args...]"))
-    (when (has? :repl)    (println "  meme repl [--lang name]"))
-    (when (has? :to-clj)  (println "  meme to-clj   <file|dir> [--lang name] [--width N] [--style canon|flat] [--stdout]  (alias: from-meme)"))
-    (when (has? :to-m1clj) (println "  meme to-m1clj  <file|dir> [--width N] [--style canon|flat] [--stdout]  (alias: from-clj)"))
-    (when (some #(get (registry/resolve-lang %) :to-m2clj) (registry/available-langs))
-      (println "  meme to-m2clj  <file|dir> [--width N] [--style canon|flat] [--stdout]"))
-    (when (has? :format)  (println "  meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"))
-    (when (has? :to-clj)  (println "  meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]  (alias: compile)"))
-    (when (has? :to-clj)  (println "  meme build     <src-dir|file...> [--out target/classes] [--lang name]"))
-    (println "  meme inspect [--lang name]")
-    (println "  meme version")
-    (println)
-    (println (str "Langs: " (str/join ", " (map name (registry/available-langs)))))))
+  [opts]
+  (as-command :help opts
+    (fn [_]
+      (let [l (registry/resolve-lang registry/default-lang)
+            has? #(registry/supports? l %)]
+        (println "meme-clj — syntax-experimentation toolkit (m1clj is the first language)")
+        (println)
+        (println "Commands:")
+        (when (has? :run)     (println "  meme run [--lang name] <file> [args...]"))
+        (when (has? :repl)    (println "  meme repl [--lang name]"))
+        (when (has? :to-clj)  (println "  meme to-clj   <file|dir> [--lang name] [--width N] [--style canon|flat] [--stdout]  (alias: from-meme)"))
+        (when (has? :to-m1clj) (println "  meme to-m1clj  <file|dir> [--width N] [--style canon|flat] [--stdout]  (alias: from-clj)"))
+        (when (some #(get (registry/resolve-lang %) :to-m2clj) (registry/available-langs))
+          (println "  meme to-m2clj  <file|dir> [--width N] [--style canon|flat] [--stdout]"))
+        (when (has? :format)  (println "  meme format <file|dir|-> [--width N] [--style canon|flat|clj] [--stdout] [--check]"))
+        (when (has? :to-clj)  (println "  meme transpile <src-dir|file...> [--out target/m1clj] [--lang name]  (alias: compile)"))
+        (when (has? :to-clj)  (println "  meme build     <src-dir|file...> [--out target/classes] [--lang name]"))
+        (println "  meme inspect [--lang name]")
+        (println "  meme version")
+        (println)
+        (println (str "Langs: " (str/join ", " (map name (registry/available-langs)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; bb entry point
 ;; ---------------------------------------------------------------------------
-
-(def ^:private stdin-token
-  "What `-main` hands babashka.cli in place of a bare `-`, and
-   `from-stdin-token` turns back. The babashka.cli in Babashka 1.12.217
-   misreads every option after a bare `-`: `format - --lang m2clj` parsed as
-   `:lang true` with `m2clj` a second input, and `--width 80` likewise
-   (1.13.231 reads both). A path cannot hold a NUL, so the token names no
-   file."
-  "\u0000-")
-
-(defn- from-stdin-token [arg]
-  (if (= stdin-token arg) "-" arg))
-
-(defn- collect-file-args
-  "Normalise babashka.cli's parse into {:file <first> :files <all>}.
-
-   `:file` now arrives as a vector (see `all-positionals`); `:args` still
-   catches anything babashka.cli left over. Both `:file` and `:files` are
-   set: `:files` is the batch to process, `:file` is the single path
-   `get-lang` resolves the lang from. Dropping `:file` whenever there were
-   two or more positionals meant `get-lang` saw nil, fell through to the
-   default guest, and `meme format a.clj b.clj` reported \"No matching
-   files found.\" and exited 1 while `meme format a.clj` worked."
-  [{:keys [opts args]}]
-  (let [f   (:file opts)
-        all (mapv from-stdin-token
-                  (into (cond (nil? f)          []
-                              (sequential? f)   (vec f)
-                              :else             [f])
-                        args))]
-    (cond-> (dissoc opts :file)
-      (seq all) (assoc :file (first all) :files (vec all)))))
 
 (def ^:private all-positionals
   "`:args->opts` that binds EVERY positional argument to `:file`.
@@ -1147,13 +1289,8 @@
    `--check`, `--stdout` and `--out` once a second file is named — the
    command then writes when it was told not to, and exits 0 (F2). An
    infinite seq never exhausts, so flags stay flags wherever they appear.
-   Pair it with `positional-file` below, or only the last value survives."
+   Pair it with `positional-file` above, or only the last value survives."
   (repeat :file))
-
-(def ^:private positional-file
-  "`:spec` entry for the positional argument. `:coerce []` collects every
-   positional into a vector instead of letting each one overwrite the last."
-  {:coerce []})
 
 (defn- parse-run-args
   "`meme run [--lang name] <file> [args...]` → `{:lang :file :rest-args}`.
@@ -1194,9 +1331,7 @@
   ;; :args->opts maps onto it (otherwise :restrict rejects :file itself).
   ;; The converters' spec: they lay their output out as canon does, so they
   ;; take --width and --style (canon or flat) as `format` does.
-  {:args->opts all-positionals :restrict true
-   :spec {:file positional-file :stdout {:coerce :boolean} :lang {:coerce :string}
-          :style {:coerce :string} :width {:coerce :long}}})
+  {:args->opts all-positionals :restrict true :spec (:to-clj option-specs)})
 
 (defn -main
   "CLI entry point. Parses args and dispatches to subcommands."
@@ -1221,27 +1356,21 @@
         ;; flags as its own before any `:fn` saw them: see `parse-run-args`.
         [{:cmds ["run"] :fn (fn [_] (run (parse-run-args (run-argv args))))}
          {:cmds ["repl"]    :fn (fn [m] (vreset! after (repl-starter (:opts m))))
-          :restrict true :spec {:lang {:coerce :string}}}
+          :restrict true :spec (:repl option-specs)}
          (assoc file-spec :cmds ["to-clj"]    :fn (file-cmd to-clj))
          (assoc file-spec :cmds ["from-meme"] :fn (file-cmd to-clj))
          (assoc file-spec :cmds ["to-m1clj"]   :fn (file-cmd to-m1clj))
          (assoc file-spec :cmds ["from-clj"]  :fn (file-cmd to-m1clj))
          (assoc file-spec :cmds ["to-m2clj"]   :fn (file-cmd to-m2clj))
          {:cmds ["format"]  :fn (file-cmd format-files) :restrict true
-          :args->opts all-positionals
-          :spec {:file positional-file :stdout {:coerce :boolean} :check {:coerce :boolean}
-                 :lang {:coerce :string} :style {:coerce :string}
-                 :width {:coerce :long}}}
+          :args->opts all-positionals :spec (:format option-specs)}
          {:cmds ["transpile"] :fn (file-cmd transpile-m1clj) :restrict true
-          :args->opts all-positionals
-          :spec {:file positional-file :out {:coerce :string} :lang {:coerce :string}}}
+          :args->opts all-positionals :spec (:transpile option-specs)}
          {:cmds ["compile"]   :fn (file-cmd transpile-m1clj) :restrict true
-          :args->opts all-positionals
-          :spec {:file positional-file :out {:coerce :string} :lang {:coerce :string}}}
+          :args->opts all-positionals :spec (:transpile option-specs)}
          {:cmds ["build"]     :fn (file-cmd build) :restrict true
-          :args->opts all-positionals
-          :spec {:file positional-file :out {:coerce :string} :lang {:coerce :string}}}
-         {:cmds ["inspect"] :fn (comp inspect-lang :opts) :restrict true :spec {:lang {:coerce :string}}}
+          :args->opts all-positionals :spec (:build option-specs)}
+         {:cmds ["inspect"] :fn (comp inspect-lang :opts) :restrict true :spec (:inspect option-specs)}
          {:cmds ["version"] :fn (fn [_] (version nil))}
          {:cmds [] :fn (fn [{:keys [args]}]
                          ;; An unknown command is an error, and the help after
