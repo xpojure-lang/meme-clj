@@ -43,7 +43,10 @@
    `format` rewrites a file nobody named — or back into it, and two links to
    `.` made the walk exponential. `dir` itself is taken as given, link or
    not: it was named. A directory whose entries cannot be listed is
-   unreadable. Returns {:files [path …] :links [path …] :unreadable [path …]}."
+   unreadable, and so is one that lists them but cannot be searched (`r--`):
+   no entry of it exists to `stat`. A named pipe or a device file is none
+   of these and is passed over. Returns
+   {:files [path …] :links [path …] :unreadable [path …]}."
   [dir]
   (letfn [(walk [^java.io.File d]
             (if-let [entries (.listFiles d)]
@@ -51,7 +54,8 @@
                         (cond (symlink? f)     (update acc :links conj (str f))
                               (.isDirectory f) (merge-with into acc (walk f))
                               (.isFile f)      (update acc :files conj (str f))
-                              :else            acc))
+                              (.exists f)      acc
+                              :else            (update acc :unreadable conj (str d))))
                       {:files [] :links [] :unreadable []}
                       entries)
               {:files [] :links [] :unreadable [(str d)]}))]
@@ -221,14 +225,22 @@
    silently. A symbolic link the walk did not follow is named when it could
    have held input — a directory, or a file `pred` keeps — and the run does
    not read its target anyway: a link to a directory named on the command
-   line, or to one inside the tree, leaves nothing out. A directory that
-   cannot be listed is an error. Returns how many there were."
-  [inputs pred {:keys [links unreadable]}]
-  (let [sep     java.io.File/separator
-        read    (mapv canonical inputs)
-        covered? (fn [link]
-                   (let [c (canonical link)]
-                     (some #(or (= c %) (str/starts-with? c (str % sep))) read)))
+   line or inside a walked one, or to a file the run reads, leaves nothing
+   out. A broken link leads to nothing the run reads. A directory that
+   cannot be listed or searched is an error, once however it was reached.
+   Returns how many there were."
+  [inputs pred {:keys [files links unreadable]}]
+  (let [sep        java.io.File/separator
+        read-dirs  (mapv canonical (filter #(.isDirectory (io/file %)) inputs))
+        read-files (set (map canonical files))
+        covered?   (fn [link]
+                     (let [f (io/file link)
+                           c (canonical link)]
+                       (cond (not (.exists f)) false
+                             (.isDirectory f)  (some #(or (= c %) (str/starts-with? c (str % sep)))
+                                                     read-dirs)
+                             :else             (contains? read-files c))))
+        unreadable (distinct-by-canonical-path unreadable)
         links   (->> links
                      distinct
                      (remove covered?)
@@ -239,9 +251,9 @@
         (println (str "Note: did not follow " (count links) " symbolic link(s)"
                       " (name a link's target to include it):"))
         (doseq [p links] (println (str "  " p))))
-      (doseq [d (distinct unreadable)]
+      (doseq [d unreadable]
         (println (str "Cannot read directory: " d))))
-    (count (distinct unreadable))))
+    (count unreadable)))
 
 (defn- unreadable-note [n]
   (when (pos? n) (str ", " n " unreadable director" (if (= 1 n) "y" "ies"))))

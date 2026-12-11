@@ -813,12 +813,17 @@
       (link! (io/file src "s.m1clj") "../shared/s.m1clj")
       (link! (io/file src "readme") "../README.md")
       (link! (io/file src "inside") "sub")
-      (testing "a link out of the tree, to a directory or a matching file, is named"
+      ;; A broken link, and a link whose target the run filters out, lead
+      ;; to nothing the run reads.
+      (spit (io/file src "plain.txt") "text\n")
+      (link! (io/file src "broken.m1clj") "../nowhere.m1clj")
+      (link! (io/file src "disguised.m1clj") "plain.txt")
+      (testing "a link to a directory or a matching file whose target the run does not read is named"
         (let [{:keys [exit out err]} (bb-meme-at root 120 "format" "--check" (str src))]
           (is (zero? exit) (str out err))
-          (is (str/includes? err (str (io/file src "dirlink"))))
-          (is (str/includes? err (str (io/file src "s.m1clj"))))
-          (is (str/includes? err "2 symbolic link(s)") err)))
+          (doseq [l ["dirlink" "s.m1clj" "broken.m1clj" "disguised.m1clj"]]
+            (is (str/includes? err (str (io/file src l))) (str l " in " err)))
+          (is (str/includes? err "4 symbolic link(s)") err)))
       (testing "a link whose target the run reads is not"
         ;; `src/dirlink` named reads `shared/`, which holds the target of
         ;; the file link too: nothing is left out.
@@ -826,7 +831,9 @@
                                                  (str (io/file src "dirlink")))]
           (is (zero? exit) (str out err))
           (is (re-find #"(?m)^2 file\(s\) checked" out) out)
-          (is (not (str/includes? err "did not follow")) err)))
+          (is (not (str/includes? err (str (io/file src "dirlink")))) err)
+          (is (not (str/includes? err (str (io/file src "s.m1clj")))) err)
+          (is (str/includes? err "2 symbolic link(s)") err)))
       (finally (delete-tree root)))))
 
 (deftest an-unreadable-directory-fails-the-run
@@ -843,7 +850,35 @@
         (let [{:keys [exit out err]} (bb-meme-at src 120 "format" "--check" (str src))]
           (is (= 1 exit) (str out err))
           (is (str/includes? err (str "Cannot read directory: " locked)) err)
-          (is (str/includes? out "1 unreadable directory") out)))
+          (is (str/includes? out "1 unreadable directory") out))
+        (testing "reached twice, it is one directory"
+          (let [{:keys [out err]} (bb-meme-at src 120 "format" "--check" (str src)
+                                              (str src "/./locked"))]
+            (is (= 1 (count (re-seq #"Cannot read directory" err))) err)
+            (is (str/includes? out "1 unreadable directory") out)))
+        (testing "with --stdout too"
+          (let [{:keys [exit err]} (bb-meme-at src 120 "to-clj" "--stdout" (str src))]
+            (is (= 1 exit) err)
+            (is (str/includes? err "Cannot read directory") err))))
       (finally
         (.setReadable locked true false)
+        (delete-tree src)))))
+
+(deftest a-directory-that-cannot-be-searched-fails-the-run
+  ;; `r--`, as `chmod -R 644` leaves a directory: it lists its entries, and
+  ;; none of them can be `stat`ed, so each was neither file nor directory and
+  ;; was passed over. A `format --check` gate passed.
+  (let [src (fixture-dir "noexec")
+        noexec (io/file src "noexec")]
+    (try
+      (.mkdirs noexec)
+      (spit (io/file src "a.m1clj") "def( a 1)\n")
+      (spit (io/file noexec "b.m1clj") "def(  b 1)\n")
+      (.setExecutable noexec false false)
+      (when-not (.exists (io/file noexec "b.m1clj")) ; root searches everything
+        (let [{:keys [exit out err]} (bb-meme-at src 120 "format" "--check" (str src))]
+          (is (= 1 exit) (str out err))
+          (is (str/includes? err (str "Cannot read directory: " noexec)) err)))
+      (finally
+        (.setExecutable noexec true false)
         (delete-tree src)))))
