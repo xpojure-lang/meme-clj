@@ -31,6 +31,7 @@
 | 5, 7, 8 | Not started (H12 and G3-1, both Phase 5's, are closed) | — |
 | A | Landed: W1, W9, W2, W37. Its adversarial review had eight findings: two defects fixed (the links note, unreadable directories), three tests repaired or deleted, W66 and W67 recorded, and the file-link rule recorded as a decision ("Phase A" below) | `d76f77b`, `a829044`, `585b220`, `ff1d1d8`, `dafdf97`, `3418296` |
 | B | Landed: W3, W54. Corrected: fork mode, the gensym and regex blind spots of the oracles. PARSE-9 and W65 (new) are known bad in the harness ("Phase B" below). Its adversarial review had ten findings: eight fixed, one in part, one noted ("Phase B" below) | `ff93ecf`, `cbe95d5`, `33e0910`, `ec13ad1`, `bec56ee`, `967a5a8`, `8931a1d` |
+| C | Landed: W4, W5, W20, W16, W6, and W68 (new), with the G1 seed and the time guard. Its adversarial review had seven findings: converter output not always canon (two causes, fixed), four ways around W5's style check (fixed), the help and API docs (fixed), and G1 passing vacuously (fixed in part; two gaps recorded in "Phase C" below) | `342b0e4`, `b945420`, `888f666`, `bed6e38`, `a54f767`, `339f90c`, `1f680f1`, `d574252`, `5377d3a`, `6fbfb3e` |
 | A–E, G | Planned 2026-12-11 for the 64 findings of `doc/review-2026-12-09.md` (W1–W64) and V4–V6: five new phases, and additions to 5, 7 and 8. The owner took the recommendations for D-12 to D-15, D-17 and D-20, and deferred D-16, D-18 and D-19. "The 2026-12-09 review" below | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -1505,6 +1506,10 @@ Implement I4 in each printer separately (sovereignty):
    - W56: the deploy job checks the tag against `version.txt`.
    - W59: `bb bench` (reader and canon format against `clojure.core/read` on
      malli's `core.cljc`), its baseline in the PRD's known limits; no target.
+   - G1's two gaps from Phase C's review: a file with one refused head is
+     checked form by form, so the rest of it is not exempt; and a writer row
+     runs through the CLI's `finish-output`, which drops a BOM and a shebang
+     from a converter's output and decides the trailing newline.
 
 ### The 2026-12-09 review
 
@@ -1692,6 +1697,31 @@ Corrections measured while executing Phase C:
   check through `bb meme` failed with "Unknown option". `transpile` calls the
   same adapter, so its output is canon too. `to-m1clj`'s help line loses the
   `--lang` it ignores.
+
+Phase C's adversarial review had seven findings. The printer changes held,
+and the outputs of every formatter over a 1,680-file corpus were byte-equal
+to the old ones. What failed was what W16, W20 and W5 promise:
+
+- **A converter's output was not always canon** (medium), so `format
+  --check` failed on a file `to-m1clj` had just written. There were two
+  causes. A columnar key was measured with the trivia its call hoisted from
+  its head but without its own, and the two parsers park a `#_` before a
+  call key on different nodes. And m2clj's `spine-trivia` stopped at a
+  bare-paren quote head. Both are fixed: the key's trivia, its head's
+  included, is taken off before it is measured, and the bare-paren head's
+  is hoisted. Fixed in `5377d3a`.
+- **G1 did not catch it, and could pass vacuously.** Its converters had no
+  stability check, and any refusal counted as no problem. Every writer that
+  takes a width is now checked to be a fixed point of canon in the guest it
+  writes. Only an M-expression writer may refuse. Three seeds reach both
+  causes; the old seeds reached neither. Two gaps are recorded, not fixed:
+  one refused head still exempts a whole file (10 vendor files go unchecked
+  for the M-expression writers), and G1 does not model `finish-output`.
+  Both go to Phase 8, item 7.
+- **W5 had four ways around it.** `:style nil` present, the forms
+  formatters, a keyword or symbol style, and a refusal that named `"clj"`
+  to `to-clj`. They are fixed, along with `--width` in `format`'s help line
+  and the `:style` docs, in `6fbfb3e`.
 
 #### Phase D — CLI and runtime
 
