@@ -200,6 +200,8 @@
                       (if (splice? (first run)) (map vector run) (partition-all 2 run))))
          (partition-by (comp boolean splice?) items))))
 
+;; `chain` holds the markers in source order, the outermost first: `^:a ^:b x`
+;; is `[:a :b]` and target `x`.
 (defrecord CljMeta [chain target pos trivia]
   AstNode
   (-children [_] (conj (vec chain) target))

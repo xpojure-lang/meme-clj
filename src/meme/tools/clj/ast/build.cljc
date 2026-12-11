@@ -369,23 +369,22 @@
       (let [m-ast (cst->ast-node (:meta node) opts)
             target (cst->ast-node (:target node) opts)
             meta-target? (instance? meme.tools.clj.ast.nodes.CljMeta target)
-            ;; Flatten chained metadata (^:a ^:b x). The intermediate CljMeta's
-            ;; own leading trivia — e.g. a comment between stacked markers
-            ;; (^:a ;;c\n ^:b x) — precedes its OUTERMOST marker, which is the
-            ;; LAST element of its chain. Fold it there so the lossless tier
-            ;; keeps it (it was silently dropped before); the printer emits it
-            ;; ahead of that marker.
+            ;; Flatten chained metadata (^:a ^:b x) into one chain, in source
+            ;; order: `[:a :b]`, the outermost marker first, as `children`
+            ;; promises (W25). The intermediate CljMeta's own leading trivia
+            ;; — e.g. a comment between stacked markers (^:a ;;c\n ^:b x) —
+            ;; precedes its OUTERMOST marker, which is the FIRST element of
+            ;; its chain. Fold it there so the lossless tier keeps it (it was
+            ;; silently dropped before); the printer emits it ahead of that
+            ;; marker.
             inner-chain (when meta-target? (vec (:chain target)))
             inner-chain (if (and meta-target?
                                  (seq (:trivia target))
                                  (seq inner-chain))
-                          (update-in inner-chain
-                                     [(dec (count inner-chain)) :trivia]
+                          (update-in inner-chain [0 :trivia]
                                      #(into (vec (:trivia target)) (vec %)))
                           inner-chain)
-            chain (if meta-target?
-                    (conj inner-chain m-ast)
-                    [m-ast])
+            chain (into [m-ast] inner-chain)
             inner-target (if meta-target?
                            (:target target)
                            target)]

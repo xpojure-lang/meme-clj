@@ -672,11 +672,10 @@
 (defn- lower-meta [n opts]
   ;; Clojure's reader reads each marker's metadata and checks it before it
   ;; reads what follows, outermost marker first, and reads the target last
-  ;; (AST-10): `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate `:a`. `:chain` runs
-  ;; innermost first, so it is lowered in reverse. The entries still merge in
-  ;; chain order: on a conflict the outer marker wins, as in Clojure.
-  (let [entries (reverse (map #(meta-entry (ast->form % opts) (:pos n))
-                              (reverse (:chain n))))
+  ;; (AST-10): `^{:a 1 :a 2} {:b 1 :b 2}` is a duplicate `:a`. `:chain` is
+  ;; in that order, the source's. The entries merge innermost first: on a
+  ;; conflict the outer marker wins, as in Clojure.
+  (let [entries (mapv #(meta-entry (ast->form % opts) (:pos n)) (:chain n))
         target (ast->form (:target n) opts)
         ;; A syntax-quote of a keyword, number, character or string expands
         ;; to it, as Clojure's does, and that takes no metadata either:
@@ -715,7 +714,7 @@
       (with-meta target
         (reduce (fn [acc m] (reduce-kv assoc acc (positioned m)))
                 (or (meta target) {})
-                entries)))))
+                (rseq entries))))))
 
 (defn- lower-qualified-map
   "`items` of a `#:ns{…}` with no `#?@` among them, as a map whose bare keys

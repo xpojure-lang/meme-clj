@@ -1093,7 +1093,7 @@
                               (if (seq cs)
                                 (render/doc-cat (comment-doc cs) marker-doc)
                                 marker-doc)))
-                              (reverse chain))
+                              chain)
             prefix-doc (reduce (fn [acc d] (render/doc-cat acc doc-space d))
                                (first prefix-docs)
                                (rest prefix-docs))]

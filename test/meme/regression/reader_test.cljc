@@ -2719,3 +2719,21 @@
     (testing "the forms are as before"
       (is (forms/raw? (first (clj-parser/clj->forms "\"\\u0041\""))))
       (is (= "A" (first (clj-parser/clj->forms "\"\\u0041\"" {:mode :eval})))))))
+
+;; W25. `CljMeta`'s chain held its markers innermost first, so `children`,
+;; which the protocol says are in source order, gave `^:a ^:b x` as
+;; `[b a x]`, and a tool walking children met the markers backwards. The
+;; chain is in source order; lowering and the printers read it so.
+(deftest a-meta-chain-is-in-source-order
+  (let [ast1 #(first (:children (clj-parser/clj->ast %)))
+        names #(mapv (fn [c] (or (:name c) (type c))) (ast-nodes/children (ast1 %)))]
+    (is (= ["a" "b" "x"] (names "^:a ^:b x")))
+    (is (= ["a" "b" "c" "x"] (names "^:a ^:b ^:c x")))
+    (is (= ["String" "dynamic" "x"] (names "^String ^:dynamic x")))
+    (testing "a comment between markers stays before the marker it precedes"
+      (let [chain (:chain (ast1 "^:a ;c\n ^:b x"))]
+        (is (empty? (filter #(= :comment (:type %)) (:trivia (first chain)))))
+        (is (seq (filter #(= :comment (:type %)) (:trivia (second chain)))))))
+    (testing "the outer marker still wins a conflict, and the text prints back"
+      (is (= {:k 1} (meta (first (clj-parser/clj->forms "^{:k 1} ^{:k 2} [x]")))))
+      (is (= "^:a ;c\n^:b x" (lang/clj->m1clj "^:a ;c\n ^:b x"))))))
