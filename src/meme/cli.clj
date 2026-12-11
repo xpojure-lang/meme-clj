@@ -493,9 +493,13 @@
   [inputs [lang-name l] walk-pred forced]
   (let [named   (remove #(.isDirectory (io/file %)) inputs)
         by-path (named-file-langs named forced walk-pred)
-        named?  (set named)]
+        named?  (set named)
+        ;; The run's lang is one of the run's only when it walks a
+        ;; directory: `format a.clj --style clj` is clj-lang's, and the
+        ;; default's refusal of `--style clj` is not its to make.
+        walks?  (< (count named) (count inputs))]
     {:lang-for (fn [path] (get by-path (canonical path) [lang-name l]))
-     :langs    (distinct (cons [lang-name l] (vals by-path)))
+     :langs    (distinct (concat (when walks? [[lang-name l]]) (vals by-path)))
      :pred     (fn [path] (or (contains? named? path) (walk-pred path)))}))
 
 ;; ---------------------------------------------------------------------------
