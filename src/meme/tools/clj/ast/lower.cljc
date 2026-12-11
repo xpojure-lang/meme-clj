@@ -627,6 +627,16 @@
         (str "Metadata must be a keyword, symbol, string, or map — got " (pr-str m))
         pos))))
 
+(defn- syntax-quoted-value
+  "What a syntax-quote in tooling forms expands to, for the metadata check:
+   eval forms expand it before they meet the metadata, tooling forms keep
+   the record, which takes any. A `::kw` read with no resolver is still
+   the keyword it stands for."
+  [sq opts]
+  (if (forms/deferred-auto-keyword? (:form sq))
+    (:form sq)
+    (expander/expand-syntax-quotes sq opts)))
+
 (defn- lower-meta [n opts]
   ;; Clojure's reader reads each marker's metadata and checks it before it
   ;; reads what follows, outermost marker first, and reads the target last
@@ -635,18 +645,24 @@
   ;; chain order: on a conflict the outer marker wins, as in Clojure.
   (let [entries (reverse (map #(meta-entry (ast->form % opts) (:pos n))
                               (reverse (:chain n))))
-        target (ast->form (:target n) opts)]
+        target (ast->form (:target n) opts)
+        ;; A syntax-quote of a keyword, number, character or string expands
+        ;; to it, as Clojure's does, and that takes no metadata either:
+        ;; `^:k `1` is refused when read, in tooling forms too.
+        shown (if (and (forms/syntax-quote? target) (not (eval-mode? opts)))
+                (syntax-quoted-value target opts)
+                target)]
     ;; A number or a character written in a notation is a `CljRaw` in tooling
     ;; forms, and a `::kw` read without a resolver a `CljAutoKeyword`: records,
     ;; so they would take metadata that the value they stand for cannot
     ;; (G6-3). `^:k 255` and `^:k 0xFF` are refused alike.
-    (when (or (forms/raw? target) (forms/deferred-auto-keyword? target)
-              (not (metadatable? target)))
+    (when (or (forms/raw? shown) (forms/deferred-auto-keyword? shown)
+              (not (metadatable? shown)))
       (errors/meme-error
         (str "Metadata cannot be applied to "
-             (cond (forms/raw? target) (:raw target)
-                   (forms/deferred-auto-keyword? target) (forms/deferred-auto-keyword-raw target)
-                   :else (pr-str target)))
+             (cond (forms/raw? shown) (:raw shown)
+                   (forms/deferred-auto-keyword? shown) (forms/deferred-auto-keyword-raw shown)
+                   :else (pr-str shown)))
         (:pos n)))
     ;; Clojure's `MetaReader` gives a seq it annotates the position of the
     ;; marker — the outermost one — in place of the seq's own: `^:m (a)` is

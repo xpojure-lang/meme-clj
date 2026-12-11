@@ -2402,3 +2402,33 @@
                       (catch Exception e (ex-message e)))]
            (is (= (some? err) (string? r)) src))))))
 
+(def ^:private metadata-on-a-syntax-quote
+  "[source refused?]: metadata on what a syntax-quote expands to, as
+   Clojure 1.12 reads it. A keyword, number, character or string expands
+   to itself, which takes none; anything else to a list."
+  [["^:k `1" true] ["^:k `0xFF" true] ["^:k `\"s\"" true] ["^:k `:a" true]
+   ["^:k `::a" true] ["^:k `\\c" true] ["^:k ``1" true] ["^:k `~1" true]
+   ["^:k `nil" false] ["^:k `true" false] ["^:k `x" false] ["^:k `[1]" false]
+   ["^:k `~x" false]])
+
+(deftest metadata-on-a-syntax-quote-that-takes-none-is-refused-when-read
+  ;; Eval forms refused `^:k `1` as Clojure does. Tooling forms put the
+  ;; metadata on the syntax-quote record, which took it, and expanding them
+  ;; threw a ClassCastException: the fuzzer's native-clj target found
+  ;; ``^:dynami9999999999999998 `99999999999999999999``.
+  (doseq [[src refused?] metadata-on-a-syntax-quote
+          mode [:tooling :eval]]
+    (let [r (try (cond-> (clj-parser/clj->forms src {:mode mode})
+                   (= :tooling mode) expander/expand-forms)
+                 (catch #?(:clj clojure.lang.ExceptionInfo :cljs :default) e
+                   (ex-message e)))]
+      (if refused?
+        (is (and (string? r) (str/starts-with? r "Metadata cannot be applied to"))
+            (str src " in " mode ": " (pr-str r)))
+        (is (not (string? r)) (str src " in " mode ": " r)))))
+  #?(:clj
+     (testing "Clojure's reader agrees"
+       (doseq [[src refused?] metadata-on-a-syntax-quote]
+         (is (= refused? (try (binding [*ns* (the-ns 'user)] (read-string src)) false
+                              (catch Exception _ true)))
+             src)))))
