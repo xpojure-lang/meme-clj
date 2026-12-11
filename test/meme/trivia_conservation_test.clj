@@ -32,6 +32,8 @@
             [m2clj-lang.api :as m2]
             [m2clj-lang.grammar :as m2-grammar]
             [clj-lang.api :as clj-lang]
+            [jolt-lang.api :as jolt]
+            [jolt-lang.grammar :as jolt-grammar]
             [meme.registry :as registry]
             [meme.tools.clj.parser.api :as clj-parser]
             [meme.tools.clj.parser.grammar :as clj-grammar]
@@ -46,7 +48,8 @@
 (def ^:private guests
   {:clj   {:grammar clj-grammar/grammar :->forms clj-parser/clj->forms}
    :m1clj {:grammar m1-grammar/grammar  :->forms m1/m1clj->forms}
-   :m2clj {:grammar m2-grammar/grammar  :->forms m2/m2clj->forms}})
+   :m2clj {:grammar m2-grammar/grammar  :->forms m2/m2clj->forms}
+   :jolt  {:grammar jolt-grammar/grammar :->forms jolt/jolt->forms}})
 
 (defn- cst-tokens
   "Every token in a CST, trivia included, once each. Tokens are keyed by
@@ -130,7 +133,8 @@
   "guest → (fn [text width] → canon text): `format` of that guest."
   {:clj   #(clj-lang/format-clj %1 {:width %2})
    :m1clj #(m1/format-m1clj %1 {:width %2})
-   :m2clj #(m2/format-m2clj %1 {:width %2})})
+   :m2clj #(m2/format-m2clj %1 {:width %2})
+   :jolt  #(jolt/format-jolt %1 {:width %2})})
 
 (def ^:private writers
   "[id from to widths write-fn]. `widths` nil means the writer is flat and
@@ -152,7 +156,9 @@
    [:cli-m1-to-clj :m1clj :clj   [30 80] #(m1/to-clj %1 {:width %2})]
    [:cli-m2-to-clj :m2clj :clj   [30 80] #(m2/to-clj %1 {:width %2})]
    [:m1-style-clj  :m1clj :clj   [30 80] #(m1/format-m1clj %1 {:width %2 :style "clj"})]
-   [:m2-style-clj  :m2clj :clj   [30 80] #(m2/format-m2clj %1 {:width %2 :style "clj"})]])
+   [:m2-style-clj  :m2clj :clj   [30 80] #(m2/format-m2clj %1 {:width %2 :style "clj"})]
+   [:jolt-fmt      :jolt  :jolt  [30 80] #(jolt/format-jolt %1 {:width %2})]
+   [:jolt-to-clj   :jolt  :clj   [30 80] #(jolt/jolt->clj %1 {:width %2})]])
 
 (defn- settle-for
   "`problem`'s `settle` for a writer of `to` at width `w`; nil for a flat
@@ -179,7 +185,7 @@
 
 (def ^:private corpus-dirs
   ["test/vendor" "src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"
-   "test/examples" "test/resources" "examples"])
+   "jolt-lang/src" "jolt-host" "test/examples" "test/resources" "examples"])
 
 (defn- corpus-files
   "[file guest] for every file under the corpus dirs whose extension a guest
@@ -337,7 +343,9 @@
   (case guest
     :clj   seed
     :m1clj (m1/clj->m1clj seed)
-    :m2clj (m2/clj->m2clj seed)))
+    :m2clj (m2/clj->m2clj seed)
+    ;; Clojure is Jolt's surface as it is.
+    :jolt  seed))
 
 (defn- mutation-problems
   "Every problem, over every insertion that leaves the forms unchanged. An

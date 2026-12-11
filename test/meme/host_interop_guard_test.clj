@@ -29,7 +29,7 @@
             [clojure.string :as str]))
 
 (def ^:private source-roots
-  ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src"])
+  ["src" "m1clj-lang/src" "m2clj-lang/src" "clj-lang/src" "jolt-lang/src"])
 
 (def ^:private banned-interop
   ;; A `(`, optional whitespace, then any of the three host-access shapes that
