@@ -579,3 +579,42 @@
                        :read-line rl}))
     (is (not (str/blank? (str err))) "an error was reported")
     (is (str/includes? (str out) "2") (str out))))
+
+;; ---------------------------------------------------------------------------
+;; Phase D review 2-4. The line scan that spares the REPL a re-split had
+;; three ways to keep waiting on a unit the reader would have finished.
+;; - It looked only at the end of the line, so a line that closed the
+;;   pending form and opened another left it "open": the closed form was
+;;   held back, never ran at EOF, and the EOF error named it.
+;; - It took every `#!` for a comment, while `#` is a constituent of a
+;;   symbol or keyword: `:a#!b]` hid the `]`.
+;; - It ended a comment only at LF, while the lexer ends one at CR, U+2028
+;;   and U+2029.
+;; ---------------------------------------------------------------------------
+
+(deftest a-line-that-closes-the-pending-form-hands-it-over
+  (testing "closed and another opened on one line"
+    (let [{:keys [out err]} (session ["def(x" "  1) def(y"])]
+      (is (str/includes? out "#'user/x") out)
+      (is (str/includes? err "line 2") err)))
+  (testing "a string closed and a vector opened"
+    (let [{:keys [out]} (session ["println(\"a\"" ") [1"])]
+      (is (str/includes? out "a\n") out)))
+  (testing "a later form is still read and evaluated"
+    (let [{:keys [out err]} (session ["[1" "] [2" "3]" "+(1 2)"])]
+      (is (str/includes? out "[1]") out)
+      (is (str/includes? out "[2 3]") out)
+      (is (str/includes? out "3") out)
+      (is (= "" err) err))))
+
+(deftest a-hash-bang-inside-a-token-hides-nothing
+  (let [{:keys [out err]} (session ["'[1" "a#!b :k#!x]" "+(1 2)"])]
+    (is (str/includes? out "[1 a#!b :k#!x]") (str out err))
+    (is (str/includes? out "3") out)
+    (is (= "" err) err)))
+
+(deftest a-comment-ends-where-the-lexer-ends-it
+  (doseq [[label nl] [["U+2028" " "] ["U+2029" " "] ["CR" "\r"]]]
+    (let [{:keys [out err]} (session ["[1" (str "; c" nl " 2]") "+(1 2)"])]
+      (is (str/includes? out "[1 2]") (str label ": " out err))
+      (is (str/includes? out "3") (str label ": " out)))))

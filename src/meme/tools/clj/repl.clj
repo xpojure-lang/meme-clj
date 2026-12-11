@@ -14,6 +14,7 @@
             [meme.loader :as loader]
             [meme.tools.clj.stages :as stages]
             [meme.tools.clj.errors :as errors]
+            [meme.tools.clj.lex :as lex]
             [meme.tools.clj.run :as clj-run]))
 
 (defn input-state
@@ -50,40 +51,58 @@
 
 
 
+(defn- scan-open
+  "Is a delimiter or a string open at depth `depth`, in state `in`?"
+  [depth in]
+  (boolean (or (pos? depth) (#{:string :escape} in))))
+
 (defn- scan-step
-  "Carry `scan` — `{:depth :in}`, nil at the start — over `text`, by the
-   lexical rules every Clojure surface shares: `;` and `#!` comment to the
-   end of the line; a string or regex runs to an unescaped `\"`; a `\\`
-   outside them takes the next character as a char literal. `:depth` counts
-   open delimiters of any kind, so a mismatch reads as closed and the reader
-   decides."
+  "Carry `scan` — `{:depth :in :closed?}`, nil at the start — over `text`, by
+   the lexical rules every Clojure surface shares, as `meme.tools.clj.lex`
+   states them:
+   - `;` comments to the end of the line, and so does `#!` where a token can
+     start; inside a symbol or keyword `#` is a constituent (`:a#!b`);
+   - a line ends at LF, CR, U+2028 or U+2029;
+   - a string or regex runs to an unescaped `\"`;
+   - a `\\` outside them takes the next character as a char literal.
+   `:depth` counts open delimiters of any kind, so a mismatch reads as closed
+   and the reader decides. `:closed?` says that `text` took the scan from
+   open to closed at some point: the form that was open may be finished even
+   if another opened after it on the same line."
   [scan ^String text]
   (let [n (count text)]
-    (loop [i 0, depth (:depth scan 0), in (:in scan)]
+    (loop [i 0, depth (:depth scan 0), in (:in scan), tok? false, closed? false]
       (if (>= i n)
-        {:depth depth :in in}
-        (let [c (.charAt text i)]
-          (case in
-            :comment (recur (inc i) depth (when-not (= c \newline) :comment))
-            :string  (recur (inc i) depth (case c \\ :escape \" nil :string))
-            :escape  (recur (inc i) depth :string)
-            :char    (recur (inc i) depth nil)
-            (case c
-              \; (recur (inc i) depth :comment)
-              \" (recur (inc i) depth :string)
-              \\ (recur (inc i) depth :char)
-              (\( \[ \{) (recur (inc i) (inc depth) nil)
-              (\) \] \}) (recur (inc i) (dec depth) nil)
-              \# (if (and (< (inc i) n) (= \! (.charAt text (inc i))))
-                   (recur (+ i 2) depth :comment)
-                   (recur (inc i) depth nil))
-              (recur (inc i) depth nil))))))))
+        {:depth depth :in in :closed? closed?}
+        (let [c (.charAt text i)
+              [depth' in' tok' step]
+              (case in
+                :comment [depth (when-not (lex/newline-char? c) :comment) false 1]
+                :string  [depth (case c \\ :escape \" nil :string) false 1]
+                :escape  [depth :string false 1]
+                ;; The rest of a char literal's token (`\\newline`) is no
+                ;; place for a comment to start.
+                :char    [depth nil true 1]
+                (cond
+                  (and tok? (lex/symbol-char? c)) [depth nil true 1]
+                  (= c \;) [depth :comment false 1]
+                  (= c \") [depth :string false 1]
+                  (= c \\) [depth :char false 1]
+                  (#{\( \[ \{} c) [(inc depth) nil false 1]
+                  (#{\) \] \}} c) [(dec depth) nil false 1]
+                  (and (= c \#) (< (inc i) n) (= \! (.charAt text (inc i))))
+                  [depth :comment false 2]
+                  (or (lex/symbol-start? c) (lex/digit? c) (= c \:)) [depth nil true 1]
+                  :else [depth nil false 1]))]
+          (recur (+ i step) depth' in' tok'
+                 (or closed? (and (scan-open depth in) (not (scan-open depth' in'))))))))))
 
 (defn- scan-open?
-  "Can the input scanned not be complete? Only an open delimiter or string
-   says so."
-  [{:keys [depth in]}]
-  (boolean (or (pos? depth) (#{:string :escape} in))))
+  "Can no unit the input holds have been finished by the last text scanned?
+   Only a delimiter or string that was open before it and stayed open
+   throughout says so."
+  [{:keys [depth in closed?]}]
+  (and (not closed?) (scan-open depth in)))
 
 (defn start
   "Start a Clojure-surface REPL.

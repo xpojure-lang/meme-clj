@@ -78,9 +78,10 @@
 ;;
 ;; The unfinished last unit is prepared once, when it first appears, so an
 ;; error on that line is shown at once, as the host's REPL shows it. Then,
-;; while the guest's scan says something is still open — a delimiter, a
-;; string — a line is only appended: nothing before the last unit can
-;; change, and the last unit cannot be finished. Re-splitting and preparing
+;; while the guest's scan says the last unit stayed open through a line — a
+;; delimiter, a string — the line is only appended: nothing before the last
+;; unit can change, and the last unit cannot be finished. A line that closes
+;; it is split again, even one that opens another unit after it. Re-splitting and preparing
 ;; it on every line made a form of n lines cost n² (500 lines: 28.7 s on
 ;; Babashka). Without a scan the input is split, and the last unit
 ;; prepared, on every line.
@@ -214,9 +215,10 @@
                       start of an input: what is open after `text`, the
                       input so far being carried across lines
      :scan-open?    — with :scan-step: (fn [scan] → bool), true only when
-                      the input cannot be complete — an unclosed delimiter
-                      or string. Never true when it could be: the loop then
-                      waits for a line it does not need
+                      the last text scanned finished no unit — a delimiter
+                      or string open before it stayed open throughout.
+                      Never true when one could be finished: the loop then
+                      holds it back, or waits for a line it does not need
 
    From the host, as in any `clojure.main/repl`: `*1`, `*2`, `*3` and `*e`;
    a frame of thread bindings, so an `ns` or a `set!(*warn-on-reflection* …)`
