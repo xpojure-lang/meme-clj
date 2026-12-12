@@ -1,7 +1,7 @@
 # Where Jolt differs from Clojure
 
 Measured with Jolt v0.8.34 against Clojure 1.12 on the JVM, 2026-12-11;
-JR-20 to JR-26 and JH-10 on 2026-12-12, by Phase E's scars.
+JR-21 to JR-28 and JH-10 on 2026-12-12, by Phase E's scars.
 This list is the output of the Jolt tier (`bb test-jolt`,
 `jolt-plan-2026-12-11.md`, J2) and of J5. Each test row that Jolt answers
 otherwise than the JVM names one of these ids. A row fails when Jolt
@@ -30,7 +30,7 @@ v0.8.34 the same day: none is reported, and two rows are fixed on Jolt's
 main, so they are "no" as well. The 18 left were filed on 2026-12-11 as
 five issues, #2236 to #2240 (`jolt-issues-2026-12-11.md`); each row names its
 issue. When Jolt closes one, its rows' tests show whether the fix reads as
-Clojure does. JR-20 to JR-26 were found on 2026-12-12 and are not filed:
+Clojure does. JR-21 to JR-28 were found on 2026-12-12 and are not filed:
 whether to report them is the owner's call.
 
 ## The reader
@@ -60,14 +60,15 @@ whether to report them is the owner's call.
 | JR-17 | `` (read-string "`(^:once fn* [])") `` | `(clojure.core/with-meta (quote fn*) …)`: the metadata kept | `(quote fn*)`: dropped | filed: #2237 | the corpus normalizer; metadata on a syntax-quoted form, nested syntax-quotes |
 | JR-18 | `` (read-string "`File") ``, `` "`Locale/getDefault" ``, no import | `(quote user/File)`, `(quote Locale/getDefault)` | `(quote java.io.File)`, `(quote java.util.Locale/getDefault)`, though `(resolve 'File)` is nil | filed: #2237 | 14 corpus files |
 | JR-19 | `(read-string {:read-cond :preserve} "#(#?(:clj (f %)))")` | `(fn* [p1__3#] (#?(:clj (f p1__3#))))` | `(fn* [] (#?(:clj (f %))))`: a `%` in a preserved `#?` is not a parameter | filed: #2238 | 1 corpus file |
-| JR-20 | `(class (read-string "'x"))`, likewise `@x`, `#'x`, `#()` and the lists of a syntax-quote's expansion | `clojure.lang.Cons`: `RT.list` | `clojure.lang.PersistentList` | yes, not yet filed | reader macros' lists |
-| JR-21 | `(class (read-string "{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"))` | `clojure.lang.PersistentHashMap`: past 8 entries, `RT.map` | `clojure.lang.PersistentArrayMap`, in the order written | yes, not yet filed | a map past 8 entries |
-| JR-22 | `(read-string {:read-cond :preserve} "#?(:cljs #inst \"bad\" :clj 1)")` | `#?(:cljs #inst "bad" :clj 1)`: a tag inside a preserved conditional is a `TaggedLiteral` | error, `Unrecognized date/time syntax: bad`: a known tag is read | yes, not yet filed | a tag in a preserved conditional |
-| JR-23 | `(read-string "#(f %a/b)")`, likewise `%/a`, `%1/2`, `%foo/bar` | error, `arg literal must be %, %& or %integer` | `(fn* [] (f %a/b))` | yes, not yet filed | arg literals |
-| JR-24 | `(meta (read (LineNumberingPushbackReader. (StringReader. "^:k ()"))))` | `{:k true, :line 1, :column 1}`: `MetaReader` places a seq | `{:k true}` | yes, not yet filed | positions |
-| JR-25 | `(read (LineNumberingPushbackReader. (StringReader. "{:a 1\n :a 2}")))`, likewise a bad marker or a reserved feature on line 2 | error at line 2, the child's | error at line 1, the form's | yes, not yet filed | a lowering error's line |
-| JR-26 | `(read-string {:read-cond :allow} "#?(:no-such 1 \"bad\" 2)")` | error, `Feature should be a keyword: bad` | error, `EOF while reading` | yes, not yet filed | a lowering error's line |
 | JR-20 | `(read-string "010r10")`, `"1e1r1"`, `"01e1r0"` | error, `Invalid number` | `10`, `1`, `0`: a radix's base read as any number, `010`, `1e1` | filed: #2236 | the Jolt guest's numbers |
+| JR-21 | `(class (read-string "'x"))`, likewise `@x`, `#'x`, `#()` and the lists of a syntax-quote's expansion | `clojure.lang.Cons`: `RT.list` | `clojure.lang.PersistentList` | yes, not yet filed | reader macros' lists |
+| JR-22 | `(class (read-string "{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"))` | `clojure.lang.PersistentHashMap`: past 8 entries, `RT.map` | `clojure.lang.PersistentArrayMap`, in the order written | yes, not yet filed | a map past 8 entries |
+| JR-23 | `(read-string {:read-cond :preserve} "#?(:cljs #inst \"bad\" :clj 1)")` | `#?(:cljs #inst "bad" :clj 1)`: a tag inside a preserved conditional is a `TaggedLiteral` | error, `Unrecognized date/time syntax: bad`: a known tag is read | yes, not yet filed | a tag in a preserved conditional |
+| JR-24 | `(read-string "#(f %a/b)")`, likewise `%/a`, `%1/2`, `%foo/bar` | error, `arg literal must be %, %& or %integer` | `(fn* [] (f %a/b))` | yes, not yet filed | arg literals |
+| JR-25 | `(meta (read (LineNumberingPushbackReader. (StringReader. "^:k ()"))))` | `{:k true, :line 1, :column 1}`: `MetaReader` places a seq | `{:k true}` | yes, not yet filed | positions |
+| JR-26 | `(read (LineNumberingPushbackReader. (StringReader. "{:a 1\n :a 2}")))`, likewise a bad marker or a reserved feature on line 2 | error at line 2: a duplicate's closing delimiter, a marker's or a feature's own line | error at line 1, the form's | yes, not yet filed | a lowering error's line |
+| JR-27 | `(read-string {:read-cond :allow} "#?(:no-such 1 \"bad\" 2)")` | error, `Feature should be a keyword: bad` | error, `EOF while reading` | yes, not yet filed | a lowering error's line |
+| JR-28 | `(read-string "{:b 1 :a 2 :a 3 :b 4}")` | error, `Duplicate key: :b`: up to 8 entries `PersistentArrayMap.createWithCheck` names the first key written again later | error, `Duplicate key: :a`: the first key that repeats one, as in a bigger map or a set | yes, not yet filed | a duplicate's name |
 
 ## The corpus (J5)
 

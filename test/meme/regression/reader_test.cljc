@@ -2483,10 +2483,10 @@
               "#:n{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"]]
     #?(:jolt
        ;; Jolt's reader keeps an array map in the order written
-       ;; (doc/jolt-gaps.md, JR-21).
+       ;; (doc/jolt-gaps.md, JR-22).
        (doseq [src srcs]
          (is (not= (type (read-string src)) (type (first (lang/m1clj->forms src))))
-             (str src ": JR-21 is closed, delete the gap")))
+             (str src ": JR-22 is closed, delete the gap")))
        :clj
        (testing "Clojure's reader agrees"
          (doseq [src srcs]
@@ -2519,14 +2519,14 @@
               "#?@(:clj [#inst \"2020-01-01\"])"]]
     #?(:jolt
        ;; Jolt's `:preserve` reads a known tag inside a conditional
-       ;; (doc/jolt-gaps.md, JR-22), and keeps an unknown one as Clojure does.
+       ;; (doc/jolt-gaps.md, JR-23), and keeps an unknown one as Clojure does.
        (doseq [src srcs
                :let [host (try (read-string {:read-cond :preserve} src)
                                (catch Exception _ ::refused))
                      toolkit (first (clj-parser/clj->forms src))]]
          (if (str/includes? src "#foo/bar")
            (is (= host toolkit) src)
-           (is (not= host toolkit) (str src ": JR-22 is closed, delete the gap"))))
+           (is (not= host toolkit) (str src ": JR-23 is closed, delete the gap"))))
        :clj
        (testing "as Clojure's `:read-cond :preserve` reads it"
          (doseq [src srcs]
@@ -2657,11 +2657,11 @@
                                               (java.io.StringReader. src)))))
            resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)
            ;; Jolt's reader builds every one of these with `list`
-           ;; (doc/jolt-gaps.md, JR-20), so a row whose answer holds a `Cons`,
+           ;; (doc/jolt-gaps.md, JR-21), so a row whose answer holds a `Cons`,
            ;; Clojure's and the toolkit's, differs there.
            agree (fn [host toolkit src]
                    #?(:jolt (if (some #{clojure.lang.Cons} (flatten toolkit))
-                              (is (not= host toolkit) (str src ": JR-20 is closed, delete the gap"))
+                              (is (not= host toolkit) (str src ": JR-21 is closed, delete the gap"))
                               (is (= host toolkit) src))
                       :clj (is (= host toolkit) src)))]
        (testing "read for evaluation"
@@ -2696,10 +2696,10 @@
                :let [host (read (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. src)))
                      toolkit (first (eval-forms src))]]
          (is (seq (positions toolkit)) src)
-         ;; Jolt's `^` gives a seq no position (doc/jolt-gaps.md, JR-24).
+         ;; Jolt's `^` gives a seq no position (doc/jolt-gaps.md, JR-25).
          #?(:jolt (if (= "^:k ()" src)
                     (is (not= (positions host) (positions toolkit))
-                        (str src ": JR-24 is closed, delete the gap"))
+                        (str src ": JR-25 is closed, delete the gap"))
                     (is (= (positions host) (positions toolkit)) src))
             :clj (is (= (positions host) (positions toolkit)) src)))
        ;; As `int` boxes: an `Integer`, but on Jolt, which has one integer box,
@@ -2742,9 +2742,9 @@
                      (catch #?(:clj Exception :cljs :default) _ :refused)))
         toolkit #(first (clj-parser/clj->forms %))
         ;; Jolt's `#()` does not count a `%` under `#_` (doc/jolt-gaps.md,
-        ;; JR-13), and takes a `%`-initial qualified symbol for a symbol (JR-23).
-        jolt-gap {"#(f %3 #_%5)" "JR-13" "#(f %a/b)" "JR-23" "#(f %/a)" "JR-23"
-                  "#(f %1/2)" "JR-23" "#(f %foo/bar)" "JR-23"}]
+        ;; JR-13), and takes a `%`-initial qualified symbol for a symbol (JR-24).
+        jolt-gap {"#(f %3 #_%5)" "JR-13" "#(f %a/b)" "JR-24" "#(f %/a)" "JR-24"
+                  "#(f %1/2)" "JR-24" "#(f %foo/bar)" "JR-24"}]
     (doseq [[src expected] [["#(f %)" 1] ["#(f %&)" 2] ["#(f %1 %&)" 3] ["#(f %20)" 20]
                             ["#(f %21)" 21] ["#(f %3 #_%5)" 5]
                             ["#(f user/%)" 0] ["#(f a/%1)" 0] ["#(f a/%&)" 0]
@@ -2923,7 +2923,12 @@
     (doseq [[src k] rows]
       (is (= k (named #(clj-parser/clj->forms src))) src)
       (is (= k (named #(clj-parser/clj->forms src {:mode :eval}))) (str "eval: " src))
-      #?(:clj (is (= k (named #(read-string src))) (str "Clojure: " src))))
+      #?(:jolt (if (= "{:b 1 :a 2 :a 3 :b 4}" src)
+                 ;; Jolt names a duplicate in a map of up to 8 entries by the
+                 ;; rule of a bigger one (doc/jolt-gaps.md, JR-28).
+                 (is (not= k (named #(read-string src))) (str src ": JR-28 is closed, delete the gap"))
+                 (is (= k (named #(read-string src))) (str "Jolt: " src)))
+         :clj (is (= k (named #(read-string src))) (str "Clojure: " src))))
     (testing "the stage, once a splice makes the map"
       (is (= ":a" (named #(stages/step-evaluate-reader-conditionals
                             {:forms (clj-parser/clj->forms

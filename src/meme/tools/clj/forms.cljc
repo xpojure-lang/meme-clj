@@ -178,7 +178,7 @@
    can tell. That is the shape on the JVM, Babashka and Jolt, whose own
    readers build a `PersistentList` there: a guest source is read by
    Clojure's rules wherever it runs (D-11; Jolt's is `doc/jolt-gaps.md`'s
-   JR-20). On ClojureScript it is `list`, as its reader builds them. A
+   JR-21). On ClojureScript it is `list`, as its reader builds them. A
    list the reader reads from `(…)` is a `PersistentList` everywhere."
   [& xs]
   #?(:cljs (apply list xs)

@@ -401,9 +401,9 @@
                                    nil
                                    (catch Exception e (-> e ex-data :clojure.error/line)))]
                 ;; Jolt reports an error inside a form at the form's first line
-                ;; (doc/jolt-gaps.md, JR-25), and reads past a string feature
-                ;; to the end of input (JR-26).
+                ;; (doc/jolt-gaps.md, JR-26), and reads past a string feature
+                ;; to the end of input (JR-27).
                 #?(:jolt (is (not= (first at) host-line)
-                             (str src ": " (if (str/includes? src "\"bad\"") "JR-26" "JR-25")
+                             (str src ": " (if (str/includes? src "\"bad\"") "JR-27" "JR-26")
                                   " is closed, delete the gap"))
                    :clj (is (= (first at) host-line) (str "Clojure's line: " src))))))))
