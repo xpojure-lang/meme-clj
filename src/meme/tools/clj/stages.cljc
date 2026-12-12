@@ -35,6 +35,7 @@
             [meme.tools.clj.errors :as errors]
             [meme.tools.clj.expander :as expander]
             [meme.tools.clj.forms :as forms]
+            [meme.tools.clj.resolve :as resolve]
             [meme.tools.parser :as pratt]))
 
 ;; ---------------------------------------------------------------------------
@@ -143,6 +144,33 @@
 
 (declare ^:private walk-rc)
 
+(defn- read-tags
+  "`form`, a selected branch, with its tags read. Tooling forms keep a tag
+   inside a conditional as a tagged literal, as `:read-cond :preserve` does
+   (W12); a branch this stage selects is read as `:read-cond :allow` reads
+   it, so its tags are read as tooling forms read one outside a conditional:
+   by its reader, and kept as a tagged literal when it has none. Inner
+   tags first, as the reader reads them."
+  [form loc]
+  (let [walk #(read-tags % loc)]
+    (cond
+      (tagged-literal? form)
+      (resolve/resolve-tagged-literal (:tag form) (walk (:form form)) loc {:strict? false})
+
+      (forms/syntax-quote? form) (with-meta (forms/->CljSyntaxQuote (walk (:form form))) (meta form))
+      (forms/unquote? form) (with-meta (forms/->CljUnquote (walk (:form form))) (meta form))
+      (forms/unquote-splicing? form)
+      (with-meta (forms/->CljUnquoteSplicing (walk (:form form))) (meta form))
+      (or (forms/raw? form) (forms/deferred-auto-keyword? form)
+          (forms/clj-reader-conditional? form) (forms/deferred-map? form)) form
+      (record? form) (forms/rebuild-record form walk walk (select-keys (meta form) [:line :col]))
+      (seq? form) (with-meta (forms/rebuild-seq form (map walk form)) (meta form))
+      (vector? form) (with-meta (mapv walk form) (meta form))
+      (map? form) (with-meta (forms/literal-map (mapcat (fn [[k v]] [(walk k) (walk v)]) form))
+                    (meta form))
+      (set? form) (with-meta (set (map walk form)) (meta form))
+      :else form)))
+
 (defn- eval-rc
   "Evaluate a CljReaderConditional for `features`, a set.
    Returns a vector of 0-or-more forms (splicing produces many, no-match zero).
@@ -165,11 +193,11 @@
       (forms/rc-splicing? rc)
       (let [matched (first hit)]
         (if (sequential? matched)
-          (vec (mapcat #(walk-rc % features) matched))
+          (mapv #(read-tags % loc) (mapcat #(walk-rc % features) matched))
           (errors/meme-error
             "Splicing reader conditional (#?@) matched a non-sequential value"
             loc)))
-      :else (walk-rc (first hit) features))))
+      :else (mapv #(read-tags % loc) (walk-rc (first hit) features)))))
 
 (defn- walk-rc
   "Walk a form, evaluating any CljReaderConditional records for `features`.
@@ -311,8 +339,10 @@
    - a conditional written in METADATA is not reached, and stays a record;
    - a conditional that yields no form is dropped where it stands, where
      Clojure and `:mode :eval` let it shift the pairing of an enclosing
-     conditional, and refuse it as a prefix operand;
-   - a tag in a branch that is not selected has already been resolved.
+     conditional, and refuse it as a prefix operand.
+   A tag inside a conditional is a tagged literal in tooling forms, as
+   `:read-cond :preserve` keeps it; the branch this stage selects has its
+   tags read, as `:read-cond :allow` reads them.
 
    Replaces each #? with its matched branch value (or removes it if no branch
    matches). Splices each #?@ match into its containing collection.

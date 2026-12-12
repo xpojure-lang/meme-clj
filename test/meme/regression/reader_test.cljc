@@ -2533,6 +2533,29 @@
            (is (= (read-string {:read-cond :preserve} src) (first (clj-parser/clj->forms src)))
                src))))))
 
+;; Phase E review 1. W12 kept every tag inside a conditional as a tagged
+;; literal, and the reader-conditional stage handed the branch it selected
+;; back as it was: `#?(:clj #inst "…")` materialized to a `TaggedLiteral`,
+;; where `:read-cond :allow` and eval mode read a date. The stage reads the
+;; selected branch's tags.
+(deftest a-selected-branch-has-its-tags-read
+  (let [stage #(-> {:forms (clj-parser/clj->forms %) :opts {:features #{:jvm-only :default}}}
+                   stages/step-evaluate-reader-conditionals :forms)
+        d "#inst \"2020-01-01T00:00:00.000-00:00\""
+        u "#uuid \"00000000-0000-0000-0000-000000000001\""]
+    (is (inst? (first (stage (str "#?(:default " d ")")))))
+    (is (uuid? (first (stage (str "#?(:no-such 1 :default " u ")")))))
+    (is (every? inst? (first (stage (str "#?(:default [" d " " d "])")))))
+    (is (inst? (first (stage (str "#?(:default #?(:default " d "))")))))
+    (is (every? inst? (first (stage (str "[#?@(:default [" d " " d "])]"))))
+        "spliced")
+    (is (= [:a (first (clj-parser/clj->forms d {:mode :eval}))]
+           (first (stage (str "[:a #?(:default " d ")]")))))
+    (testing "a tag with no reader stays a tagged literal, as tooling keeps one"
+      (is (= (tagged-literal 'foo/bar 1) (first (stage "#?(:default #foo/bar 1)")))))
+    (testing "a branch not selected is not read"
+      (is (= [1] (stage (str "#?(:no-such #inst \"bad\" :default 1)")))))))
+
 ;; W21. A top-level `#?@` handed its "top level" to the discards written in
 ;; front of it and inside it, so a `#?@` inside one of them was refused as
 ;; splicing at the top level: `#_[#?@(:clj [1])] #?@(:cljs [2])`. Clojure

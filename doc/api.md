@@ -593,7 +593,7 @@ Selection follows `clojure.core/read` with `:read-cond :allow`: features are che
 
 *Compatibility.* Evaluate `#?` / `#?@` records in tooling `:forms` a caller already holds. To read source for evaluation, use `step-read` with `:mode :eval`. `#?` is replaced by the matched branch (or removed if no branch matches); `#?@` splices its matched sequence into the containing collection. Recurses into syntax-quote / unquote / unquote-splicing interiors. Branch selection is the reader's own rule.
 
-A pass over forms cannot do everything the reader does: it does not reach a conditional written in **metadata**; a conditional that yields no form is dropped where it stands, rather than shifting an enclosing conditional's pairing; and tags in a branch that is not selected were already resolved when the forms were read.
+A pass over forms cannot do everything the reader does: it does not reach a conditional written in **metadata**; and a conditional that yields no form is dropped where it stands, rather than shifting an enclosing conditional's pairing. A tag inside a conditional is a tagged literal in tooling forms, as `:read-cond :preserve` keeps it; the branch selected here has its tags read, as `:read-cond :allow` reads them.
 
 Opts (via `:opts`):
 - `:features` — a set of feature keywords. Default: the host's.
