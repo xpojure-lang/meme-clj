@@ -171,12 +171,15 @@
   (if (<= (count kvs) 16) (apply array-map kvs) (apply hash-map kvs)))
 
 (defn reader-list
-  "A list built as the host's reader builds what its reader macros read to:
+  "A list built as Clojure's reader builds what its reader macros read to:
    `'x`, `@x`, `#'x`, `#()`, and every list in a syntax-quote's expansion.
-   Clojure's `LispReader` builds them with `RT.list` — a `Cons` chain ending
-   in a one-element `PersistentList` — so `(list? ''x)` is false, and a
-   macro can tell. ClojureScript's reader builds them with `list`. A list
-   the reader reads from `(…)` is a `PersistentList` on both."
+   `LispReader` builds them with `RT.list` — a `Cons` chain ending in a
+   one-element `PersistentList` — so `(list? ''x)` is false, and a macro
+   can tell. That is the shape on the JVM, Babashka and Jolt, whose own
+   readers build a `PersistentList` there: a guest source is read by
+   Clojure's rules wherever it runs (D-11; Jolt's is `doc/jolt-gaps.md`'s
+   JR-20). On ClojureScript it is `list`, as its reader builds them. A
+   list the reader reads from `(…)` is a `PersistentList` everywhere."
   [& xs]
   #?(:cljs (apply list xs)
      :default (if (next xs)
