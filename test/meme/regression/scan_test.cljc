@@ -991,3 +991,51 @@
              ["\"\\u0041\\u00e9!\"" [:ok "Aé!"]]]]
       (is (= expected (update (outcome toolkit src) 1 #(if (forms/raw? %) (:value %) %))) src)
       #?(:clj (is (= expected (outcome read-string src)) (str "Clojure: " src))))))
+
+;; ---------------------------------------------------------------------------
+;; W77: a symbol whose name starts with a digit was cut at its first `/`.
+;; `a/b/3` read as `b/3` in `a`, `a/12` was a symbol, and the fuzz cross-check
+;; broke on `cle*/t-0Xrueޘ/3`. Clojure 1.12's `matchSymbol` takes such a
+;; token as no symbol (a name may not start with a digit), and then tries
+;; `arraySymbolPat`, `([\D&&[^/:]].*)/([1-9])`: one digit after the LAST `/`
+;; is an array class, of the component before it. Anything else is
+;; "Invalid token". A keyword never matches that pattern (PARSE-9's `:a/1`).
+;; ---------------------------------------------------------------------------
+
+(deftest a-name-that-starts-with-a-digit-is-read-as-clojure-reads-it
+  (let [outcome (fn [read src]
+                  (try (let [s (read src)] [:ok [(namespace s) (name s)]])
+                       (catch #?(:clj Exception :cljs :default) e
+                         [:error (-> (or (some-> e ex-cause ex-message) (ex-message e))
+                                     (str/replace #" \(line \d+, col \d+\)$" ""))])))
+        toolkit #(first (lang/m1clj->forms %))
+        ;; Jolt's reader cuts at the first `/` and takes any name
+        ;; (doc/jolt-gaps.md, JR-29).
+        jolt-differs #{"a/b/3" "x//3" "a.b/c.d/9" "a/::b/3" "cle*/t-0Xrueޘ/3"
+                       "a/0" "a/12" "a/1b" "a/b/0" "a/b/12"}]
+    (doseq [[src expected]
+            [["String/1" [:ok ["String" "1"]]]
+             ["java.lang.String/2" [:ok ["java.lang.String" "2"]]]
+             ["a/1" [:ok ["a" "1"]]]
+             ["a/b/3" [:ok ["a/b" "3"]]]
+             ["x//3" [:ok ["x/" "3"]]]
+             ["a.b/c.d/9" [:ok ["a.b/c.d" "9"]]]
+             ["a/::b/3" [:ok ["a/::b" "3"]]]
+             ["cle*/t-0Xrueޘ/3" [:ok ["cle*/t-0Xrueޘ" "3"]]]
+             ["a/0" [:error "Invalid token: a/0"]]
+             ["a/12" [:error "Invalid token: a/12"]]
+             ["a/1b" [:error "Invalid token: a/1b"]]
+             ["a/b/0" [:error "Invalid token: a/b/0"]]
+             ["a/b/12" [:error "Invalid token: a/b/12"]]
+             ;; Not a digit after the last `/`: cut at the first, as before.
+             ["a/-1" [:ok ["a" "-1"]]]
+             ["a/b/c" [:ok ["a" "b/c"]]]
+             ["a/1/b" [:ok ["a" "1/b"]]]]]
+      (is (= expected (outcome toolkit src)) src)
+      #?(:jolt (if (jolt-differs src)
+                 (is (not= expected (outcome read-string src)) (str src ": JR-29 is closed, delete the gap"))
+                 (is (= expected (outcome read-string src)) (str "Jolt: " src)))
+         :clj (is (= expected (outcome read-string src)) (str "Clojure: " src))))
+    (testing "a call's head, in a vector"
+      (is (= [[(symbol "a/b" "3") 'x]] (map vec (lang/m1clj->forms "a/b/3(x)"))))
+      (is (= [[(symbol "x/" "3")]] (lang/m1clj->forms "[x//3]"))))))

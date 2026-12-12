@@ -95,8 +95,16 @@
                   (and (str/ends-with? raw "/") (not= raw "/")
                        (not (str/ends-with? raw "//"))))
           (errors/meme-error (str "Invalid token: " raw) pos))
-        (let [s (symbol raw)]
-          (nodes/->CljSymbol (name s) (namespace s) pos trivia))))))
+        (if (re-find #"/[0-9][^/]*$" raw)
+          ;; A digit after the last `/` is no name to Clojure's `symbolPat`;
+          ;; `matchSymbol` then tries `arraySymbolPat`,
+          ;; `([\D&&[^/:]].*)/([1-9])`, an array class of the component
+          ;; before that `/` (W77). `\D` is ASCII there.
+          (if-let [[_ component dims] (re-matches #"([^0-9/:].*)/([1-9])" raw)]
+            (nodes/->CljSymbol dims component pos trivia)
+            (errors/meme-error (str "Invalid token: " raw) pos))
+          (let [s (symbol raw)]
+            (nodes/->CljSymbol (name s) (namespace s) pos trivia)))))))
 
 (defn- namespaced-map-prefix-error
   "Why `token`, written after `#:` or `#::`, names no namespace, or nil.

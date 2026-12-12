@@ -1,0 +1,9 @@
+;; W77: one digit after the last / is an array class of what is before it
+a/b/3
+x//3
+a.b/c.d/9
+a/::b/3
+cle*/t-0Xrueޘ/3
+String/1
+java.lang.String/2
+a/1/b

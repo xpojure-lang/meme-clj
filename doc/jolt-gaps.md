@@ -1,7 +1,8 @@
 # Where Jolt differs from Clojure
 
 Measured with Jolt v0.8.34 against Clojure 1.12 on the JVM, 2026-12-11;
-JR-21 to JR-28 and JH-10 on 2026-12-12, by Phase E's scars.
+JR-21 to JR-28 and JH-10 on 2026-12-12, by Phase E's scars, and JR-29
+the same day by W77's.
 This list is the output of the Jolt tier (`bb test-jolt`,
 `jolt-plan-2026-12-11.md`, J2) and of J5. Each test row that Jolt answers
 otherwise than the JVM names one of these ids. A row fails when Jolt
@@ -30,7 +31,7 @@ v0.8.34 the same day: none is reported, and two rows are fixed on Jolt's
 main, so they are "no" as well. The 18 left were filed on 2026-12-11 as
 five issues, #2236 to #2240 (`jolt-issues-2026-12-11.md`); each row names its
 issue. When Jolt closes one, its rows' tests show whether the fix reads as
-Clojure does. JR-21 to JR-28 were found on 2026-12-12 and are not filed:
+Clojure does. JR-21 to JR-29 were found on 2026-12-12 and are not filed:
 whether to report them is the owner's call.
 
 ## The reader
@@ -69,6 +70,7 @@ whether to report them is the owner's call.
 | JR-26 | `(read (LineNumberingPushbackReader. (StringReader. "{:a 1\n :a 2}")))`, likewise a bad marker or a reserved feature on line 2 | error at line 2: a duplicate's closing delimiter, a marker's or a feature's own line | error at line 1, the form's | yes, not yet filed | a lowering error's line |
 | JR-27 | `(read-string {:read-cond :allow} "#?(:no-such 1 \"bad\" 2)")` | error, `Feature should be a keyword: bad` | error, `EOF while reading` | yes, not yet filed | a lowering error's line |
 | JR-28 | `(read-string "{:b 1 :a 2 :a 3 :b 4}")` | error, `Duplicate key: :b`: up to 8 entries `PersistentArrayMap.createWithCheck` names the first key written again later | error, `Duplicate key: :a`: the first key that repeats one, as in a bigger map or a set | yes, not yet filed | a duplicate's name |
+| JR-29 | `(read-string "a/b/3")`, likewise `x//3`, `a/0`, `a/12`, `a/1b` | `a/b/3` in `a/b`, named `3`: a digit after the last `/` fails `symbolPat`, and `arraySymbolPat`, `([\D&&[^/:]].*)/([1-9])`, reads one digit as an array class of what is before it; any other digit-led name is `Invalid token` | `b/3` in `a`, cut at the first `/`, and every digit-led name a symbol; `a/::b/3` is `Invalid token`, where Clojure reads it in `a/::b` | yes, not yet filed | array-class symbols |
 
 ## The corpus (J5)
 
