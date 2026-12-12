@@ -2932,3 +2932,40 @@
       (is (= "1" (named #(stages/step-evaluate-reader-conditionals
                            {:forms (clj-parser/clj->forms "#{2 #?(:default 1) 1 3}")
                             :opts {:features #{:default}}})))))))
+
+;; Phase E review 3. W22 decided a spelled unquote on the head read, a
+;; `#?`'s included, but lowered the node that gave the head first, at the
+;; level outside the unquote. A `#?@` that gives the head gives the forms
+;; after it too: `` `(#?@(:clj [clojure.core/unquote ~x])) `` let its `~x`
+;; take the backtick's level, and evaluated to the `CljUnquote` record, where
+;; the plain spelling is refused.
+(deftest a-spliced-spelled-unquote-consumes-a-level
+  (let [read-eval (fn [src]
+                    (try (clj-parser/clj->forms src {:mode :eval :read-cond :allow})
+                         (catch #?(:clj Exception :cljs :default) e (ex-message e))))
+        record? (fn [forms] (some #(or (forms/unquote? %) (forms/unquote-splicing? %))
+                                  (tree-seq coll? seq forms)))
+        refused? #(and (string? %) (str/includes? % "has no matching enclosing syntax-quote"))]
+    (testing "refused as the plain spelling is"
+      (doseq [src ["`(#?@(:default [clojure.core/unquote ~x]))"
+                   "`[(#?@(:default [clojure.core/unquote-splicing ~[1 2]]))]"
+                   "`(#?(:no-such a) #?@(:default [clojure.core/unquote ~x]))"
+                   "`(#?@(:default [clojure.core/unquote]) ~x)"]]
+        (is (refused? (read-eval src)) src)))
+    (testing "and read, with no record left, where a level remains"
+      (doseq [src ["``(#?@(:default [clojure.core/unquote ~x]))"
+                   "``[(#?@(:default [clojure.core/unquote-splicing ~[1 2]]))]"
+                   "`(#?@(:default [clojure.core/unquote x]))"]]
+        (let [r (read-eval src)]
+          (is (and (vector? r) (not (record? r))) (str src " " (pr-str r))))))
+    #?(:clj
+       (testing "as Clojure reads them"
+         (let [resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)]
+           (doseq [src ["``(#?@(:default [clojure.core/unquote ~x]))"
+                        "`(#?@(:default [clojure.core/unquote x]))"]]
+             (is (= (binding [*ns* (the-ns 'user)]
+                      (read-string {:read-cond :allow} src))
+                    (binding [*ns* (the-ns 'user)]
+                      (first (clj-parser/clj->forms src {:mode :eval :read-cond :allow
+                                                         :resolve-symbol resolve-symbol}))))
+                 src)))))))

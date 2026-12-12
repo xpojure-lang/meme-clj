@@ -422,16 +422,24 @@
         ;; written `^:m clojure.core/unquote`, or selected by a `#?`, is one
         ;; too. So the children are lowered until the first form appears, and
         ;; the rest with the level that form says.
-        [lead more] (loop [lead [] nodes (seq children)]
-                      (if (or (seq lead) (empty? nodes))
-                        [lead nodes]
-                        (recur (into lead (lower-seq (first nodes) opts)) (next nodes))))
+        [lead lead-node more] (loop [lead [] node nil nodes (seq children)]
+                                (if (or (seq lead) (empty? nodes))
+                                  [lead node nodes]
+                                  (recur (into lead (lower-seq (first nodes) opts))
+                                         (first nodes) (next nodes))))
         spelled-unquote? (and (eval-mode? opts)
                               (pos? (::sq-depth opts 0))
                               (or (forms/sq-unquote? (seq lead))
                                   (forms/sq-unquote-splicing? (seq lead))))
-        items (into lead (lower-children more (cond-> opts
-                                                spelled-unquote? (update ::sq-depth dec))))
+        rest-opts (cond-> opts spelled-unquote? (update ::sq-depth dec))
+        ;; A `#?@` that gave the head gave the forms after it too, at the
+        ;; level outside the unquote: `` `(#?@(:clj [clojure.core/unquote ~x])) ``
+        ;; let its `~x` take the backtick's level, and the record through.
+        ;; They are lowered again, with the level the unquote leaves.
+        lead (if (and spelled-unquote? (next lead))
+               (into [(first lead)] (rest (lower-seq lead-node rest-opts)))
+               lead)
+        items (into lead (lower-children more rest-opts))
         ;; Where the list's text starts: its `(` when written `(f x)`, its
         ;; head when written `f(x)` (the AST places a call there).
         {:keys [line col]} (:pos n)]
