@@ -189,8 +189,9 @@
 (defn find-duplicate
   "Return `[element]` for the first element of coll whose canonical-key form
    appears more than once, or nil when there is none. That is the key
-   Clojure's reader names for a map literal: `{:a 1 :b 2 :b 3 :a 4}` is a
-   duplicate `:a`.
+   Clojure's reader names for a map literal of up to 8 entries, which
+   `PersistentArrayMap.createWithCheck` builds: `{:a 1 :b 2 :b 3 :a 4}` is a
+   duplicate `:a`. A bigger map and a set name another (`refuse-duplicate!`).
 
    The vector wrapper is the whole point: presence must not be read off the
    duplicate's own truthiness. A bare return made `(when-let [dup ...])` treat
@@ -215,19 +216,32 @@
 
 (defn refuse-duplicate!
   "Throw \"Duplicate key: k\" when two of `ks`, a map's keys or a set's
-   elements, are one key: `k` is `find-duplicate`'s, shown resolved
-   (cross-notation duplicates, 0xFF and 255, included), at `(loc-of i)`,
-   `i` the index where it is written again. The one duplicate check: the
-   reader's maps, sets and namespaced maps call it, and so does the
-   reader-conditional stage for those it materializes (W53)."
-  [ks loc-of]
-  (let [ks (vec ks)]
-    (when-let [[dup] (find-duplicate ks)]
-      (let [k #{(canonical-key dup)}
-            again (second (filter #(contains? k (canonical-key (nth ks %)))
-                                  (range (count ks))))]
-        (errors/meme-error (str "Duplicate key: " (pr-str (canonical-key dup)))
-                           (loc-of again))))))
+   elements, are one key, shown resolved (cross-notation duplicates, 0xFF
+   and 255, included), at `(loc-of i)`, `i` the index where `k` is written
+   again. The one duplicate check: the reader's maps, sets and namespaced
+   maps call it, and so does the reader-conditional stage for those it
+   materializes (W53).
+
+   `kind`, `:map` or `:set`, is how Clojure builds the collection, which
+   decides the key it names. A map goes through `RT.map`: up to 8 entries
+   `PersistentArrayMap.createWithCheck` names the first key written again
+   later (`find-duplicate`); past 8, `PersistentHashMap.createWithCheck`
+   names the first key that repeats one before it, as
+   `PersistentHashSet.createWithCheck` does for every set.
+   `{:b 1 :a 2 … :i 9 :a 10 :b 11}` is a duplicate `:a`, `#{2 1 1 2}` a
+   duplicate `1`."
+  [ks loc-of kind]
+  (let [ks (vec ks)
+        cks (mapv canonical-key ks)
+        again (if (and (= :map kind) (<= (count ks) 8))
+                (when-let [[dup] (find-duplicate ks)]
+                  (let [k #{(canonical-key dup)}]
+                    (second (filter #(contains? k (nth cks %)) (range (count ks))))))
+                (loop [i 0 seen #{}]
+                  (when (< i (count cks))
+                    (if (contains? seen (nth cks i)) i (recur (inc i) (conj seen (nth cks i)))))))]
+    (when again
+      (errors/meme-error (str "Duplicate key: " (pr-str (nth cks again))) (loc-of again)))))
 
 (defn- conditional-read!
   "Refuse the reader conditional `n` unless the caller asked for conditional
@@ -450,12 +464,12 @@
       (do
         (when (odd? (count items))
           (errors/meme-error "Map must contain an even number of forms" (:pos n)))
-        (refuse-duplicate! (take-nth 2 items) (at-or (vec (take-nth 2 positions)) (:pos n)))
+        (refuse-duplicate! (take-nth 2 items) (at-or (vec (take-nth 2 positions)) (:pos n)) :map)
         (forms/literal-map items)))))
 
 (defn- lower-set [n opts]
   (let [[items positions] (lower-children-at (:children n) opts)]
-    (refuse-duplicate! items (at-or positions (:pos n)))
+    (refuse-duplicate! items (at-or positions (:pos n)) :set)
     (set items)))
 
 (defn- lower-quote [n opts]
@@ -784,7 +798,7 @@
             (errors/meme-error "Namespaced map must contain even number of forms" pos))
         pairs (partition 2 items)
         qualified-ks (mapv #(forms/qualify-map-key qual-ns (first %)) pairs)
-        _ (refuse-duplicate! qualified-ks (at-or (vec (take-nth 2 positions)) pos))]
+        _ (refuse-duplicate! qualified-ks (at-or (vec (take-nth 2 positions)) pos) :map)]
     (forms/literal-map (mapcat (fn [k [_ v]] [k v]) qualified-ks pairs))))
 
 (defn- lower-namespaced-map [n opts]

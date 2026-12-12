@@ -2902,3 +2902,33 @@
       #?(:clj (is (refused? #(read-string src)) (str "Clojure: " src))))
     #?(:clj (doseq [src ["#:n{``:a 1}" "#:n{```:a 1}" "#:n{``:_/a 1}"]]
               (is (= (read-string src) (expanded src)) (str "Clojure: " src))))))
+
+;; Phase E review 6. A duplicate named the first key written again later,
+;; which is the key Clojure names for a map of up to 8 entries, an array
+;; map. Past 8, and in a set, Clojure's `createWithCheck` names the first
+;; key that repeats one before it: `#{2 1 1 2}` is a duplicate `1`, where
+;; the reader said `2`.
+(deftest a-duplicate-is-named-as-clojure-builds-the-collection
+  (let [named (fn [f] (try (f) nil
+                           (catch #?(:clj Throwable :cljs :default) e
+                             (loop [e e]
+                               (if-let [c (ex-cause e)] (recur c)
+                                 (second (re-find #"Duplicate key: (\S+)" (ex-message e))))))))
+        big "{:b 1 :a 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9 :a 10 :b 11}"
+        rows [["{:b 1 :a 2 :a 3 :b 4}" ":b"]
+              [big ":a"]
+              ["#{2 1 1 2}" "1"]
+              ["#{:b :a :a :b}" ":a"]
+              ["#:n{:b 1 :a 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9 :a 10 :n/b 11}" ":n/a"]]]
+    (doseq [[src k] rows]
+      (is (= k (named #(clj-parser/clj->forms src))) src)
+      (is (= k (named #(clj-parser/clj->forms src {:mode :eval}))) (str "eval: " src))
+      #?(:clj (is (= k (named #(read-string src))) (str "Clojure: " src))))
+    (testing "the stage, once a splice makes the map"
+      (is (= ":a" (named #(stages/step-evaluate-reader-conditionals
+                            {:forms (clj-parser/clj->forms
+                                      "{:b 1 :a 2 :c 3 :d 4 :e 5 :f 6 :g 7 #?@(:default [:h 8 :i 9 :a 10 :b 11])}")
+                             :opts {:features #{:default}}}))))
+      (is (= "1" (named #(stages/step-evaluate-reader-conditionals
+                           {:forms (clj-parser/clj->forms "#{2 #?(:default 1) 1 3}")
+                            :opts {:features #{:default}}})))))))
