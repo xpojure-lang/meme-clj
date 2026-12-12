@@ -763,6 +763,37 @@
                host (read (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. src)))]
            (is (= host toolkit) src))))))
 
+;; W75, found by Phase E's end run (`bb fuzz-ci`, the cross-check target). A
+;; `^` written on a syntax-quote inside another is on the form the inner one
+;; reads to, as `MetaReader` puts it there, and the outer one quotes it with
+;; that form: `` `^:a `x `` is `(with-meta … {:a true})`. Tooling forms carry
+;; it on the inner record, and expanding them dropped it; the eval path read
+;; it as Clojure does.
+(deftest metadata-on-a-nested-syntax-quote-is-quoted
+  (let [quoted-meta (fn [expansion]
+                      (when (= 'clojure.core/with-meta (first expansion))
+                        (let [[_ _ [_ _ [_ [_ & items]]]] expansion]
+                          (apply hash-map (map #(let [x (second %)] (if (seq? x) (second x) x))
+                                               items)))))
+        tooling #(first (expander/expand-forms (clj/clj->forms %)))
+        cases [["`^:a `x" {:a true}] ["`^:a `[x]" {:a true}] ["`^:a `(f x)" {:a true}]
+               ["`^:a ``x" {:a true}] ["`^:a `^:b ~x" {:a true}] ["`^:a `~^:b x" {:b true :a true}]]]
+    (doseq [[src m] cases]
+      (is (= m (quoted-meta (tooling src))) src))
+    #?(:jolt
+       ;; Jolt's syntax-quote drops the metadata (doc/jolt-gaps.md, JR-17).
+       (doseq [[src] cases]
+         (is (nil? (quoted-meta (read-string src))) (str src ": JR-17 is closed, delete the gap")))
+       :clj
+       (testing "as Clojure's reader expands it"
+         (let [resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)]
+           (doseq [src (conj (mapv first cases) "`[^:a `x {:k ^:b `(f)}]")]
+             (is (= (binding [*ns* (the-ns 'user)] (read-string src))
+                    (binding [*ns* (the-ns 'user)]
+                      (first (expander/expand-forms (clj/clj->forms src)
+                                                    {:resolve-symbol resolve-symbol}))))
+                 src)))))))
+
 ;; G6-8. A syntax-quote returned a tagged value bare, `` `#inst "…" `` as the
 ;; Date itself. Clojure quotes everything but a keyword, a number, a character
 ;; and a string; a bare `#uuid` in code happens to evaluate to itself, a

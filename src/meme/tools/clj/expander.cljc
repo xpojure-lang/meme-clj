@@ -300,13 +300,18 @@
     ;; First expand the inner form with a fresh gensym-env, then treat
     ;; the result as a regular form to be quoted by the current level.
     ;; Must be before map? because defrecords satisfy (map? x)
+    ;; A `^` written on the inner syntax-quote is on the form it reads to,
+    ;; merged as `MetaReader` merges it, and quoted with that form:
+    ;; `` `^:a `x `` is `(with-meta … {:a true})`. The record carried it,
+    ;; and the expansion dropped it.
     (forms/syntax-quote? form)
     (let [inner (binding [*gensym-env* (volatile! {})
                          ;; A fresh syntax-quote level starts a fresh
                          ;; anon-fn scope too.
                          *percent-env* nil]
-                  (expand-sq (:form form) opts loc))]
-      (expand-sq inner opts loc))
+                  (expand-sq (:form form) opts loc))
+          user-meta (not-empty (forms/strip-internal-meta (meta form)))]
+      (expand-sq (cond-> inner user-meta (vary-meta merge user-meta)) opts loc))
 
     ;; CljReaderConditional — under `:read-cond :preserve` the value at
     ;; runtime is the record itself, so syntax-quote treats it as a

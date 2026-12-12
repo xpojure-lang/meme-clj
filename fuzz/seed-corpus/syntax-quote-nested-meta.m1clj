@@ -1,0 +1,5 @@
+;; W75: a ^ on a syntax-quote inside another is quoted with what it reads to
+`^:a `x
+`^:a `[x]
+`^:a `^:b ~x
+`[^:a `(f x) {:k ^:b `y}]
