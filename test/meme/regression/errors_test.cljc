@@ -359,9 +359,15 @@
 ;; ---------------------------------------------------------------------------
 ;; W27. Some lowering errors were placed at the enclosing node, not at the
 ;; child they are about: a bad marker in a chain at the outermost `^`, a bad
-;; feature at the `#?`, a duplicate key at the map or set (and a `%01` at
-;; the `#(`, placed at its token by W32). Each is at the child, on the line
-;; Clojure reports (its column is after the form).
+;; feature at the `#?` (and a `%01` at the `#(`, placed at its token by
+;; W32). Each is at the child, on the line Clojure reports (its column is
+;; after the form).
+;;
+;; A duplicate key was at the map or set's start too. W27 put it at the key
+;; written again, which agreed with Clojure only where the collection closed
+;; on that key's line: Clojure builds the collection once it has read the
+;; closing delimiter, and reports a duplicate there (Phase E review 5). It
+;; is at the closing delimiter, a spliced key's included.
 ;; ---------------------------------------------------------------------------
 
 (deftest a-lowering-error-is-at-the-child
@@ -375,13 +381,19 @@
                            ["[a\n ^1 x]" :tooling [2 3]]
                            ["#?(:no-such 1\n  \"bad\" 2)" :eval [2 3]]
                            ["#?(:no-such 1\n  :else 2)" :eval [2 3]]
-                           ["{:a 1\n :a 2}" :tooling [2 2]]
-                           ["#{1\n 1}" :tooling [2 2]]
-                           ["^{:a 1\n :a 2} x" :tooling [2 2]]
-                           ["#:a{:b 1\n :b 2}" :tooling [2 2]]
-                           ["{:a 1 :b 2\n :b 3 :a 4}" :tooling [2 7]]
-                           ["{0xFF 1\n 255 2}" :eval [2 2]]
-                           ["{:a 1 #?(:no-such :q)\n :a 2}" :eval [2 2]]]]
+                           ["{:a 1\n :a 2}" :tooling [2 6]]
+                           ["#{1\n 1}" :tooling [2 3]]
+                           ["^{:a 1\n :a 2} x" :tooling [2 6]]
+                           ["#:a{:b 1\n :b 2}" :tooling [2 6]]
+                           ["{:a 1 :b 2\n :b 3 :a 4}" :tooling [2 11]]
+                           ["{0xFF 1\n 255 2}" :eval [2 7]]
+                           ["{:a 1 #?(:no-such :q)\n :a 2}" :eval [2 6]]
+                           ["{:a 1\n :a 2\n :b 3}" :tooling [3 6]]
+                           ["#{1\n 1\n 2}" :tooling [3 3]]
+                           ["{:a 1 :a 2\n}" :tooling [2 1]]
+                           ["^{:a 1\n :a 2\n} x" :eval [3 1]]
+                           ["#:a{:b 1\n :b 2\n}" :eval [3 1]]
+                           ["{:a 1\n #?@(:no-such [] :default [:b 2\n :a 3])}" :eval [3 8]]]]
       (is (= at (where src mode)) src)
       #?(:clj (let [host-line (try (read {:read-cond :allow}
                                          (clojure.lang.LineNumberingPushbackReader.

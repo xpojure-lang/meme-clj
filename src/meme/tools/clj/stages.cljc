@@ -261,7 +261,7 @@
         ;; asks the reader's own check, as Clojure's :read-cond :allow
         ;; rejects them.
         (ast-lower/refuse-duplicate! (take-nth 2 kvs)
-                                     (constantly (forms/deferred-map-position form)) :map)
+                                     (forms/deferred-map-position form) :map)
         [(with-meta (forms/literal-map kvs) (forms/deferred-map-meta form))]))
 
     ;; Collections — rebuild via mapcat so splicing flows naturally.
@@ -300,7 +300,7 @@
       ;; Reject duplicate keys after a non-splicing #? key materializes into an
       ;; existing key (building the map is last-write-wins, not throwing).
       (ast-lower/refuse-duplicate! (take-nth 2 walked)
-                                   (constantly (select-keys (meta form) [:line :col])) :map)
+                                   (select-keys (meta form) [:line :col]) :map)
       [(with-meta (forms/literal-map walked) (meta form))])
 
     (set? form)
@@ -310,7 +310,7 @@
     (let [walked (vec (mapcat #(walk-rc % features) form))]
       ;; Reject duplicate elements post-materialization ((set …) silently
       ;; dedups), matching the literal set path and Clojure.
-      (ast-lower/refuse-duplicate! walked (constantly (select-keys (meta form) [:line :col])) :set)
+      (ast-lower/refuse-duplicate! walked (select-keys (meta form) [:line :col]) :set)
       [(with-meta (set walked) (meta form))])
 
     ;; Tagged literals. Portable keyword access (:tag / :form) instead of host

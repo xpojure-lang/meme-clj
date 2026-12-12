@@ -95,6 +95,10 @@
 
 (declare map-entries)
 
+;; A map, a set and a namespaced map built from source also carry
+;; `:close-pos`, the position of their closing delimiter, where Clojure's
+;; reader reports a duplicate key. It is not a field: a node built by hand
+;; has none, and a duplicate in it is reported at `:pos`.
 (defrecord CljMap [pairs pos trivia close-trivia]
   AstNode
   (-children [_] (into [] cat pairs))
@@ -236,7 +240,7 @@
   identical symbols at different positions are equal, `'(x y z)` and
   m2clj's bare-paren `(x y z)` (both CljQuote, differing only in
   :notation) are equal, etc."
-  #{:pos :trivia :close-trivia :trailing-trivia :raw :notation})
+  #{:pos :close-pos :trivia :close-trivia :trailing-trivia :raw :notation})
 
 (def ^:private child-bearing-keys
   "Fields holding child AST nodes. Compared recursively via `ast=`

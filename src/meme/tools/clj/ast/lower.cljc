@@ -217,10 +217,12 @@
 (defn refuse-duplicate!
   "Throw \"Duplicate key: k\" when two of `ks`, a map's keys or a set's
    elements, are one key, shown resolved (cross-notation duplicates, 0xFF
-   and 255, included), at `(loc-of i)`, `i` the index where `k` is written
-   again. The one duplicate check: the reader's maps, sets and namespaced
-   maps call it, and so does the reader-conditional stage for those it
-   materializes (W53).
+   and 255, included), at `loc`. The reader passes where the collection
+   closes, where Clojure's reader reports it, having built the collection.
+   The one duplicate check: the reader's maps, sets and namespaced maps
+   call it, and so does the reader-conditional stage for those it
+   materializes (W53), at the collection's start: forms keep no closing
+   position.
 
    `kind`, `:map` or `:set`, is how Clojure builds the collection, which
    decides the key it names. A map goes through `RT.map`: up to 8 entries
@@ -230,7 +232,7 @@
    `PersistentHashSet.createWithCheck` does for every set.
    `{:b 1 :a 2 … :i 9 :a 10 :b 11}` is a duplicate `:a`, `#{2 1 1 2}` a
    duplicate `1`."
-  [ks loc-of kind]
+  [ks loc kind]
   (let [ks (vec ks)
         cks (mapv canonical-key ks)
         again (if (and (= :map kind) (<= (count ks) 8))
@@ -241,7 +243,7 @@
                   (when (< i (count cks))
                     (if (contains? seen (nth cks i)) i (recur (inc i) (conj seen (nth cks i)))))))]
     (when again
-      (errors/meme-error (str "Duplicate key: " (pr-str (nth cks again))) (loc-of again)))))
+      (errors/meme-error (str "Duplicate key: " (pr-str (nth cks again))) loc))))
 
 (defn- conditional-read!
   "Refuse the reader conditional `n` unless the caller asked for conditional
@@ -332,16 +334,6 @@
    mode a reader conditional among them contributes its selected forms."
   [children opts]
   (into [] (mapcat #(lower-seq % opts)) children))
-
-(defn- lower-children-at
-  "`lower-children`, and beside it the position of the node each form came
-   from: `[forms positions]`. An error about one form is placed at it, not
-   at the collection (W27)."
-  [children opts]
-  (reduce (fn [[fs ps] c]
-            (let [out (lower-seq c opts)]
-              [(into fs out) (into ps (repeat (count out) (:pos c)))]))
-          [[] []] children))
 
 ;; ---------------------------------------------------------------------------
 ;; Per-record lowering bodies — kept as plain defns so the dispatch stays
@@ -452,24 +444,25 @@
 (defn- lower-vector [n opts]
   (vec (lower-children (:children n) opts)))
 
-(defn- at-or
-  "The location of the `i`th of `positions`, or `pos` when it has none."
-  [positions pos]
-  #(or (get positions %) pos))
+(defn- closed-at
+  "Where `n`, a map, set or namespaced map, closes: where Clojure's reader
+   reports a duplicate key in it."
+  [n]
+  (or (:close-pos n) (:pos n)))
 
 (defn- lower-map [n opts]
-  (let [[items positions] (lower-children-at (apply concat (:pairs n)) opts)]
+  (let [items (lower-children (apply concat (:pairs n)) opts)]
     (if (some forms/splice? items)
       (forms/deferred-map items nil (:pos n))
       (do
         (when (odd? (count items))
           (errors/meme-error "Map must contain an even number of forms" (:pos n)))
-        (refuse-duplicate! (take-nth 2 items) (at-or (vec (take-nth 2 positions)) (:pos n)) :map)
+        (refuse-duplicate! (take-nth 2 items) (closed-at n) :map)
         (forms/literal-map items)))))
 
 (defn- lower-set [n opts]
-  (let [[items positions] (lower-children-at (:children n) opts)]
-    (refuse-duplicate! items (at-or positions (:pos n)) :set)
+  (let [items (lower-children (:children n) opts)]
+    (refuse-duplicate! items (closed-at n) :set)
     (set items)))
 
 (defn- lower-quote [n opts]
@@ -793,12 +786,12 @@
 (defn- lower-qualified-map
   "`items` of a `#:ns{…}` with no `#?@` among them, as a map whose bare keys
    carry `qual-ns`."
-  [items positions qual-ns pos]
+  [items qual-ns pos close]
   (let [_ (when (odd? (count items))
             (errors/meme-error "Namespaced map must contain even number of forms" pos))
         pairs (partition 2 items)
         qualified-ks (mapv #(forms/qualify-map-key qual-ns (first %)) pairs)
-        _ (refuse-duplicate! qualified-ks (at-or (vec (take-nth 2 positions)) pos) :map)]
+        _ (refuse-duplicate! qualified-ks close :map)]
     (forms/literal-map (mapcat (fn [k [_ v]] [k v]) qualified-ks pairs))))
 
 (defn- lower-namespaced-map [n opts]
@@ -813,10 +806,10 @@
                   (and auto-resolve? (:resolve-keyword opts))
                   (resolve/resolve-namespaced-map-alias ns (:resolve-keyword opts) (:pos n))
                   :else ns)
-        [items positions] (lower-children-at (apply concat (:pairs inner)) opts)]
+        items (lower-children (apply concat (:pairs inner)) opts)]
     (if (some forms/splice? items)
       (forms/deferred-map items qual-ns (:pos n))
-      (lower-qualified-map items positions qual-ns (:pos n)))))
+      (lower-qualified-map items qual-ns (:pos n) (closed-at n)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Protocol wiring — single extend-protocol form using reader-conditional

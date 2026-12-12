@@ -57,6 +57,14 @@
   [node opts]
   (into (discard-entries (:close node) opts) (trivia-from (:close node))))
 
+(defn- closed-at
+  "`ast-node`, a map, set or namespaced map, with the position of the
+   closing delimiter that `node`, its CST node, ends with, under
+   `:close-pos`. Clojure's reader builds such a collection once it has read
+   that delimiter, and a duplicate key is reported there."
+  [node ast-node]
+  (assoc ast-node :close-pos (tok-pos (:close node))))
+
 (defn- check-closed!
   [node ctx-name]
   (when-not (:close node)
@@ -327,13 +335,14 @@
             ;; discards before building the runtime map.
             (when (odd-entries? items)
               (errors/meme-error "Map must contain an even number of forms" pos))
-            (nodes/->CljMap (nodes/map-entries items) pos trivia
-                            (close-trivia node opts))))
+            (closed-at node (nodes/->CljMap (nodes/map-entries items) pos trivia
+                                            (close-trivia node opts)))))
 
       :set
       (do (check-closed! node "set")
-          (nodes/->CljSet
-            (read-children (:children node) opts) pos trivia (close-trivia node opts)))
+          (closed-at node (nodes/->CljSet
+                            (read-children (:children node) opts) pos trivia
+                            (close-trivia node opts))))
 
       :quote
       (nodes/->CljQuote (cst->ast-node (:form node) opts) pos trivia :tick)
@@ -426,8 +435,8 @@
               (when (odd-entries? items)
                 (errors/meme-error "Namespaced map must contain even number of forms" pos))
               (let [inner-map (nodes/->CljMap (nodes/map-entries items) pos [] [])]
-                (nodes/->CljNamespacedMap ns-name auto-resolve? inner-map pos trivia
-                                          (close-trivia node opts))))))
+                (closed-at node (nodes/->CljNamespacedMap ns-name auto-resolve? inner-map pos
+                                                          trivia (close-trivia node opts)))))))
 
       :reader-cond
       (do (check-closed! node "reader conditional")
