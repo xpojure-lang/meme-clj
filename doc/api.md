@@ -686,6 +686,7 @@ All resolvers take the raw token text and a `loc` map (`{:line N :col M}`) for e
 (meme.tools.clj.resolve/resolve-string raw loc)        ;; "\"hi\"" → "hi"
 (meme.tools.clj.resolve/resolve-char raw loc)          ;; "\\newline" → \newline
 (meme.tools.clj.resolve/resolve-regex raw loc)         ;; "#\"\\d+\"" → #"\d+"
+(meme.tools.clj.resolve/symbol-token raw loc)          ;; "a/b/3" → ["a/b" "3"], as `matchSymbol` reads a symbol or a tag
 ```
 
 ### resolve-auto-keyword

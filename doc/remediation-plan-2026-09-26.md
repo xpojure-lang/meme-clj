@@ -33,7 +33,7 @@
 | B | Landed: W3, W54. Corrected: fork mode, the gensym and regex blind spots of the oracles. PARSE-9 and W65 (new) are known bad in the harness ("Phase B" below). Its adversarial review had ten findings: eight fixed, one in part, one noted ("Phase B" below) | `ff93ecf`, `cbe95d5`, `33e0910`, `ec13ad1`, `bec56ee`, `967a5a8`, `8931a1d` |
 | C | Landed: W4, W5, W20, W16, W6, and W68 (new), with the G1 seed and the time guard. Its adversarial review had seven findings: converter output not always canon (two causes, fixed), four ways around W5's style check (fixed), the help and API docs (fixed), and G1 passing vacuously (fixed in part; two gaps recorded in "Phase C" below) | `342b0e4`, `b945420`, `888f666`, `bed6e38`, `a54f767`, `339f90c`, `1f680f1`, `d574252`, `5377d3a`, `6fbfb3e` |
 | D | Landed: W41, W44, W8, W38, W43, W45, W36, W39, W40, W42, V5, W35, W66, W7, and D-17's slip. W36 also marks the depth error. Its adversarial review had ten findings and three notes: eight fixed, with one note (the walk's lang depended on argument order); W70 to decide (D-21); W71, W72 and W73 recorded ("Phase D" below). The end run also found two tests of Phase C's review that failed under ClojureScript (fixed) | `8c04305`, `fb63bfd`, `f1467d7`, `7125128`, `7f9cf57`, `7d42fc6`, `d8d96c3`, `72d9d79`, `40e6453`, `4181c33`, `944e021`, `786b4ec`, `a6b072a`, `15f752c`, `6879879`, `2674bd7`, `555a577`, `6e0c2d2`, `8637ff8`, `228c8ef`, `ca037f3`, `482b014`, `be31f92`, `6175261` |
-| E | Landed: W10, W11, W12, W21, W22, W23, W28, W29, W32, W13, W14, W24, W25, W26, W53, W27, W69, W71, W72, and W74 and W75 (new). Gates first: G6 compares positions and classes, G4 probes what a macro is handed. The end run's Jolt tier named nine new gaps, JR-21 to JR-28 and JH-10, none filed upstream. Its adversarial review had seven findings and four notes: the seven fixed, one note fixed, W76 recorded for Phase 5, the `bb -x` route recorded ("Phase E" below) | `6a57433`, `5f5434e`, `940feeb`, `1e84689`, `a406234`, `ce4984c`, `326ee04`, `5004c65`, `623ab8c`, `ff97822`, `356d104`, `bc7e44b`, `a5d7cbe`, `f43b619`, `2073a71`, `8f01286`, `9cd27f5`, `79c582f`, `f4c7a5f`, `4281fd7`, `3af2af9`, `bfcee33`, `a076ba8`, `638efc5`, `0cf1662`, `e3f2ba3`, `a33908c`, `92d13b5`, `05975f2`, `cc1acd4`, `8d7b50a`, `d853c51`, `dd4eb9f`, `6069b6a` |
+| E | Landed: W10, W11, W12, W21, W22, W23, W28, W29, W32, W13, W14, W24, W25, W26, W53, W27, W69, W71, W72, and W74 and W75 (new). Gates first: G6 compares positions and classes, G4 probes what a macro is handed. The end run's Jolt tier named nine new gaps, JR-21 to JR-28 and JH-10, none filed upstream. Its adversarial review had seven findings and four notes: the seven fixed, one note fixed, W76 recorded for Phase 5, the `bb -x` route recorded ("Phase E" below). After the push CI's fuzz job found W77 (new, older than Phase E), fixed, and W78 was recorded for Phase 5 ("After the push" below) | `6a57433`, `5f5434e`, `940feeb`, `1e84689`, `a406234`, `ce4984c`, `326ee04`, `5004c65`, `623ab8c`, `ff97822`, `356d104`, `bc7e44b`, `a5d7cbe`, `f43b619`, `2073a71`, `8f01286`, `9cd27f5`, `79c582f`, `f4c7a5f`, `4281fd7`, `3af2af9`, `bfcee33`, `a076ba8`, `638efc5`, `0cf1662`, `e3f2ba3`, `a33908c`, `92d13b5`, `05975f2`, `cc1acd4`, `8d7b50a`, `d853c51`, `dd4eb9f`, `6069b6a`, `7addc62`, `6c884d1` |
 | A–E, G | Planned 2026-12-11 for the 64 findings of `doc/review-2026-12-09.md` (W1–W64) and V4–V6: five new phases, and additions to 5, 7 and 8. The owner took the recommendations for D-12 to D-15, D-17 and D-20, and deferred D-16, D-18 and D-19. "The 2026-12-09 review" below | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -1436,6 +1436,14 @@ rows.
      Clojure reads `\㌳`, and `\o١٢` likewise. `"\1٣"` reads as
      `"\u0001٣"`, Clojure's `"\u000b"`, and `"\٣"` is refused, Clojure's
      `"\u0003"`. W13 measured a string's `\u` only.
+   - W78, found with W77 ("After the push", Phase E): `` `Foo/3 `` and
+     `` `a/b/3 `` throw in Clojure, `ClassNotFoundException: Unable to
+     resolve component classname: Foo`, because `resolveSymbol` asks
+     `HostExpr.maybeArrayClass`, which looks the component up.
+     `host-resolve-symbol` quotes the symbol as written. To match, the
+     resolver looks a class up at read time, which it does not do today
+     ("to look a class up is to load it"); Clojure looks it up without
+     initialising it (`classForNameNonLoading`). That choice comes first.
 
 ### Phase 6 — Host delegation
 
@@ -2065,6 +2073,33 @@ assertions; ClojureScript 1255, 8447; e2e 104, 613; `bb test-portable` 223,
 tests once JR-28 was named; `bb fuzz-ci` seven targets, no crash. All
 green.
 
+**After the push.** CI's fuzz job on Phase E's push failed in the
+cross-check target, on `cle*/t-0Xrueޘ/3`, a random seed. The finding
+was older than Phase E, and checking it found a second:
+
+- **W77: a digit after a symbol's last `/`.** Clojure 1.12's
+  `matchSymbol` takes such a token as no `symbolPat` symbol, and then
+  tries `arraySymbolPat`, `([\D&&[^/:]].*)/([1-9])`: one digit is an
+  array class of everything before the last `/` (`a/b/3` is `3` in
+  `a/b`), and any other digit-led name is `Invalid token` (`a/0`,
+  `a/12`, `a/1b`). The toolkit cut every such token at its first `/` and
+  took every name. A tag is the same token, which `readTagged` reads with
+  `read`: it was cut at its first `/` too, and the tags Clojure refuses as
+  tokens (`#a:`, `#/a`, `#a/`) were taken. One function,
+  `resolve/symbol-token`, now reads both (`7addc62`, `6c884d1`). Jolt
+  reads as the toolkit did: JR-29 and JR-30, not filed. A keyword never
+  matches `arraySymbolPat`, so `:a/1` stays PARSE-9's (Phase 5 item 1),
+  and `#nil x` Phase 5 item 5's. The Jolt guest's dispatch-character
+  test reads seven fewer sources (21 assertions): an undeclared `#/…`
+  is a tag starting with `/`, refused.
+- **W78: a syntax-quoted array class whose component names nothing.**
+  Recorded for Phase 5 item 6.
+
+The end run after W77: JVM 1672 tests, 11400 assertions; ClojureScript
+1257, 8454; e2e 104, 613; `bb test-portable` 223, 4067; `bb test-meme`
+18 eval, 11 fixtures, 12 emit; the Jolt tier 1509 tests, 9611
+assertions; `bb fuzz-ci` seven targets, no crash. All green.
+
 #### Phase G — Release and ecosystem
 
 Each step leaves the repository or changes another project, so each needs the
@@ -2120,7 +2155,7 @@ Lows:
 | The `no-match` docstring | 1 (the file is deleted) |
 
 `doc/review-2026-12-09.md`, the open items of `doc/review-2026-12-07.md`, and
-W65–W76, found while executing Phases A to E:
+W65–W78, found while executing Phases A to E:
 
 | Finding | Phase | Finding | Phase | Finding | Phase |
 |---|---|---|---|---|---|
@@ -2151,6 +2186,7 @@ W65–W76, found while executing Phases A to E:
 | W68 | C | W69 | E | W70 | E (D-21) |
 | W71 | E | W72 | E | W73 | 8 |
 | W74 | E | W75 | E | W76 | 5 |
+| W77 | E, after the push | W78 | 5 | | |
 
 ---
 
