@@ -2880,3 +2880,25 @@
       #?(:clj (is (refused? #(read-string src)) (str "Clojure: " src))))
     #?(:clj (doseq [src ["#:ns{`:a 1 :b 2}" "#:ns{`:_/a 1}" "#:ns{`:x/a 1}"]]
               (is (= (read-string src) (expanded src)) (str "Clojure: " src))))))
+
+;; Phase E review 4. W69 looked through one syntax-quote. Clojure's
+;; syntax-quote of a keyword is the keyword, so `` ``:a `` is `:a` too:
+;; `#:n{``:a 1}` is `{:n/a 1}`, and `{``:a 1 :a 2}` a duplicate `:a`.
+;; Tooling forms gave `{:a 1}` once expanded, and kept the second `:a`.
+(deftest a-key-is-its-value-through-any-number-of-syntax-quotes
+  (let [expanded #(first (expander/expand-forms (clj-parser/clj->forms %)))
+        refused? #(try (%) false (catch #?(:clj Exception :cljs :default) _ true))]
+    (is (= {:n/a 1} (expanded "#:n{``:a 1}")))
+    (is (= {:n/a 1} (expanded "#:n{```:a 1}")))
+    (is (= {:a 1} (expanded "#:n{``:_/a 1}")))
+    (is (= {:n/a 1 :n/b 2}
+           (first (expander/expand-forms
+                    (:forms (stages/step-evaluate-reader-conditionals
+                              (stages/run "#:n{``:a 1 #?@(:default [:b 2])}"
+                                          {:grammar clj-grammar/grammar})))))))
+    (doseq [src ["{``:a 1 :a 2}" "#{``1 1}" "{``\"s\" 1 \"s\" 2}" "#:n{``:a 1 :n/a 2}"]]
+      (is (refused? #(clj-parser/clj->forms src)) src)
+      (is (refused? #(clj-parser/clj->forms src {:mode :eval})) (str "eval: " src))
+      #?(:clj (is (refused? #(read-string src)) (str "Clojure: " src))))
+    #?(:clj (doseq [src ["#:n{``:a 1}" "#:n{```:a 1}" "#:n{``:_/a 1}"]]
+              (is (= (read-string src) (expanded src)) (str "Clojure: " src))))))

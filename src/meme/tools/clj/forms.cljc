@@ -281,6 +281,19 @@
   [x]
   (instance? CljUnquoteSplicing x))
 
+(defn syntax-quoted-literal
+  "The form inside `x`, a syntax-quote, when it reads to a keyword, a number,
+   a character or a string, through any number of syntax-quotes:
+   `SyntaxQuoteReader` returns such a value as it is, so `` ``:a `` is `:a`.
+   A number or a character may be its `CljRaw`. Otherwise nil."
+  [x]
+  (when (syntax-quote? x)
+    (loop [f (:form x)]
+      (if (syntax-quote? f)
+        (recur (:form f))
+        (let [v (if (raw? f) (:value f) f)]
+          (when (or (keyword? v) (number? v) (string? v) (char? v)) f))))))
+
 (defn qualify-map-key
   "A key of a `#:ns{…}` map as the reader gives it: one in the `_`
    namespace loses it (`#:foo{:_/a 1}` is `{:a 1}`), a bare keyword or
@@ -295,7 +308,9 @@
    it is the keyword inside that takes the namespace (W69)."
   [qual-ns k]
   (cond
-    (and (syntax-quote? k) (keyword? (:form k))) (assoc k :form (qualify-map-key qual-ns (:form k)))
+    ;; Through any number of syntax-quotes: `` ``:a `` is `:a` too.
+    (and (syntax-quote? k) (keyword? (syntax-quoted-literal k)))
+    (assoc k :form (qualify-map-key qual-ns (:form k)))
     (and (keyword? k) (= "_" (namespace k))) (keyword (name k))
     (and (symbol? k) (= "_" (namespace k))) (symbol (name k))
     (str/blank? qual-ns) k

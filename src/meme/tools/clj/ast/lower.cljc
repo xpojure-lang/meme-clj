@@ -157,14 +157,13 @@
 (defn- read-literals
   "`k` as Clojure's reader reads it into a map or a set: a syntax-quote of a
    keyword, number, character or string is that value — `SyntaxQuoteReader`
-   returns it as it is — at any depth. Tooling forms keep the record, which
-   expanding turns into the value afterwards; a key is decided before that,
-   so `{`:a 1 :a 2}` is a duplicate `:a` there too (W69)."
+   returns it as it is — at any depth, and through any number of
+   syntax-quotes. Tooling forms keep the record, which expanding turns into
+   the value afterwards; a key is decided before that, so `{`:a 1 :a 2}` is
+   a duplicate `:a` there too (W69)."
   [k]
   (cond
-    (forms/syntax-quote? k)
-    (let [f (forms/unwrap-raw (:form k))]
-      (if (or (keyword? f) (number? f) (string? f) (char? f)) (:form k) k))
+    (forms/syntax-quote? k) (or (forms/syntax-quoted-literal k) k)
     (record? k) k
     (seq? k) (forms/rebuild-seq k (map read-literals k))
     (vector? k) (mapv read-literals k)
