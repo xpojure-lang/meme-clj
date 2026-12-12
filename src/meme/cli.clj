@@ -80,7 +80,9 @@
    babashka.cli's `:spec` under `bb meme`, and what `clojure -X:meme`
    checks its argument map against (`exec-options`). `run` is parsed by
    hand under `bb meme` (`parse-run-args`); its entry here is the `-X`
-   route's."
+   route's. `::any`: the command takes any option and reads none, as
+   `version` and the help do under `bb meme`, where babashka.cli
+   dispatches them with no `:restrict`."
   (let [lang     {:lang {:coerce :string}}
         laid-out (merge lang {:file positional-file :stdout {:coerce :boolean}
                               :style {:coerce :string} :width {:coerce :long}})
@@ -94,8 +96,8 @@
      :transpile to-dir
      :build     to-dir
      :inspect   lang
-     :version   {}
-     :help      {}}))
+     :version   ::any
+     :help      ::any}))
 
 (defn- user-error [msg]
   (throw (ex-info msg {:meme/user-error true})))
@@ -126,12 +128,14 @@
    positionals do."
   [cmd opts]
   (let [spec    (get option-specs cmd)
-        checked (into {}
-                      (map (fn [[k v]]
-                             (if-let [{:keys [coerce]} (get spec k)]
-                               [k (exec-value k coerce v)]
-                               (user-error (str "Unknown option: " (pr-str k))))))
-                      opts)]
+        checked (if (= ::any spec)
+                  opts
+                  (into {}
+                        (map (fn [[k v]]
+                               (if-let [{:keys [coerce]} (get spec k)]
+                                 [k (exec-value k coerce v)]
+                                 (user-error (str "Unknown option: " (pr-str k))))))
+                        opts))]
     (if (= positional-file (:file spec))
       (collect-file-args {:opts checked})
       checked)))

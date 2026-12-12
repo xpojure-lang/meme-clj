@@ -1051,6 +1051,21 @@
                 (str cmd " " opt ": " err))
             (is (not (str/includes? out "would reformat")) out)
             (is (clean? err) err))))
+      ;; Phase E review 7: `version` and the help took none, where `bb meme`
+      ;; takes any.
+      (testing "version and help take any option, as under `bb meme`"
+        (let [{:keys [exit out err]} (x "version" ":verbose" "true")]
+          (is (= 0 exit) err)
+          (is (str/starts-with? out "meme ") out))
+        (let [{:keys [exit out err]} (x "help" ":verbose" "true")]
+          (is (= 0 exit) err)
+          (is (str/includes? out "Commands:") out))
+        (let [{:keys [exit out]} (bb-meme "version" "--verbose")]
+          (is (= 0 exit))
+          (is (str/starts-with? out "meme ") out))
+        (let [{:keys [exit out]} (bb-meme "--verbose")]
+          (is (= 0 exit))
+          (is (str/includes? out "Commands:") out)))
       (testing "a value of the wrong type is refused"
         (let [{:keys [exit err]} (x "format" ":file" "\"hello.m1clj\"" ":width" "\"80\"")]
           (is (= 1 exit))
