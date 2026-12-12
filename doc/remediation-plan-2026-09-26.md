@@ -33,6 +33,7 @@
 | B | Landed: W3, W54. Corrected: fork mode, the gensym and regex blind spots of the oracles. PARSE-9 and W65 (new) are known bad in the harness ("Phase B" below). Its adversarial review had ten findings: eight fixed, one in part, one noted ("Phase B" below) | `ff93ecf`, `cbe95d5`, `33e0910`, `ec13ad1`, `bec56ee`, `967a5a8`, `8931a1d` |
 | C | Landed: W4, W5, W20, W16, W6, and W68 (new), with the G1 seed and the time guard. Its adversarial review had seven findings: converter output not always canon (two causes, fixed), four ways around W5's style check (fixed), the help and API docs (fixed), and G1 passing vacuously (fixed in part; two gaps recorded in "Phase C" below) | `342b0e4`, `b945420`, `888f666`, `bed6e38`, `a54f767`, `339f90c`, `1f680f1`, `d574252`, `5377d3a`, `6fbfb3e` |
 | D | Landed: W41, W44, W8, W38, W43, W45, W36, W39, W40, W42, V5, W35, W66, W7, and D-17's slip. W36 also marks the depth error. Its adversarial review had ten findings and three notes: eight fixed, with one note (the walk's lang depended on argument order); W70 to decide (D-21); W71, W72 and W73 recorded ("Phase D" below). The end run also found two tests of Phase C's review that failed under ClojureScript (fixed) | `8c04305`, `fb63bfd`, `f1467d7`, `7125128`, `7f9cf57`, `7d42fc6`, `d8d96c3`, `72d9d79`, `40e6453`, `4181c33`, `944e021`, `786b4ec`, `a6b072a`, `15f752c`, `6879879`, `2674bd7`, `555a577`, `6e0c2d2`, `8637ff8`, `228c8ef`, `ca037f3`, `482b014`, `be31f92`, `6175261` |
+| E | Landed: W10, W11, W12, W21, W22, W23, W28, W29, W32, W13, W14, W24, W25, W26, W53, W27, W69, W71, W72, and W74 and W75 (new). Gates first: G6 compares positions and classes, G4 probes what a macro is handed. The end run's Jolt tier named nine new gaps, JR-21 to JR-28 and JH-10, none filed upstream. Its adversarial review had seven findings and four notes: the seven fixed, one note fixed, W76 recorded for Phase 5, the `bb -x` route recorded ("Phase E" below) | `6a57433`, `5f5434e`, `940feeb`, `1e84689`, `a406234`, `ce4984c`, `326ee04`, `5004c65`, `623ab8c`, `ff97822`, `356d104`, `bc7e44b`, `a5d7cbe`, `f43b619`, `2073a71`, `8f01286`, `9cd27f5`, `79c582f`, `f4c7a5f`, `4281fd7`, `3af2af9`, `bfcee33`, `a076ba8`, `638efc5`, `0cf1662`, `e3f2ba3`, `a33908c`, `92d13b5`, `05975f2`, `cc1acd4`, `8d7b50a`, `d853c51`, `dd4eb9f`, `6069b6a` |
 | A–E, G | Planned 2026-12-11 for the 64 findings of `doc/review-2026-12-09.md` (W1–W64) and V4–V6: five new phases, and additions to 5, 7 and 8. The owner took the recommendations for D-12 to D-15, D-17 and D-20, and deferred D-16, D-18 and D-19. "The 2026-12-09 review" below | — |
 
 Corrections measured while executing Phase 0, in the style of the earlier
@@ -1428,6 +1429,13 @@ rows.
      dispatch table has 256 entries); `cljs.tools.reader` reads a tag. Each
      platform reads it as its host does, and the fuzz rule goes.
    - W49's `resolve-number` branches and `saw-slash` go with item 2.
+   - W76, from Phase E's review: a character literal's token runs as
+     `LispReader`'s does, and a digit in one or in a string's octal escape
+     is any digit `Character.digit` takes. `\u+041` reads as two forms, `[\u 33]`, where Clojure
+     says `Invalid digit: +`; `\u٣٣٣٣` reads as `\u` and a symbol, where
+     Clojure reads `\㌳`, and `\o١٢` likewise. `"\1٣"` reads as
+     `"\u0001٣"`, Clojure's `"\u000b"`, and `"\٣"` is refused, Clojure's
+     `"\u0003"`. W13 measured a string's `\u` only.
 
 ### Phase 6 — Host delegation
 
@@ -1926,6 +1934,137 @@ From Phase D's review, the CLI items it left:
     exit, measured against what `--check` alone does.
 16. **W70**, once D-21 is decided.
 
+Corrections measured while executing Phase E:
+
+- **The gates found a finding of their own, W74.** Once G6 compared
+  positions, 7907 rows differed only in how a position is boxed: Clojure's
+  `ListReader` and `MetaReader` write an `int`, so a form's `:line` and
+  `:column` are `Integer`s on the JVM and on Babashka, and the toolkit's
+  were `Long`s. One helper, `position`, writes them now (`ff97822`). G6
+  keeps three rules, all by design: `:unquote-outside-syntax-quote`, M17
+  and G6-7. G4's `known-bad` is empty again.
+- **W21 drops only `::top-level`.** The plan named `::suppress` and
+  `::sq-depth` with it. Measured, both must reach a discard: a discard
+  inside a branch not selected is read under `*suppress-read*`, and a
+  `~x` inside a syntax-quote's discard has a level. Both already agreed
+  with Clojure. Whether a node is a form of the file is now an argument
+  of the lowering, not an opt (`ce4984c`).
+- **W12's scope, measured:** `:read-cond :preserve` keeps every tag inside
+  a conditional as a `TaggedLiteral`, records and nested conditionals
+  included, and reads tags outside one as usual (`a406234`).
+- **W29 follows Clojure on Babashka too.** Babashka's reader sends
+  `#a/b.c` to the data readers; the toolkit reads `CtorReader`'s rule
+  there as well (D-11), and builds nothing from a namespaced tag
+  (`356d104`).
+- **W32's cap was the only guard against a huge arity.** `ArgReader` takes
+  any `%N` that fits an `int`, and a fuzzer had exhausted the heap with
+  `%99999999999`. The cap of 20 described as Clojure's is gone; past
+  `forms/max-arg-literal`, 1000, a literal is refused at its token. The
+  bound is recorded in `design-decisions.md` beside the depth limit
+  (`bc7e44b`).
+- **W14 places a regex error at the JVM compiler's index.** ClojureScript's
+  error names none, and keeps the token's start (`f43b619`).
+- **W27 also moved a duplicate key**, from the collection's start to the
+  key written again, where W53's one check reports it (`79c582f`,
+  `f4c7a5f`). That was not where Clojure reports it, the closing
+  delimiter; Phase E's review found it, and it is there now (review 5
+  below). The two scars first used JVM features, and failed nine
+  assertions under ClojureScript; they use `:no-such` and `:default`
+  (`4281fd7`).
+- **W69 reached duplicates.** The same syntax-quote record was taken for
+  another key by the duplicate check, so `{`:a 1 :a 2}`, a duplicate to
+  Clojure and to the eval path, was accepted in tooling forms. A
+  syntax-quoted keyword, number, character or string is compared as its
+  value (`3af2af9`).
+- **W71 detects the launcher by its frame.** `as-command` acts only when
+  the first frame below `meme.cli`'s and `clojure.lang`'s is
+  `clojure.run.exec/exec`, measured under `-X` and `-T`. Option specs are
+  one table that `-main` reads too. Under `-X` an unquoted word is a
+  string, as `:lang m2clj` already worked, and `:file` takes a vector of
+  inputs (`bfcee33`).
+- **W72 took the second option.** On stdin `--check` already won over
+  `--stdout`, so it decides on files too, and `--check --stdout` is
+  `--check` (`a076ba8`).
+- **W75, found by the end run's fuzzing** (the `cross-check` target). A
+  `^` written on a syntax-quote inside another is on the form the inner
+  one reads to, as `MetaReader` puts it there, and the outer one quotes
+  it: `` `^:a `x `` is `(with-meta … {:a true})`. `expand-forms` and
+  `forms->clj` dropped it. Older than Phase E. The expander merges the
+  record's metadata into the inner expansion; the fuzzer's input, reduced,
+  is a seed (`638efc5`).
+- **The end run's Jolt tier failed Phase E's scars**, 54 failures and 4
+  errors: each compares the toolkit with the host's reader, and Jolt's
+  reads these otherwise than Clojure. The toolkit's side gave Clojure's
+  answer on Jolt too. Each row names its gap in `doc/jolt-gaps.md`,
+  JR-21 to JR-27 and JH-10, and asserts that Jolt still differs, so it
+  fails when Jolt is fixed (`0cf1662`). The commit, and `dd4eb9f`'s,
+  number them JR-20 to JR-26: JR-20 was already a gap filed upstream, a
+  radix's base, and the new ones moved up by one. The second end run
+  found one more, JR-28: Jolt names a duplicate in a map of up to 8
+  entries by the rule of a bigger one (review 6's scar). None is filed
+  upstream: filing is the owner's go.
+
+Phase E's adversarial review had seven findings and four notes. Three were
+introduced by the phase (1, 5 and 7) and one is a docstring it added (6);
+three are older code a W item had left in place (2, 3 and 4). None was
+caught by a test.
+
+- **1, medium: W12 broke the reader-conditional stage.** Tooling forms
+  keep a tag inside a conditional, and the stage handed the selected
+  branch back as it was: `#?(:clj #inst "…")` gave a `TaggedLiteral`,
+  where `:read-cond :allow`, eval mode and the old stage gave a date. Its
+  docstring and `api.md` said a tag in a branch not selected was already
+  resolved. The stage reads the selected branch's tags (`e3f2ba3`).
+- **2, medium: W10 left the tooling expander's path.** The expander took
+  every `:file`, `:line` and `:col` on a syntax-quote record for the
+  toolkit's own position, so `` `^{:file "gen.clj"} `x `` lost its
+  `with-meta` through `forms->clj`. Lowering notes which of those keys a
+  `^` wrote, and the expander keeps them (`a33908c`).
+- **3, low to medium: W22 left the `#?@` spelling.** A `#?@` that gives a
+  spelled unquote's head gives the forms after it too, and they were
+  lowered at the level outside the unquote:
+  `` `(#?@(:clj [clojure.core/unquote ~x])) `` evaluated to the
+  `CljUnquote` record. They are lowered again with the level the unquote
+  leaves, and refused as the plain spelling is (`92d13b5`).
+- **4, low: W69 looked through one syntax-quote.** `#:n{``:a 1}` gave
+  `{:a 1}` once expanded, and `{``:a 1 :a 2}` was accepted. Any number
+  are looked through now (`05975f2`).
+- **5, low: W27's duplicate line held only for its inputs.** Clojure
+  reports a duplicate at the closing delimiter, and the scar's rows all
+  closed on the duplicate's line; a spliced key was at its `#?@`. A map, a
+  set and a namespaced map carry their closing position, `:close-pos`,
+  and the reader reports a duplicate there. The compatibility stage keeps
+  the collection's start: forms have no closing position (`cc1acd4`).
+- **6, low: `find-duplicate`'s docstring**, added by W53, said it names
+  the key Clojure names. That holds for a map of up to 8 entries; past 8,
+  and in a set, Clojure names the first key that repeats one before it:
+  `#{2 1 1 2}` is a duplicate `1`. The reader names the key as Clojure's
+  builder does (`8d7b50a`).
+- **7, low: W71 made `version` stricter under `-X`** than under `bb
+  meme`, which takes any option for it and for the help. Both take any
+  under `-X` too (`d853c51`).
+- **Notes:**
+  - Babashka's own reader builds a `PersistentList` for `'x`, `@x`, `#()`
+    and a syntax-quote's lists. The toolkit builds Clojure's `Cons` there,
+    as D-11 decided; `reader-list`'s docstring and the W28 commit said the
+    `Cons` shape was Babashka's reader's. The docstring is corrected
+    (`dd4eb9f`).
+  - Under `bb -x meme.cli/format …`, babashka.cli's exec, a command's exit
+    still reaches the caller as the `{:meme.cli/exit 1}` ex-info:
+    `exec-launched?` knows only `clojure.run.exec`. The route is not
+    documented, and Babashka's interpreted frames give nothing to test.
+    Recorded, not fixed.
+  - Character literals and string octal escapes with non-ASCII digits:
+    W76, Phase 5 item 6.
+  - `[#_#?@(:clj [1 2]) 3]` is refused, where Clojure reads `[2 3]`: D-3,
+    by design, confirmed.
+
+Phase E's second end run, after the review: JVM 1670 tests, 11360
+assertions; ClojureScript 1255, 8447; e2e 104, 613; `bb test-portable` 223,
+4088; `bb test-meme` 18 eval, 11 fixtures, 12 emit; the Jolt tier 1507
+tests once JR-28 was named; `bb fuzz-ci` seven targets, no crash. All
+green.
+
 #### Phase G — Release and ecosystem
 
 Each step leaves the repository or changes another project, so each needs the
@@ -1981,7 +2120,7 @@ Lows:
 | The `no-match` docstring | 1 (the file is deleted) |
 
 `doc/review-2026-12-09.md`, the open items of `doc/review-2026-12-07.md`, and
-W65–W69, found while executing Phases A to C:
+W65–W76, found while executing Phases A to E:
 
 | Finding | Phase | Finding | Phase | Finding | Phase |
 |---|---|---|---|---|---|
@@ -2011,6 +2150,7 @@ W65–W69, found while executing Phases A to C:
 | W65 | 5 | W66 | D | W67 | D, deferred (D-19) |
 | W68 | C | W69 | E | W70 | E (D-21) |
 | W71 | E | W72 | E | W73 | 8 |
+| W74 | E | W75 | E | W76 | 5 |
 
 ---
 
