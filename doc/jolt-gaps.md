@@ -1,6 +1,7 @@
 # Where Jolt differs from Clojure
 
-Measured with Jolt v0.8.34 against Clojure 1.12 on the JVM, 2026-12-11.
+Measured with Jolt v0.8.34 against Clojure 1.12 on the JVM, 2026-12-11;
+JR-20 to JR-26 and JH-10 on 2026-12-12, by Phase E's scars.
 This list is the output of the Jolt tier (`bb test-jolt`,
 `jolt-plan-2026-12-11.md`, J2) and of J5. Each test row that Jolt answers
 otherwise than the JVM names one of these ids. A row fails when Jolt
@@ -29,7 +30,8 @@ v0.8.34 the same day: none is reported, and two rows are fixed on Jolt's
 main, so they are "no" as well. The 18 left were filed on 2026-12-11 as
 five issues, #2236 to #2240 (`jolt-issues-2026-12-11.md`); each row names its
 issue. When Jolt closes one, its rows' tests show whether the fix reads as
-Clojure does.
+Clojure does. JR-20 to JR-26 were found on 2026-12-12 and are not filed:
+whether to report them is the owner's call.
 
 ## The reader
 
@@ -51,13 +53,20 @@ Clojure does.
 | JR-10 | `(read-string "#user.R{\"a\" 1}")` | error: a record's key must be a keyword | `#user.R{:a nil, "a" 1}` | filed: #2239 | constructor literal |
 | JR-11 | `#probe.rec-ns.Plain{:a 1}`, the namespace's own spelling | error: no such class | the record | no: #2161 makes both spellings of a record's class name resolve, on purpose | record tag |
 | JR-12 | `` (load-string "`(a `(b))") `` | `(user/a (clojure.core/seq (clojure.core/concat (clojure.core/list (quote user/b)))))` | `(user/a (clojure.core/__sqcat (clojure.core/__sq1 (quote user/b))))`: the load path expands with helpers of its own, where `read-string` expands as Clojure does | no: Jolt documents it | m1clj run (left out) |
-| JR-13 | `(load-string "(meta (#(identity ^{:k %} []) 5))")`, `"(#(vector %1 #_%&) 1 2 3)"` | `{:k 5}`, `[1]`: `#()` counts a `%` in metadata and under `#_` | error: `%` unresolved; an `ArityException` | filed: #2238 | m1clj run (left out) |
+| JR-13 | `(load-string "(meta (#(identity ^{:k %} []) 5))")`, `"(#(vector %1 #_%&) 1 2 3)"` | `{:k 5}`, `[1]`: `#()` counts a `%` in metadata and under `#_` | error: `%` unresolved; an `ArityException` | filed: #2238 | m1clj run (left out); arg literals, where `(read-string "#(f %3 #_%5)")` takes 5 parameters in Clojure, 3 in Jolt |
 | JR-14 | `(load-string "#?(:clj 1 :cljs 2)")` | error: `Conditional read not allowed` | `1` | no: Jolt documents it | m1clj run (left out) |
 | JR-15 | `(read-string "#(f %1 %&)")` | `(fn* [p1__3# & rest__4#] …)`: the position in the name | `(fn* [p__1# & p__2#] …)` | no | the corpus normalizer |
 | JR-16 | `` (read-string "`(a true nil)") `` | `… (clojure.core/list (quote true)) (clojure.core/list (quote nil))` | `… (clojure.core/list true) (clojure.core/list nil)` | no: Jolt documents it | the corpus normalizer, metadata on a syntax-quote |
-| JR-17 | `` (read-string "`(^:once fn* [])") `` | `(clojure.core/with-meta (quote fn*) …)`: the metadata kept | `(quote fn*)`: dropped | filed: #2237 | the corpus normalizer |
+| JR-17 | `` (read-string "`(^:once fn* [])") `` | `(clojure.core/with-meta (quote fn*) …)`: the metadata kept | `(quote fn*)`: dropped | filed: #2237 | the corpus normalizer; metadata on a syntax-quoted form, nested syntax-quotes |
 | JR-18 | `` (read-string "`File") ``, `` "`Locale/getDefault" ``, no import | `(quote user/File)`, `(quote Locale/getDefault)` | `(quote java.io.File)`, `(quote java.util.Locale/getDefault)`, though `(resolve 'File)` is nil | filed: #2237 | 14 corpus files |
 | JR-19 | `(read-string {:read-cond :preserve} "#(#?(:clj (f %)))")` | `(fn* [p1__3#] (#?(:clj (f p1__3#))))` | `(fn* [] (#?(:clj (f %))))`: a `%` in a preserved `#?` is not a parameter | filed: #2238 | 1 corpus file |
+| JR-20 | `(class (read-string "'x"))`, likewise `@x`, `#'x`, `#()` and the lists of a syntax-quote's expansion | `clojure.lang.Cons`: `RT.list` | `clojure.lang.PersistentList` | yes, not yet filed | reader macros' lists |
+| JR-21 | `(class (read-string "{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"))` | `clojure.lang.PersistentHashMap`: past 8 entries, `RT.map` | `clojure.lang.PersistentArrayMap`, in the order written | yes, not yet filed | a map past 8 entries |
+| JR-22 | `(read-string {:read-cond :preserve} "#?(:cljs #inst \"bad\" :clj 1)")` | `#?(:cljs #inst "bad" :clj 1)`: a tag inside a preserved conditional is a `TaggedLiteral` | error, `Unrecognized date/time syntax: bad`: a known tag is read | yes, not yet filed | a tag in a preserved conditional |
+| JR-23 | `(read-string "#(f %a/b)")`, likewise `%/a`, `%1/2`, `%foo/bar` | error, `arg literal must be %, %& or %integer` | `(fn* [] (f %a/b))` | yes, not yet filed | arg literals |
+| JR-24 | `(meta (read (LineNumberingPushbackReader. (StringReader. "^:k ()"))))` | `{:k true, :line 1, :column 1}`: `MetaReader` places a seq | `{:k true}` | yes, not yet filed | positions |
+| JR-25 | `(read (LineNumberingPushbackReader. (StringReader. "{:a 1\n :a 2}")))`, likewise a bad marker or a reserved feature on line 2 | error at line 2, the child's | error at line 1, the form's | yes, not yet filed | a lowering error's line |
+| JR-26 | `(read-string {:read-cond :allow} "#?(:no-such 1 \"bad\" 2)")` | error, `Feature should be a keyword: bad` | error, `EOF while reading` | yes, not yet filed | a lowering error's line |
 | JR-20 | `(read-string "010r10")`, `"1e1r1"`, `"01e1r0"` | error, `Invalid number` | `10`, `1`, `0`: a radix's base read as any number, `010`, `1e1` | filed: #2236 | the Jolt guest's numbers |
 
 ## The corpus (J5)
@@ -97,3 +106,4 @@ READ-13, in tooling forms.
 | JH-7 | `(defn f [] (f)) (f)` | `StackOverflowError` | never returns: Chez makes the tail call a loop | no | m1clj run (left out) |
 | JH-8 | `(set! *warn-on-reflection* true) (fn [x] (.length x))` | `Reflection warning …` | nothing: no reflection | no | m1clj run (left out) |
 | JH-9 | in a file being loaded, `(binding [*file* "/x/y.clj"] (eval '(defn f [])))`, then `(:file (meta #'f))` | `"/x/y.clj"` | the path of the file Jolt is loading; through `load-string`, `"/x/y.clj"` | filed: #2240 | m1clj run (left out) |
+| JH-10 | `(class (int 1))`, and so `(class (:line (meta (read-string "(f x)"))))` through a `LineNumberingPushbackReader` | `java.lang.Integer` | `java.lang.Long`: one integer box, as JH-1. The toolkit boxes a position as `int` does, a `Long` there | no | positions |

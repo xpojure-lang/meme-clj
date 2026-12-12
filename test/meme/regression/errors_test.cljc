@@ -383,10 +383,15 @@
                            ["{0xFF 1\n 255 2}" :eval [2 2]]
                            ["{:a 1 #?(:no-such :q)\n :a 2}" :eval [2 2]]]]
       (is (= at (where src mode)) src)
-      #?(:clj (is (= (first at)
-                     (try (read {:read-cond :allow}
-                                (clojure.lang.LineNumberingPushbackReader.
-                                  (java.io.StringReader. src)))
-                          nil
-                          (catch Exception e (-> e ex-data :clojure.error/line))))
-                  (str "Clojure's line: " src))))))
+      #?(:clj (let [host-line (try (read {:read-cond :allow}
+                                         (clojure.lang.LineNumberingPushbackReader.
+                                           (java.io.StringReader. src)))
+                                   nil
+                                   (catch Exception e (-> e ex-data :clojure.error/line)))]
+                ;; Jolt reports an error inside a form at the form's first line
+                ;; (doc/jolt-gaps.md, JR-25), and reads past a string feature
+                ;; to the end of input (JR-26).
+                #?(:jolt (is (not= (first at) host-line)
+                             (str src ": " (if (str/includes? src "\"bad\"") "JR-26" "JR-25")
+                                  " is closed, delete the gap"))
+                   :clj (is (= (first at) host-line) (str "Clojure's line: " src))))))))

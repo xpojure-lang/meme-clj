@@ -2479,14 +2479,21 @@
                       [(str "{:k0 0 #?@(:default [" (subs (entries n) 6) "])}") nil]]
             [mode read] [[:tooling tooling] [:eval eval-mode]]]
       (is (same? (expected n ns) (read src)) (str n " entries, " mode ": " src))))
-  #?(:clj
-     (testing "Clojure's reader agrees"
-       (doseq [src ["{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"
-                    "#:n{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"]]
-         (let [host (read-string src)
-               toolkit (first (lang/m1clj->forms src))]
-           (is (= (type host) (type toolkit)) src)
-           (is (= (keys host) (keys toolkit)) src))))))
+  (let [srcs ["{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"
+              "#:n{:a 1 :b 2 :c 3 :d 4 :e 5 :f 6 :g 7 :h 8 :i 9}"]]
+    #?(:jolt
+       ;; Jolt's reader keeps an array map in the order written
+       ;; (doc/jolt-gaps.md, JR-21).
+       (doseq [src srcs]
+         (is (not= (type (read-string src)) (type (first (lang/m1clj->forms src))))
+             (str src ": JR-21 is closed, delete the gap")))
+       :clj
+       (testing "Clojure's reader agrees"
+         (doseq [src srcs]
+           (let [host (read-string src)
+                 toolkit (first (lang/m1clj->forms src))]
+             (is (= (type host) (type toolkit)) src)
+             (is (= (keys host) (keys toolkit)) src)))))))
 
 ;; W12. Tooling mode ran tag readers inside every branch of a reader
 ;; conditional: `#?(:cljs #inst "bad" :clj 1)` threw from the `#inst` reader,
@@ -2506,14 +2513,25 @@
         "printed as written")
     (testing "outside a conditional a tag is read"
       (is (not (tagged-literal? (tooling "#inst \"2020-01-01\""))))))
-  #?(:clj
-     (testing "as Clojure's `:read-cond :preserve` reads it"
-       (doseq [src ["#?(:cljs #inst \"bad\" :clj 1)" "#?(:clj #inst \"2020-01-01\")"
-                    "#?(:clj [#inst \"2020-01-01\"])" "#?(:clj #foo/bar 1)" "#?(:clj #a.B{:x 1})"
-                    "#?(:clj #uuid \"bad\")" "#?(:clj #?(:cljs #inst \"bad\"))"
-                    "#?@(:clj [#inst \"2020-01-01\"])"]]
-         (is (= (read-string {:read-cond :preserve} src) (first (clj-parser/clj->forms src)))
-             src)))))
+  (let [srcs ["#?(:cljs #inst \"bad\" :clj 1)" "#?(:clj #inst \"2020-01-01\")"
+              "#?(:clj [#inst \"2020-01-01\"])" "#?(:clj #foo/bar 1)" "#?(:clj #a.B{:x 1})"
+              "#?(:clj #uuid \"bad\")" "#?(:clj #?(:cljs #inst \"bad\"))"
+              "#?@(:clj [#inst \"2020-01-01\"])"]]
+    #?(:jolt
+       ;; Jolt's `:preserve` reads a known tag inside a conditional
+       ;; (doc/jolt-gaps.md, JR-22), and keeps an unknown one as Clojure does.
+       (doseq [src srcs
+               :let [host (try (read-string {:read-cond :preserve} src)
+                               (catch Exception _ ::refused))
+                     toolkit (first (clj-parser/clj->forms src))]]
+         (if (str/includes? src "#foo/bar")
+           (is (= host toolkit) src)
+           (is (not= host toolkit) (str src ": JR-22 is closed, delete the gap"))))
+       :clj
+       (testing "as Clojure's `:read-cond :preserve` reads it"
+         (doseq [src srcs]
+           (is (= (read-string {:read-cond :preserve} src) (first (clj-parser/clj->forms src)))
+               src))))))
 
 ;; W21. A top-level `#?@` handed its "top level" to the discards written in
 ;; front of it and inside it, so a `#?@` inside one of them was refused as
@@ -2614,22 +2632,31 @@
                   (binding [*ns* (the-ns 'user)]
                     (read {:read-cond mode} (clojure.lang.LineNumberingPushbackReader.
                                               (java.io.StringReader. src)))))
-           resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)]
+           resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)
+           ;; Jolt's reader builds every one of these with `list`
+           ;; (doc/jolt-gaps.md, JR-20), so a row whose answer holds a `Cons`,
+           ;; Clojure's and the toolkit's, differs there.
+           agree (fn [host toolkit src]
+                   #?(:jolt (if (some #{clojure.lang.Cons} (flatten toolkit))
+                              (is (not= host toolkit) (str src ": JR-20 is closed, delete the gap"))
+                              (is (= host toolkit) src))
+                      :clj (is (= host toolkit) src)))]
        (testing "read for evaluation"
          (doseq [src ["'x" "@x" "#'x" "#(f %)" "#(f)" "`x" "`(a b)" "`()" "`[a]" "`[]" "`{:a 1}"
                       "`#{a}" "`#{}" "`^:k (a)" "`(a ~@b)" "`(a ~b)" "``a" "`'a" "[@x #'y]"]]
-           (is (= (cells (host src :allow))
+           (agree (cells (host src :allow))
                   (cells (binding [*ns* (the-ns 'user)]
                            (first (clj-parser/clj->forms src {:mode :eval :read-cond :allow
-                                                              :resolve-symbol resolve-symbol})))))
-               src)))
+                                                              :resolve-symbol resolve-symbol}))))
+                  src)))
        (testing "tooling forms, and a syntax-quote expanded from them"
          (doseq [src ["'x" "@x" "#'x" "#(f %)" "['x]"]]
-           (is (= (cells (host src :preserve)) (cells (first (clj-parser/clj->forms src)))) src))
-         (is (= (cells (host "`(a ~'b)" :preserve))
+           (agree (cells (host src :preserve)) (cells (first (clj-parser/clj->forms src))) src))
+         (agree (cells (host "`(a ~'b)" :preserve))
                 (cells (binding [*ns* (the-ns 'user)]
                          (first (expander/expand-forms (clj-parser/clj->forms "`(a ~'b)")
-                                                       {:resolve-symbol resolve-symbol}))))))))))
+                                                       {:resolve-symbol resolve-symbol}))))
+                "`(a ~'b)")))))
 
 ;; W74, found by Phase E's G6 gate. A form's `:line` and `:column` were
 ;; `Long`s. Clojure's `ListReader` and `MetaReader` write an `int`, so on
@@ -2646,8 +2673,16 @@
                :let [host (read (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. src)))
                      toolkit (first (eval-forms src))]]
          (is (seq (positions toolkit)) src)
-         (is (= (positions host) (positions toolkit)) src))
-       (is (every? #{Integer} (positions (lang/m1clj->forms "f(x)(y) #(g(%)) ^:k h(1)" {:mode :eval}))))
+         ;; Jolt's `^` gives a seq no position (doc/jolt-gaps.md, JR-24).
+         #?(:jolt (if (= "^:k ()" src)
+                    (is (not= (positions host) (positions toolkit))
+                        (str src ": JR-24 is closed, delete the gap"))
+                    (is (= (positions host) (positions toolkit)) src))
+            :clj (is (= (positions host) (positions toolkit)) src)))
+       ;; As `int` boxes: an `Integer`, but on Jolt, which has one integer box,
+       ;; a `Long` (doc/jolt-gaps.md, JH-10).
+       (is (every? #{(class (int 0))}
+                   (positions (lang/m1clj->forms "f(x)(y) #(g(%)) ^:k h(1)" {:mode :eval}))))
        (testing "what the user wrote is kept as written"
          (is (= Long (class (:line (meta (first (eval-forms "^{:line 9} (f)")))))))))))
 
@@ -2682,7 +2717,11 @@
   (let [arity (fn [read src]
                 (try (count (second (read src)))
                      (catch #?(:clj Exception :cljs :default) _ :refused)))
-        toolkit #(first (clj-parser/clj->forms %))]
+        toolkit #(first (clj-parser/clj->forms %))
+        ;; Jolt's `#()` does not count a `%` under `#_` (doc/jolt-gaps.md,
+        ;; JR-13), and takes a `%`-initial qualified symbol for a symbol (JR-23).
+        jolt-gap {"#(f %3 #_%5)" "JR-13" "#(f %a/b)" "JR-23" "#(f %/a)" "JR-23"
+                  "#(f %1/2)" "JR-23" "#(f %foo/bar)" "JR-23"}]
     (doseq [[src expected] [["#(f %)" 1] ["#(f %&)" 2] ["#(f %1 %&)" 3] ["#(f %20)" 20]
                             ["#(f %21)" 21] ["#(f %3 #_%5)" 5]
                             ["#(f user/%)" 0] ["#(f a/%1)" 0] ["#(f a/%&)" 0]
@@ -2691,7 +2730,10 @@
                             ["#(f %%)" :refused] ["#(f %:a)" :refused] ["#(f %a/b)" :refused]
                             ["#(f %/a)" :refused] ["#(f %1/2)" :refused] ["#(f %foo/bar)" :refused]]]
       (is (= expected (arity toolkit src)) src)
-      #?(:clj (is (= expected (arity read-string src)) (str "Clojure: " src))))
+      #?(:jolt (if-let [gap (jolt-gap src)]
+                 (is (not= expected (arity read-string src)) (str src ": " gap " is closed, delete the gap"))
+                 (is (= expected (arity read-string src)) (str "Jolt: " src)))
+         :clj (is (= expected (arity read-string src)) (str "Clojure: " src))))
     (testing "a refusal is at the token"
       (doseq [[src line col] [["#(f %a/b)" 1 5] ["#(f\n   %0)" 2 4] ["#(f #_%-1 %)" 1 7]]]
         (let [e (try (toolkit src) nil (catch #?(:clj Exception :cljs :default) e e))]

@@ -761,7 +761,9 @@
          (let [resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)
                toolkit (first (clj/clj->forms src {:mode :eval :resolve-symbol resolve-symbol}))
                host (read (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. src)))]
-           (is (= host toolkit) src))))))
+           ;; Jolt's syntax-quote drops the metadata (doc/jolt-gaps.md, JR-17).
+           #?(:jolt (is (not= host toolkit) (str src ": JR-17 is closed, delete the gap"))
+              :clj (is (= host toolkit) src)))))))
 
 ;; W75, found by Phase E's end run (`bb fuzz-ci`, the cross-check target). A
 ;; `^` written on a syntax-quote inside another is on the form the inner one
