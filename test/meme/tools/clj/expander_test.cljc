@@ -796,6 +796,43 @@
                                                     {:resolve-symbol resolve-symbol}))))
                  src)))))))
 
+;; Phase E review 2. W10 quotes the whole metadata a user writes on a form in
+;; a syntax-quote, `:file`, `:line` and `:col` included. A syntax-quote record
+;; in tooling forms carries its own `:line` and `:col`, and the expander took
+;; every such key on it for the toolkit's: `` `^{:file "gen.clj"} `x `` lost
+;; its `with-meta` through `expand-forms` and `forms->clj`, and
+;; `^{:file "f" :line 3} `(a)` its metadata.
+(deftest metadata-written-on-a-syntax-quote-is-the-users
+  (let [quoted-meta (fn [expansion]
+                      (when-let [w (first (filter #(and (seq? %) (= 'clojure.core/with-meta (first %)))
+                                                  (tree-seq seq? seq expansion)))]
+                        (let [[_ _ [_ _ [_ [_ & items]]]] w]
+                          (apply hash-map (map #(let [x (second %)] (if (seq? x) (second x) x))
+                                               items)))))
+        tooling #(first (expander/expand-forms (clj/clj->forms %)))
+        nested [["`^{:file \"gen.clj\"} `x" {:file "gen.clj"}]
+                ["`(a ^{:file \"f\"} `b)" {:file "f"}]
+                ["`^{:col 3} `[a]" {:col 3}]
+                ["`^{:file \"f\" :k 1} `(a)" {:file "f" :k 1}]
+                ["`^:a `x" {:a true}]]]
+    (doseq [[src m] nested]
+      (is (= m (quoted-meta (tooling src))) src))
+    (is (= {:file "f" :line 3} (meta (tooling "^{:file \"f\" :line 3} `(a)"))))
+    (is (nil? (meta (tooling "`(a)"))) "the record's own position is not the user's")
+    #?(:jolt
+       ;; Jolt's syntax-quote drops the metadata (doc/jolt-gaps.md, JR-17).
+       (doseq [[src] nested]
+         (is (nil? (quoted-meta (read-string src))) (str src ": JR-17 is closed, delete the gap")))
+       :clj
+       (testing "as Clojure's reader expands it"
+         (let [resolve-symbol (requiring-resolve 'meme.tools.clj.run/default-resolve-symbol)]
+           (doseq [[src] nested]
+             (is (= (binding [*ns* (the-ns 'user)] (read-string src))
+                    (binding [*ns* (the-ns 'user)]
+                      (first (expander/expand-forms (clj/clj->forms src)
+                                                    {:resolve-symbol resolve-symbol}))))
+                 src)))))))
+
 ;; G6-8. A syntax-quote returned a tagged value bare, `` `#inst "…" `` as the
 ;; Date itself. Clojure quotes everything but a keyword, a number, a character
 ;; and a string; a bare `#uuid` in code happens to evaluate to itself, a

@@ -364,13 +364,33 @@
 (def internal-meta-keys
   "Position metadata keys attached by readers that should be hidden from
    user-visible metadata views. Includes both `:col` (meme tokenizer) and
-   `:column` (Clojure reader), and a deferred map's position."
-  #{:line :col :column :file ::position})
+   `:column` (Clojure reader), a deferred map's position, and the keys a
+   user wrote over a record's own (`mark-written`)."
+  #{:line :col :column :file ::position ::written})
 
 (defn strip-internal-meta
   "Remove internal position metadata keys, returning only user-visible metadata."
   [m]
   (apply dissoc m internal-meta-keys))
+
+(defn mark-written
+  "`m`, the metadata of a syntax-quote or unquote record in tooling forms,
+   noting which of `ks`, the keys a `^` wrote, are ones the toolkit uses for
+   a position. Such a record carries its own `:line` and `:col`, and a user
+   may write `:file`, `:line` or `:col` on it too
+   (`` `^{:file \"gen.clj\"} `x ``)."
+  [m ks]
+  (let [written (filter internal-meta-keys ks)]
+    (cond-> m (seq written) (update ::written (fnil into #{}) written))))
+
+(defn user-meta
+  "The metadata of `x` a user wrote: `strip-internal-meta`'s, and the
+   position keys `mark-written` noted as the user's."
+  [x]
+  (let [m (meta x)]
+    ;; Taken out of `m`, not merged back in: the keys keep the order they
+    ;; were written in, which a quoted map shows.
+    (apply dissoc m (remove (or (::written m) #{}) internal-meta-keys))))
 
 
 ;; ---------------------------------------------------------------------------

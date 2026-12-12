@@ -764,10 +764,18 @@
                          (assoc m :line (get m :line (position line))
                                   :column (get m :column (position col)))
                          m))]
+      ;; A syntax-quote or unquote record in tooling forms carries its own
+      ;; position under `:line` and `:col`, which a user may write too: which
+      ;; of those keys the user wrote is kept, so the expander tells the two
+      ;; apart.
       (with-meta target
-        (reduce (fn [acc m] (reduce-kv assoc acc (positioned m)))
-                (or (meta target) {})
-                (rseq entries))))))
+        (cond-> (reduce (fn [acc m] (reduce-kv assoc acc (positioned m)))
+                        (or (meta target) {})
+                        (rseq entries))
+          (and (not (eval-mode? opts))
+               (or (forms/syntax-quote? target) (forms/unquote? target)
+                   (forms/unquote-splicing? target)))
+          (forms/mark-written (mapcat keys entries)))))))
 
 (defn- lower-qualified-map
   "`items` of a `#:ns{…}` with no `#?@` among them, as a map whose bare keys

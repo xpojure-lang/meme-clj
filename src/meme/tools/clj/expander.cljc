@@ -310,7 +310,7 @@
                          ;; anon-fn scope too.
                          *percent-env* nil]
                   (expand-sq (:form form) opts loc))
-          user-meta (not-empty (forms/strip-internal-meta (meta form)))]
+          user-meta (not-empty (forms/user-meta form))]
       (expand-sq (cond-> inner user-meta (vary-meta merge user-meta)) opts loc))
 
     ;; CljReaderConditional — under `:read-cond :preserve` the value at
@@ -437,7 +437,7 @@
            expanded (binding [*gensym-env* (volatile! {})
                               *percent-env* nil]
                       (expand-sq (:form form) opts loc))
-           user-meta (not-empty (forms/strip-internal-meta (meta form)))]
+           user-meta (not-empty (forms/user-meta form))]
        (if user-meta
          (with-meta expanded user-meta)
          expanded))
