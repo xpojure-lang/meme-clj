@@ -1039,3 +1039,40 @@
     (testing "a call's head, in a vector"
       (is (= [[(symbol "a/b" "3") 'x]] (map vec (lang/m1clj->forms "a/b/3(x)"))))
       (is (= [[(symbol "x/" "3")]] (lang/m1clj->forms "[x//3]"))))))
+
+;; ---------------------------------------------------------------------------
+;; W77, the tag: Clojure's `readTagged` reads its tag with `read`, so the tag
+;; is a symbol token, read and refused as one. The toolkit took the tag's
+;; text whole and cut it at its first `/`: `#a/b/3 x` was tagged `b/3` in
+;; `a`, and `#a/0`, `#a:`, `#/a` and `#a/` were tags. (`#nil`, which `read`
+;; reads as no symbol, is Phase 5's.)
+;; ---------------------------------------------------------------------------
+
+(deftest a-tag-is-read-as-a-symbol-is-read
+  (let [outcome (fn [read src]
+                  (try (let [t (:tag (read src))] [:ok [(namespace t) (name t)]])
+                       (catch #?(:clj Exception :cljs :default) e
+                         [:error (-> (or (some-> e ex-cause ex-message) (ex-message e))
+                                     (str/replace #" \(line \d+, col \d+\)$" ""))])))
+        toolkit #(first (lang/m1clj->forms %))
+        ;; Jolt's reader cuts a tag at its first `/` (doc/jolt-gaps.md,
+        ;; JR-29) and takes a tag Clojure refuses as a token (JR-30).
+        jolt-differs #{"#a/b/3 x" "#x//3 x" "#a/0 x" "#a/12 x" "#a: x" "#/a x" "#a/ x"}]
+    (doseq [[src expected]
+            [["#a/b/3 x" [:ok ["a/b" "3"]]]
+             ["#x//3 x" [:ok ["x/" "3"]]]
+             ["#a/0 x" [:error "Invalid token: a/0"]]
+             ["#a/12 x" [:error "Invalid token: a/12"]]
+             ["#a: x" [:error "Invalid token: a:"]]
+             ["#/a x" [:error "Invalid token: /a"]]
+             ["#a/ x" [:error "Invalid token: a/"]]
+             ["#a/1 x" [:ok ["a" "1"]]]
+             ["#a/b/c x" [:ok ["a" "b/c"]]]
+             ["#a// x" [:ok ["a" "/"]]]]]
+      (is (= expected (outcome toolkit src)) src)
+      #?(:jolt (binding [*default-data-reader-fn* tagged-literal]
+                 (if (jolt-differs src)
+                   (is (not= expected (outcome read-string src)) (str src ": JR-29 or JR-30 is closed, delete the gap"))
+                   (is (= expected (outcome read-string src)) (str "Jolt: " src))))
+         :clj (binding [*default-data-reader-fn* tagged-literal]
+                (is (= expected (outcome read-string src)) (str "Clojure: " src)))))))

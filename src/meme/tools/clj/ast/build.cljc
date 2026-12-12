@@ -86,25 +86,9 @@
       "nil"   (nodes/->CljNil pos trivia)
       "true"  (nodes/->CljBool true pos trivia)
       "false" (nodes/->CljBool false pos trivia)
-      ;; Symbol validity, matching Clojure's LispReader:
-      ;; leading `/` only as the bare `/`; trailing `:` never; trailing `/`
-      ;; only as `/` or the `ns//` division form (foo//, clojure.core//).
-      (do
-        (when (or (and (str/starts-with? raw "/") (not= raw "/"))
-                  (str/ends-with? raw ":")
-                  (and (str/ends-with? raw "/") (not= raw "/")
-                       (not (str/ends-with? raw "//"))))
-          (errors/meme-error (str "Invalid token: " raw) pos))
-        (if (re-find #"/[0-9][^/]*$" raw)
-          ;; A digit after the last `/` is no name to Clojure's `symbolPat`;
-          ;; `matchSymbol` then tries `arraySymbolPat`,
-          ;; `([\D&&[^/:]].*)/([1-9])`, an array class of the component
-          ;; before that `/` (W77). `\D` is ASCII there.
-          (if-let [[_ component dims] (re-matches #"([^0-9/:].*)/([1-9])" raw)]
-            (nodes/->CljSymbol dims component pos trivia)
-            (errors/meme-error (str "Invalid token: " raw) pos))
-          (let [s (symbol raw)]
-            (nodes/->CljSymbol (name s) (namespace s) pos trivia)))))))
+      ;; Symbol validity and its namespace, matching Clojure's LispReader.
+      (let [[ns n] (resolve/symbol-token raw pos)]
+        (nodes/->CljSymbol n ns pos trivia)))))
 
 (defn- namespaced-map-prefix-error
   "Why `token`, written after `#:` or `#::`, names no namespace, or nil.
@@ -380,6 +364,9 @@
       :tagged
       (let [tag-raw (:raw (:token node))
             tag (subs tag-raw 1)]
+        ;; `readTagged` reads its tag with `read`: a symbol token, refused as
+        ;; one (W77).
+        (resolve/symbol-token tag pos)
         (nodes/->CljTagged tag (cst->ast-node (:form node) opts) pos trivia))
 
       :meta

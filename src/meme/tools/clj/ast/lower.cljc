@@ -652,7 +652,8 @@
     (forms/reader-list 'fn* params form)))
 
 (defn- lower-tagged [n opts]
-  (let [tag (symbol (:tag n))
+  (let [tag (let [[tag-ns tag-name] (resolve/symbol-token (:tag n) (:pos n))]
+              (symbol tag-ns tag-name))
         ;; Neither Clojure's syntax-quote nor this one looks inside a tagged
         ;; literal, so an unquote written in one is consumed by nothing. A
         ;; record literal is the exception this expander has always made: it

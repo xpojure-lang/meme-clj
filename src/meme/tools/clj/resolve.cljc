@@ -552,6 +552,37 @@
                                 (assoc (or at loc) :cause e)))))))
 
 ;; ---------------------------------------------------------------------------
+;; Symbol tokens
+;; ---------------------------------------------------------------------------
+
+(defn symbol-token
+  "The namespace and name, `[ns name]`, of the symbol token `raw`, as
+   Clojure's `LispReader.matchSymbol` reads it; `Invalid token` at `loc`
+   when it reads none. A symbol and a tag (`readTagged` reads its tag with
+   `read`) are both such a token. `nil`, `true` and `false` are the
+   caller's.
+
+   A leading `/` only as the bare `/`; a trailing `:` never; a trailing `/`
+   only as `/` or the `ns//` division form (`foo//`, `clojure.core//`).
+   A digit after the last `/` is no name to `symbolPat`; `matchSymbol` then
+   tries `arraySymbolPat`, `([\\D&&[^/:]].*)/([1-9])`, an array class of
+   the component before that `/`: `a/b/3` is `3` in `a/b`, and `a/12` is
+   no symbol (W77). `\\D` is ASCII there. Otherwise the namespace is what
+   comes before the first `/`, as `Symbol.intern` cuts it."
+  [raw loc]
+  (when (or (and (str/starts-with? raw "/") (not= raw "/"))
+            (str/ends-with? raw ":")
+            (and (str/ends-with? raw "/") (not= raw "/")
+                 (not (str/ends-with? raw "//"))))
+    (errors/meme-error (str "Invalid token: " raw) loc))
+  (if (re-find #"/[0-9][^/]*$" raw)
+    (if-let [[_ component dims] (re-matches #"([^0-9/:].*)/([1-9])" raw)]
+      [component dims]
+      (errors/meme-error (str "Invalid token: " raw) loc))
+    (let [s (symbol raw)]
+      [(namespace s) (name s)])))
+
+;; ---------------------------------------------------------------------------
 ;; Auto-resolve keywords
 ;; ---------------------------------------------------------------------------
 
